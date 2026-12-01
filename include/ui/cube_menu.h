@@ -2,6 +2,9 @@
 #define LUNA_CUBE_MENU_H
 #include <stdint.h>
 
+struct LunaMenuCubes;
+void uiCubeMenuSetAppearance(const struct LunaMenuCubes *style);
+
 // Native-size menu text, fitted at UTF-8 boundaries with an ellipsis when needed.
 void uiCubeMenuTextDraw(int left, int top, int right, int z, uint64_t color,
                         const char *text, int rightAligned);

@@ -146,9 +146,9 @@ static void drawGameModeToast(void) {
   const int top = 16;
   const int bottom = top + getFontLineHeight() + 16;
   const int textLeft = left + 12;
-  const int right = textLeft + (int)getLineWidth(label) + 12;
+  const int right = textLeft + getQuickMenuTextWidth(label) + 1 + 12;
   gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
-  uiCubePanelGlassDraw(left, top, right, bottom, 0, 0x78);
+  uiCubeQuickMenuGlassDraw(left, top, right, bottom);
   drawQuickMenuText(textLeft, top + 8, right - 12, bottom - 8,
                     FontMainColor, ALIGN_LEFT | ALIGN_VCENTER, label);
   gsKit_set_test(gsGlobal, GS_ZTEST_ON);
@@ -158,10 +158,7 @@ static void drawGameModeToast(void) {
 static void drawLibraryQuickMenu(int progress, UILibraryView view,
                                  int favoritesOnly, int isFavorite,
                                  int total, const char *title) {
-  if (progress <= 0) {
-    uiCubeQuickMenuGlassClose();
-    return;
-  }
+  if (progress <= 0) return;
 #ifdef LUNA_ENABLE_PSXCORE
   char switchGamesLabel[128];
   snprintf(switchGamesLabel, sizeof(switchGamesLabel), lunaText("Switch Games: %s"),
@@ -482,6 +479,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
   libraryBackground = loadLibraryBackground(curTarget);
   LunaAppearance libraryAppearance;
   loadAppearance(curTarget,&libraryAppearance);
+  uiCubeMenuSetAppearance(&libraryAppearance.menuCubes);
   lunaAnimationApply(&libraryAppearance.animations,uiNowMs());
   lunaSpaceSetSpeed(libraryAppearance.spaceSpeed);
   lunaSpaceSetDepth(libraryAppearance.spaceDepth);
@@ -907,17 +905,20 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
     if (quickMenuProgress < 0) quickMenuProgress = 0;
     if (quickMenuProgress > 1000) quickMenuProgress = 1000;
     int favoriteIndex = curTarget->idx;
+    int quickGlassVisible = quickMenuProgress > 0;
     drawLibraryQuickMenu(quickMenuProgress, view,
                          favoritesOnly, titles->total > 0 && allFavoriteFlags[favoriteIndex],
                          titles->total, curTarget->name);
 #ifdef LUNA_ENABLE_PSXCORE
     if (gameModeToastActive) {
-      if ((uint32_t)(quickNow - gameModeToastStartMs) < GAME_MODE_TOAST_MS)
+      if ((uint32_t)(quickNow - gameModeToastStartMs) < GAME_MODE_TOAST_MS) {
         drawGameModeToast();
-      else
+        quickGlassVisible = 1;
+      } else
         gameModeToastActive = 0;
     }
 #endif
+    if (!quickGlassVisible) uiCubeQuickMenuGlassClose();
     if (quickMenuMessage != NULL && (int32_t)(quickMenuMessageUntil - quickNow) > 0) {
       gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
       gsKit_prim_sprite(gsGlobal, 20, headerHeight, gsGlobal->Width - 20,
@@ -1553,6 +1554,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
       // copies after it returns without changing the selected game or view.
       LunaAppearance appearance;
       loadAppearance(curTarget,&appearance);
+      uiCubeMenuSetAppearance(&appearance.menuCubes);
       classicArtOverlap=appearance.classicOverlap;
       libraryBackground=appearance.background;glassColorSetting=appearance.glassColor;
       fontSetting=appearance.font;ambientEnabled=appearance.ambientSound;

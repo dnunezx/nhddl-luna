@@ -12,9 +12,25 @@ static const char *appSaveError(int error) {
 }
 static int loadAppShortcuts(LunaApps *apps) {
   int error=lunaAppsLoad(apps);
-  if(error || apps->hasConfig)return error;
+  if(error==-ENOMEM || apps->hasConfig)return error;
+  // A saved LUNA list preserves names, ordering and intentional removals.
+  // OPL's definitions remain usable when that optional list cannot be read.
+  apps->saveError=error;error=0;
   BrowserRoot *roots=calloc(BROWSER_MAX_ROOTS,sizeof(*roots));if(!roots)return -ENOMEM;
   int count=collectRoots(roots);
+  int imported=0;
+  // Match OPL's precedence: memory-card OPL folder, then device prefixes.
+  for(int i=0;i<count && !imported;i++) {
+    char path[PATH_MAX+1];
+    if(!strncmp(roots[i].path,"mc",2) && joinPath(path,sizeof(path),roots[i].path,"OPL/conf_apps.cfg"))
+      imported=lunaAppsImportOPL(apps,path);
+  }
+  for(int i=count-1;i>=0 && !imported;i--) {
+    char path[PATH_MAX+1];
+    if(strncmp(roots[i].path,"mc",2) && joinPath(path,sizeof(path),roots[i].path,"conf_apps.cfg"))
+      imported=lunaAppsImportOPL(apps,path);
+  }
+  if(imported<0){free(roots);return imported;}
   for(int i=0;i<count;i++) {
     char path[PATH_MAX+1];
     if(joinPath(path,sizeof(path),roots[i].path,"APPS") && lunaAppsScan(apps,path,0)<0){error=-ENOMEM;break;}
@@ -224,7 +240,7 @@ static void uiAppsLoop(void) {
           if(error)snprintf(menu->status,sizeof(menu->status),"%s",lunaText(error));
           else {uiCubePanelGlassClose();free(menu->apps);free(menu);lunaHomebrewExecute();}
         }
-      }
+      } else snprintf(menu->status,sizeof(menu->status),"%s",lunaText("App unavailable. Use Locate ELF in Options."));
     }
     menu->checked=-1;
   }

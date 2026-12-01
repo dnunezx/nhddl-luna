@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include "ui/appearance.h"
 #include "ui/cube_menu.h"
 #include "ui/underground.h"
 #define CUBE_PI 3.14159265359f
@@ -177,6 +178,12 @@ static void cubeStep(CubeMenu *m,uint32_t now) {
 #include <unistd.h>
 static int cubeBackdropOnly;
 static int cubePageSceneOnly;
+static LunaMenuCubes cubeMenuStyle;
+
+void uiCubeMenuSetAppearance(const LunaMenuCubes *style) {
+  cubeMenuStyle=*style;
+}
+
 #include "cube_draw.inc"
 static CubeMenu *activeCubeMenu;
 static const LunaCubeHub *activeCubeHub;
@@ -202,7 +209,7 @@ void uiCubeGenreDraw(const LunaGenreCrystal *crystals,int count,float sceneScale
   cubeSceneScale=sceneScale;cubeSceneOffsetX=320*(1-sceneScale);cubeSceneOffsetY=240*(1-sceneScale);
   for(int i=0;i<count;i++) {
     const LunaGenreCrystal *c=&crystals[i];
-    CubeGlass s={0};CubeVec camera={0,0,0};
+    CubeGlass s={.style=&cubeMenuStyle};CubeVec camera={0,0,0};
     /* Original camera at Z=600; the shared adapter's camera is at Z=-500. */
     s.position=(CubeVec){-c->x,c->y,100-c->z};
     /* Native SetRot composes Ry*Rx*Rz. Express that same matrix in the

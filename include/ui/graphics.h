@@ -113,6 +113,7 @@ int drawText(int x, int y, int z, int maxWidth, int maxHeight, uint64_t color, c
 int drawTextWindow(int x1, int y1, int x2, int y2, int z, uint64_t color, uint8_t alignment, const char *text);
 
 // Library quick menu: preserve 3.1.3 glyph sampling and letter spacing.
+int getQuickMenuTextWidth(const char *text);
 int drawQuickMenuTextWindow(int x1, int y1, int x2, int y2, int z,
                             uint64_t color, uint8_t alignment, const char *text);
 

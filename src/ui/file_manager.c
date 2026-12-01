@@ -2977,6 +2977,7 @@ int uiMainMenuLoop(int hasLibrary, Target *target) {
   }
   LunaAppearance appearance;
   loadAppearance(target,&appearance);
+  uiCubeMenuSetAppearance(&appearance.menuCubes);
   lunaAnimationApply(&appearance.animations,uiNowMs());
   lunaSpaceSetSpeed(appearance.spaceSpeed);
   lunaSpaceSetDepth(appearance.spaceDepth);

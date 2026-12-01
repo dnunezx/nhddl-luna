@@ -913,15 +913,15 @@ int drawTextWindow(int x1, int y1, int x2, int y2, int z, uint64_t color, uint8_
   return curY + font->lineHeight;
 }
 
-static float quickMenuDrawWidth(const char *text) {
-  float pen = 0, extent = 0;
+int getQuickMenuTextWidth(const char *text) {
+  int pen = 0, extent = 0;
   const char *cursor = text;
   while (*cursor) {
     uint32_t character = lunaUTF8Next(&cursor);
     if (character == '\n') break;
     const BMFontChar *glyph = getGlyph(character);
     if (!glyph) continue;
-    float right = pen + glyph->xoffset + glyph->width;
+    int right = pen + glyph->xoffset + glyph->width;
     if (right > extent) extent = right;
     pen += glyph->xadvance;
   }
@@ -932,8 +932,8 @@ int drawQuickMenuTextWindow(int x1, int y1, int x2, int y2, int z,
                             uint64_t color, uint8_t alignment, const char *text) {
   char fitted[512];
   /* Fit using the same unkerned advances and glyph bounds as 3.1.3. */
-  if (x2 && quickMenuDrawWidth(text) > x2 - x1) {
-    if (quickMenuDrawWidth("...") > x2 - x1) return y1 + font->lineHeight;
+  if (x2 && getQuickMenuTextWidth(text) > x2 - x1) {
+    if (getQuickMenuTextWidth("...") > x2 - x1) return y1 + font->lineHeight;
     const char *cursor = text;
     size_t best = 0;
     memcpy(fitted, "...", 4);
@@ -943,7 +943,7 @@ int drawQuickMenuTextWindow(int x1, int y1, int x2, int y2, int z,
       if (length > sizeof(fitted) - 4) break;
       memcpy(fitted, text, length);
       memcpy(fitted + length, "...", 4);
-      if (quickMenuDrawWidth(fitted) > x2 - x1) break;
+      if (getQuickMenuTextWidth(fitted) > x2 - x1) break;
       best = length;
     }
     memcpy(fitted, text, best);

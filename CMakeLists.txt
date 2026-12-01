@@ -8,6 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Executable name
 set(EE_BIN "luna_unc.elf")
 set(EE_BIN_PKD "luna.elf")
+option(LUNA_ROCKET_TEST_BUILD "Create the ROCKET Quick Play ELF alias" OFF)
 # Diagnostics are restored only through the ignored local development patch.
 if(ENABLE_PRINTF)
   message(FATAL_ERROR "Diagnostics are local-only. Configure production with ENABLE_PRINTF=OFF.")
@@ -216,3 +217,12 @@ add_custom_command(
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     COMMENT "Packing ${EE_BIN} as ${EE_BIN_PKD}"
 )
+
+if(LUNA_ROCKET_TEST_BUILD)
+  add_custom_target(luna-quickstart ALL
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${CMAKE_CURRENT_BINARY_DIR}/${EE_BIN_PKD}"
+              "${CMAKE_CURRENT_BINARY_DIR}/luna-quickstart.elf"
+      DEPENDS ${EE_BIN}
+      BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/luna-quickstart.elf")
+endif()

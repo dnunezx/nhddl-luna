@@ -12,12 +12,17 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#define APPEARANCE_VERSION 11U
+#define APPEARANCE_VERSION 12U
 #define RECORD_LIMIT 4096
 #define RECORD_WRITE_SIZE 2048
 static const char *const recordNames[] = {
   "/appearance.cfg", "/appearance.cfg.tmp", "/appearance.cfg.bak"
 };
+static const char *const cubeColors[LUNA_CUBE_COLOR_COUNT] = {
+  "original", "cyan", "blue", "violet", "rose", "green", "gold"
+};
+static const char *const cubeFinishes[LUNA_CUBE_FINISH_COUNT] = {"clear", "frosted"};
+static const char *const cubeGlows[LUNA_CUBE_GLOW_COUNT] = {"original", "soft", "off"};
 static const char *const backgrounds[] = {
   "stars", "orbs", "red-clouds", "system-config", "neo",
   "aurora", "ronin", "torch", "tempest", "space-flight", "underground", "static-x", "phantom"
@@ -110,6 +115,9 @@ static const AppearanceField fields[] = {
   ANIM_FIELD("instant_background",animations.profiles[1].background,animationBackgrounds),
   ANIM_FIELD("instant_effects",animations.profiles[1].effects,animationEffects),
   ANIM_FIELD("instant_blink",animations.profiles[1].blink,switches),
+  FIELD(menuCubes.color, cubeColors, 0),
+  FIELD(menuCubes.finish, cubeFinishes, 0),
+  FIELD(menuCubes.glow, cubeGlows, 0),
 };
 #define FIELD_COUNT (sizeof(fields)/sizeof(*fields))
 _Static_assert(FIELD_COUNT<64,"Appearance field mask capacity");
@@ -256,6 +264,7 @@ static int readRecord(const char *path, AppearanceRecord *record) {
   }
   // Appended fields retain their defaults, including the cover echo being Off.
   unsigned count=FIELD_COUNT-(version<9U?29:0)-(version<8U?1:0)-(version<7U?3:0)-(version<6U?1:0)-(version<5U?1:0)-(version==1U?3:version==2U?2:0);
+  if(version<12U) count-=3;
   uint64_t required=(UINT64_C(1) << count)-1U;
   if(version>=9U && version<11U) {
     // Older Instant profiles can retain Off values alongside an adjusted
@@ -308,9 +317,11 @@ static int serializeRecord(const AppearanceRecord *record, char bytes[RECORD_LIM
   return added < 0 || added >= RECORD_LIMIT - length ? -EOVERFLOW : length + added;
 }
 
-static int readLatest(Target *target, AppearanceRecord *record) {
+static int readLatest(Target *target, AppearanceRecord *record, unsigned *unreadable) {
   const char *root = appearanceRoot(target);
   memset(record, 0, sizeof(*record));
+  unsigned blocked = 0;
+  if (unreadable) *unreadable = 0;
   if (!root) { loadLegacyAppearance(target, &record->settings); return -EINVAL; }
   int error = 0, found = 0;
   for (unsigned i = 0; i < 3; i++) {
@@ -318,6 +329,7 @@ static int readLatest(Target *target, AppearanceRecord *record) {
     AppearanceRecord candidate;
     int result = buildConfigFilePath(path, sizeof(path), root, recordNames[i]);
     if (!result) result = readRecord(path, &candidate);
+    if (result == -EIO) blocked |= 1U << i;
     if (!result && (!found || candidate.generation > record->generation)) {
       *record = candidate;
       found = 1;
@@ -326,6 +338,11 @@ static int readLatest(Target *target, AppearanceRecord *record) {
       error = result;
   }
   if (!found) loadLegacyAppearance(target, &record->settings);
+  if (unreadable) *unreadable = blocked;
+  // A verified record remains usable when an auxiliary copy is unreadable.
+  // Keep those copies untouched when saving; never bypass a future format or
+  // an unreadable primary, which may contain settings newer than our fallback.
+  if (found && !(blocked & 1U) && error == -EIO) return 0;
   return error;
 }
 
@@ -339,7 +356,7 @@ int loadAppearance(Target *target, LunaAppearance *settings) {
       loadLegacyAppearance(target, settings);
       return -ENAMETOOLONG;
     }
-    cache.error = readLatest(target, &cache.record);
+    cache.error = readLatest(target, &cache.record, NULL);
     strcpy(cache.root, root);
     // A transient read failure must not disable settings until a storage rescan.
     cache.valid = cache.error == 0;
@@ -380,10 +397,13 @@ int saveAppearance(Target *target, const LunaAppearance *settings) {
     if (buildConfigFilePath(paths[i], sizeof(paths[i]), root, recordNames[i])) return -ENAMETOOLONG;
   if (buildConfigFilePath(directory, sizeof(directory), root, NULL)) return -ENAMETOOLONG;
   AppearanceRecord previous;
-  int result = readLatest(target, &previous);
+  unsigned unreadable;
+  int result = readLatest(target, &previous, &unreadable);
   if (result) return result;
   int unchanged = previous.generation && !memcmp(settings, &previous.settings, sizeof(*settings));
   if (!unchanged && previous.generation == UINT32_MAX) return -EOVERFLOW;
+  const unsigned recoverySlots = (1U << 1) | (1U << 2);
+  if (!unchanged && (unreadable & recoverySlots) == recoverySlots) return -EIO;
   struct stat info;
   if (stat(directory, &info) && mkdir(directory, 0777)) return -EIO;
   struct DeviceMapEntry *device = target->device->metadev ? target->device->metadev : target->device;
@@ -403,13 +423,18 @@ int saveAppearance(Target *target, const LunaAppearance *settings) {
   // First migration also gets a recoverable snapshot of the imported settings.
   AppearanceRecord backup = previous;
   if (!backup.generation) backup.generation = 1;
-  result = writeRecord(paths[2], &backup, device);
-  if (result) return result;
+  if (!unreadable) {
+    result = writeRecord(paths[2], &backup, device);
+    if (result) return result;
+  }
   AppearanceRecord next = {.settings = *settings, .generation = backup.generation + 1};
-  result = writeRecord(paths[1], &next, device);
+  // With a verified primary, either readable recovery slot can stage the next
+  // record. Preserve an unreadable slot rather than replacing unknown data.
+  unsigned staged = unreadable & (1U << 1) ? 2 : 1;
+  result = writeRecord(paths[staged], &next, device);
   if (result) return result;
   // Copy rather than rename: some PS2 filesystems cannot replace by rename.
-  // The validated tmp survives until the committed primary is read back.
+  // The validated recovery copy survives until the primary is read back.
   result = writeRecord(paths[0], &next, device);
   if (result) return result;
   if (device->sync) device->sync();

@@ -11,10 +11,11 @@ typedef struct {
   CubeRotation rotation;
   float left,top,width,height,depth,fade,highlight;
   unsigned visible;
-  /* Only the optional PS Now adapter sets this; existing hubs remain neutral. */
+  /* The PS Now adapter uses its own refraction mapping. */
   int nativeTint;
   CubeVec tint;
   float rff0,rff1;
+  const LunaMenuCubes *style;
 } CubeGlass;
 static GSTEXTURE cubeMaterial[4],cubeWork[2],cubeScreen;
 /* Clear-ice styling shared with the accepted local preview. */
@@ -177,6 +178,7 @@ static void cubeBlit(GSTEXTURE *texture,float u0,float v0,float u1,float v1,floa
 static void cubeGlassBuild(CubeGlass *s,int row,const CubeMenu *m,CubeVec camera,float fade) {
   int index=row%CUBE_COUNT;
   memset(s,0,sizeof(*s));s->position=cubeRowPosition(m,row,m->scroll);
+  s->style=&cubeMenuStyle;
   CubeVec angles=cubeRotation(index,m->phase[index]);
   CubeVec size={CUBE_SIDE,CUBE_SIDE,CUBE_SIDE};
   int portal=m->submenuOpen&&row==m->selected;
@@ -243,6 +245,30 @@ static void cubeGlassFaces(const CubeGlass *s,CubeVec camera,int pass,CubeVec of
   int front=pass==CUBE_REFRACTION_FRONT||pass==CUBE_REFLECTION_FRONT||pass==CUBE_GLOSS;
   int reflection=pass==CUBE_REFLECTION_BACK||pass==CUBE_REFLECTION_FRONT;
   if(reflection)brightness*=CUBE_ICE_REFLECTION;
+  float gloss=CUBE_ICE_GLOSS;
+  if(s->style && s->style->finish==LUNA_CUBE_FINISH_FROSTED) {
+    if(pass==CUBE_REFRACTION_FRONT)brightness*=.66f;
+    gloss=.45f;
+  }
+  float r=128*brightness,g=r,b=r;
+  if(reflection || pass==CUBE_GLOSS) {
+    if(s->nativeTint) {
+      r*=s->tint.x;g*=s->tint.y;b*=s->tint.z;
+    }
+    if(s->style && s->style->color!=LUNA_CUBE_COLOR_ORIGINAL) {
+      static const CubeVec tints[LUNA_CUBE_COLOR_COUNT]={
+        [LUNA_CUBE_COLOR_CYAN]={.62f,1.10f,1.18f},
+        [LUNA_CUBE_COLOR_BLUE]={.63f,.83f,1.32f},
+        [LUNA_CUBE_COLOR_VIOLET]={1.02f,.66f,1.32f},
+        [LUNA_CUBE_COLOR_ROSE]={1.33f,.66f,.88f},
+        [LUNA_CUBE_COLOR_GREEN]={.65f,1.24f,.78f},
+        [LUNA_CUBE_COLOR_GOLD]={1.34f,1.07f,.55f},
+      };
+      const CubeVec tint=tints[s->style->color];
+      r*=tint.x;g*=tint.y;b*=tint.z;
+    }
+  }
+  const uint64_t color=cubeColor(r,g,b,pass==CUBE_GLOSS?s->fade*gloss:1);
   if(pass==CUBE_REFRACTION_BACK)cubeBind(&cubeScreen,0,1);
   else if(pass==CUBE_REFRACTION_FRONT)cubeBind(&cubeWork[0],0,1);
   else cubeBind(&cubeMaterial[pass==CUBE_GLOSS?2:pass==CUBE_REFLECTION_FRONT?1:0],1,1);
@@ -286,14 +312,7 @@ static void cubeGlassFaces(const CubeGlass *s,CubeVec camera,int pass,CubeVec of
         uv[j][0]=cubeUnitMesh[f][j][6];uv[j][1]=cubeUnitMesh[f][j][7];
       }
     }
-    if(!clipped) {
-      float r=128*brightness,g=r,b=r;
-      // Tint reflected light, not the captured scene behind the clear glass.
-      if(s->nativeTint && (reflection || pass==CUBE_GLOSS)) {
-        r*=s->tint.x;g*=s->tint.y;b*=s->tint.z;
-      }
-      cubeEmit(p,uv,4,cubeColor(r,g,b,pass==CUBE_GLOSS?s->fade*CUBE_ICE_GLOSS:1),1);
-    }
+    if(!clipped)cubeEmit(p,uv,4,color,1);
   }
 }
 static float cubeGlassGlowWidth(const CubeGlass *s) {
@@ -377,7 +396,12 @@ static void cubeGlowQuad(const CubePoint *p,const float uv[][2],float alpha) {
   }
 }
 static void cubeGlassHighlight(const CubeGlass *s,CubeVec camera) {
-  if(s->highlight<=0)return;
+  float alpha=s->fade*s->highlight;
+  if(s->style) {
+    if(s->style->glow==LUNA_CUBE_GLOW_OFF)return;
+    if(s->style->glow==LUNA_CUBE_GLOW_SOFT)alpha*=.45f;
+  }
+  if(alpha<=0)return;
   CubePoint inner[8],outer[8];int count=cubeGlassOutline(s,camera,inner,outer);
   if(!count)return;
   cubeBind(&cubeMaterial[3],1,0);cubeBlend(2);
@@ -397,10 +421,10 @@ static void cubeGlassHighlight(const CubeGlass *s,CubeVec camera) {
     CubePoint p[4]={inner[i],inner[next],outer[i],outer[next]};
     /* Texel centers keep the brightest part attached to the geometric edge. */
     float uv[4][2]={{.5f,.5f/64},{.5f,.5f/64},{.5f,63.5f/64},{.5f,63.5f/64}};
-    cubeGlowQuad(p,uv,s->fade*s->highlight);
+    cubeGlowQuad(p,uv,alpha);
     CubePoint rim[4]={feather[i],feather[next],inner[i],inner[next]};
     float rimUV[4][2]={{.5f,63.5f/64},{.5f,63.5f/64},{.5f,.5f/64},{.5f,.5f/64}};
-    cubeGlowQuad(rim,rimUV,s->fade*s->highlight);
+    cubeGlowQuad(rim,rimUV,alpha);
   }
 }
 static void cubeGlassDraw(const CubeGlass *s,CubeVec camera) {

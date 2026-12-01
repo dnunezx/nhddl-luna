@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#define NEWLIB_PORT_AWARE
+#include <fileXio_rpc.h>
 
 static char appDirectory[PATH_MAX+1];
 static int fieldValid(const char *text,int required) {
@@ -23,7 +25,25 @@ void lunaAppsConfigure(const char *directory) {
 }
 int lunaAppsResolve(const char *path,char *result,size_t size) {
   if(!path || !*path)return -EINVAL;
-  int length=strchr(path,':')?snprintf(result,size,"%s",path):
+  const char *tail=NULL,*device=NULL;int units=0;
+  if(!strncmp(path,"mass:",5)){device="mass";tail=path+5;units=10;}
+  else if(!strncmp(path,"mass?:",6)){device="mass";tail=path+6;units=10;}
+  else if(!strncmp(path,"mc:",3)){device="mc";tail=path+3;units=2;}
+  else if(!strncmp(path,"mc?:",4)){device="mc";tail=path+4;units=2;}
+  if(device) {
+    if(*tail=='/')tail++;
+    for(int i=0;i<units;i++) {
+      int length=snprintf(result,size,"%s%d:/%s",device,i,tail);
+      if(length<0 || (size_t)length>=size)return -ENAMETOOLONG;
+      FILE *file=fopen(result,"rb");
+      if(file){int error=fclose(file);if(!error)return 0;}
+    }
+    if(size)result[0]=0;
+    return -ENOENT;
+  }
+  const char *colon=strchr(path,':');
+  int length=colon?snprintf(result,size,"%.*s:%s%s",(int)(colon-path),path,
+      colon[1]=='/'?"":"/",colon+1):
       appDirectory[0]?snprintf(result,size,"%s/%s",appDirectory,path):-1;
   return length<0 || (size_t)length>=size?-ENAMETOOLONG:0;
 }
@@ -39,7 +59,22 @@ static int configPath(char *path,size_t size,int temporary) {
   int length=snprintf(path,size,"%s/apps.cfg%s",appDirectory,temporary?".tmp":"");
   return length<0 || (size_t)length>=size?-ENAMETOOLONG:0;
 }
-static int appRecordMissing(const char *path) { return configFileMissing(path); }
+static int appRecordMissing(const char *path) {
+  if(configFileMissing(path))return 1;
+  // Confirm absence on BDM when its error code is ambiguous. An unreadable
+  // drive or an existing, unreadable record must not become an empty list.
+  if(strncmp(path,"mass",4))return 0;
+  const char *name=strrchr(path,'/');
+  if(!name || !name[1] || name-path>=PATH_MAX)return 0;
+  char parent[PATH_MAX];size_t length=(size_t)(name-path);
+  memcpy(parent,path,length);parent[length]=0;
+  int directory=fileXioDopen(parent);if(directory<0)return 0;
+  iox_dirent_t entry;int result;
+  while((result=fileXioDread(directory,&entry))>0)
+    if(!strcasecmp(entry.name,name+1))break;
+  int closed=fileXioDclose(directory);
+  return closed>=0 && result==0;
+}
 static int appLine(FILE *file,char *line,size_t size) {
   if(!fgets(line,size,file))return 0;
   size_t length=strlen(line);
@@ -91,6 +126,9 @@ int lunaAppsLoad(LunaApps *apps) {
   return error;
 }
 int lunaAppsSave(const LunaApps *apps) {
+  // OPL discovery may be used after an unreadable saved list. Allow browsing
+  // and launching, but never overwrite that list with the fallback results.
+  if(apps->saveError)return apps->saveError;
   if(apps->count<0 || apps->count>LUNA_APP_LIMIT)return -EINVAL;
   for(int i=0;i<apps->count;i++)if(strnlen(apps->items[i].name,sizeof(apps->items[i].name))>LUNA_APP_NAME ||
       strnlen(apps->items[i].elf,sizeof(apps->items[i].elf))>PATH_MAX ||
@@ -116,6 +154,40 @@ static char *appTrim(char *text) {
   size_t length=strlen(text);
   while(length && isspace((unsigned char)text[length-1]))text[--length]=0;
   return text;
+}
+int lunaAppsImportOPL(LunaApps *apps,const char *path) {
+  FILE *file=fopen(path,"rb");if(!file)return 0;
+  const size_t capacity=PATH_MAX+LUNA_APP_NAME+16;
+  char *line=malloc(capacity);LunaApp *candidate=malloc(sizeof(*candidate));
+  if(!line || !candidate){free(line);free(candidate);fclose(file);return -ENOMEM;}
+  int initial=apps->count,first=1;
+  while(apps->count<LUNA_APP_LIMIT && fgets(line,capacity,file)) {
+    size_t length=strlen(line);
+    if(length && line[length-1]!='\n' && !feof(file)) {
+      int c;while((c=fgetc(file))!=EOF && c!='\n'){}continue;
+    }
+    char *name=line;
+    if(first && length>=3 && !memcmp(name,"\xef\xbb\xbf",3))name+=3;
+    first=0;name=appTrim(name);
+    if(!*name || *name=='#' || *name==';')continue;
+    char *elf=strchr(name,'=');if(!elf)continue;*elf++=0;
+    name=appTrim(name);elf=appTrim(elf);
+    if(!fieldValid(name,1) || strlen(name)>LUNA_APP_NAME ||
+        !fieldValid(elf,1) || strlen(elf)>PATH_MAX || !strchr(elf,':'))continue;
+    const char *ext=strrchr(elf,'.');if(!ext || strcasecmp(ext,".elf"))continue;
+    memset(candidate,0,sizeof(*candidate));strcpy(candidate->name,name);
+    // Keep wildcard paths portable; resolve them at launch, as OPL does.
+    if(lunaAppsStorePath(elf,candidate->elf,sizeof(candidate->elf)))continue;
+    int duplicate=-1;
+    for(int i=initial;i<apps->count;i++)
+      if(!strcmp(apps->items[i].name,name)){duplicate=i;break;}
+    if(duplicate>=0)apps->items[duplicate]=*candidate;
+    else apps->items[apps->count++]=*candidate;
+  }
+  int error=ferror(file);if(fclose(file))error=1;
+  free(line);free(candidate);
+  if(error){apps->count=initial;return 0;}
+  return 1;
 }
 static int readAppTitle(const char *directory,LunaApp *app) {
   char path[PATH_MAX+1],line[PATH_MAX+LUNA_APP_NAME+16],boot[PATH_MAX+1]="";
@@ -170,8 +242,15 @@ int lunaAppsScan(LunaApps *apps,const char *directory,int memoryCard) {
     int length=snprintf(path,sizeof(path),"%s%s%s",directory,
         directory[strlen(directory)-1]=='/'?"":"/",entry->d_name);
     if(length<0 || (size_t)length>=sizeof(path) || !readAppTitle(path,candidate))continue;
-    int duplicate=0;
-    for(int i=0;i<apps->count;i++)if(!strcasecmp(apps->items[i].elf,candidate->elf))duplicate=1;
+    int duplicate=0;char candidatePath[PATH_MAX+1];
+    int resolvedCandidate=!lunaAppsResolve(candidate->elf,candidatePath,sizeof(candidatePath));
+    for(int i=0;i<apps->count;i++) {
+      char resolved[PATH_MAX+1];
+      if(strcmp(apps->items[i].argument,candidate->argument))continue;
+      if(!strcasecmp(apps->items[i].elf,candidate->elf) ||
+          (resolvedCandidate && !lunaAppsResolve(apps->items[i].elf,resolved,sizeof(resolved)) &&
+           !strcasecmp(resolved,candidatePath)))duplicate=1;
+    }
     if(!duplicate){apps->items[apps->count++]=*candidate;added++;}
   }
   free(candidate);closedir(scan);return added;

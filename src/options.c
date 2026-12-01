@@ -555,13 +555,19 @@ int getTitleLaunchArguments(ArgumentList *result, Target *target) {
   return 0;
 }
 
+// UDPFS honors O_TRUNC on create and overwrite. Leave the destination in
+// place until the write opens it. Other drivers can retain old trailing bytes.
+static int prepareTitleConfigWrite(const char *path) {
+  if (!strncmp(path, "udpfs0:", 7)) return 0;
+  return remove(path) && !configFileMissing(path) ? -EIO : 0;
+}
+
 // Saves title launch arguments to title-specific config file.
 // '$' before the argument name is used as 'disabled' flag.
 // Empty value means that the argument is empty, but still should be used without the value.
 static int writeTitleArgumentsFile(Target *target, ArgumentList *options,
                                     const char *path, int recovery) {
-  // Recreate this destination to avoid stale trailing bytes on BDM.
-  if (remove(path) && !configFileMissing(path)) return -EIO;
+  if (prepareTitleConfigWrite(path)) return -EIO;
   int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
   if (fd < 0) return -EIO;
   // Write each argument into the file
@@ -652,13 +658,13 @@ int updateTitleLaunchArguments(Target *target, ArgumentList *options) {
   result = getTitleLaunchArguments(previous, target);
   if (!result && !gameOptionsBackupValid(backup)) {
     result = writeTitleArgumentsFile(target, previous, backupStage, 1);
-    if (!result && remove(backup) && !configFileMissing(backup)) result = -EIO;
+    if (!result) result = prepareTitleConfigWrite(backup);
     if (!result) result = commitConfigFile(backupStage, backup);
     if (!result && !gameOptionsBackupValid(backup)) result = -EIO;
   }
   freeArgumentList(previous);
   if (result) return result;
-  if (remove(path) && !configFileMissing(path)) return -EIO;
+  if (prepareTitleConfigWrite(path)) return -EIO;
   result = commitConfigFile(stage, path);
   if (result) return result;
   // Removing the recovery file publishes the new choice to readers.

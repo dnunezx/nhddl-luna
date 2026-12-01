@@ -519,6 +519,7 @@ static int legacyAmbientSoundEnabled(Target *target) {
 
 
 void loadLegacyAppearance(Target *target, LunaAppearance *settings) {
+  settings->menuCubes = (LunaMenuCubes){0};
   settings->neoSpeed = NEO_SPEED_NORMAL;
   settings->neoDensity = NEO_DENSITY_NORMAL;
   settings->neoColor = NEO_COLOR_GREEN;

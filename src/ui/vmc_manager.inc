@@ -1,6 +1,12 @@
 // One card-management interface; console-specific formats stay in vmc_storage.
 static TargetList *vmcLibrary;
 void uiVmcSetLibrary(TargetList *library) { vmcLibrary=library; }
+static const char *vmcMmceHelp(void) {
+  return "MMCE uses physical cards. Enable MMCE Game ID switching in Storage Devices for per-game cards.";
+}
+static const char *vmcNoStorageHelp(void) {
+  return STORAGE_SETTINGS.enabled & MODE_MMCE ? vmcMmceHelp() : "No supported local drives found.";
+}
 typedef struct {
   Target *target; ArgumentList *arguments; LunaGameOptions *options; int slot;
 #ifdef LUNA_ENABLE_PSXCORE
@@ -81,7 +87,7 @@ static int vmcChooseRoot(int platform,char root[256]) {
   int selected=0,result=0;BrowserSelector selector={.selected=-1};
   for(;;) {
     drawBrowserFrameSelected(lunaText("Virtual Memory Cards"),lunaText(platform==LUNA_VMC_PS1?"PlayStation":"PlayStation 2"),
-      lunaText(count?"Choose a drive.":"No supported local drives found."),
+      lunaText(count?"Choose a drive.":platform==LUNA_VMC_PS2?vmcNoStorageHelp():"No supported local drives found."),
       PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_TRIANGLE,lunaText("Back")),count,selected,browserFirstRow(selected),rootRow,roots,&selector);
     int input=readInput();if(input&(PAD_CIRCLE|PAD_TRIANGLE))break;
     if(count && (input&PAD_UP))selected=(selected+count-1)%count;
@@ -314,7 +320,7 @@ static void vmcSubmenuDraw(void *context,float opacity) {
 #ifdef LUNA_ENABLE_PSXCORE
   const char *status="Choose a console.";
 #else
-  const char *status=editor->count?"Choose a drive.":"No supported local drives found.";
+  const char *status=editor->count?"Choose a drive.":vmcNoStorageHelp();
 #endif
   LunaCubePage page={.title="Virtual Memory Cards",.count=editor->count,
       .label=vmcSubmenuLabel,.context=editor,.status=status};
@@ -339,6 +345,11 @@ static int vmcSubmenuInput(void *context,int input) {
 }
 static int uiVmcPs2SlotPage(Target *target,ArgumentList *arguments,LunaGameOptions *options,int slot,int *selected) {
   VmcAssignment assignment={.target=target,.arguments=arguments,.options=options,.slot=slot};
+  if(target->device && target->device->mode==MODE_MMCE) {
+    static const char *const physical[]={"Physical card"};
+    *selected=ps1Action("Virtual Memory Cards",target->name,vmcMmceHelp(),physical,1,0);
+    return *selected<0?0:lunaGameOptionsSetVMC(options,arguments,slot,"");
+  }
   static const char *const actions[]={"Choose existing cards","Create","Manage card","Physical card"};
   int action=*selected=ps1Action("Virtual Memory Cards",target->name,"Choose an action for this slot.",actions,4,*selected);if(action<0)return 0;
   if(action==3)return lunaGameOptionsSetVMC(options,arguments,slot,"");
@@ -363,6 +374,11 @@ int uiVmcPs2Slot(Target *target,ArgumentList *arguments,LunaGameOptions *options
   return 0;
 }
 static int uiVmcPs2PolicyPage(Target *target,ArgumentList *arguments,LunaGameOptions *options,int *selected) {
+  if(target->device && target->device->mode==MODE_MMCE) {
+    static const char *const physical[]={"Physical card"};
+    *selected=ps1Action("Card assignment",target->name,vmcMmceHelp(),physical,1,0);
+    return *selected<0?0:lunaGameOptionsSetVMCPair(options,arguments,"","");
+  }
   static const char *const choices[]={"Create cards for this game","Choose existing cards","Use shared cards"};
   int choice=*selected=ps1Action("Card assignment",target->name,"Choose how this game uses memory cards.",choices,3,*selected);if(choice<0)return 0;
   if(choice==1) {

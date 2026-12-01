@@ -31,7 +31,7 @@ static void appearanceWorkspaceAdjust(void *context,int row,int direction) {
   int category=s->category;
   if(category==AP_BACKGROUND&&row>0) {s->category=AP_EFFECTS;row--;}
   appearanceAdjust(s,row,direction);s->category=category;
-  if(s->rows[category]>=appearanceWorkspaceRows(s))s->rows[category]=0;
+  if(category==AP_BACKGROUND&&s->rows[category]>=appearanceWorkspaceRows(s))s->rows[category]=0;
 }
 static const char *appearanceCubeDescription(void *context,int row) {
   return appearanceHubDescription(context,appearanceCubeCategories[row]);
@@ -51,13 +51,26 @@ static void appearanceCubeBegin(void *context) {
 }
 static void appearanceCubeDraw(void *context,float opacity) {
   AppearanceEditor *s=((AppearanceCubeCategory *)context)->editor;
+  int selected=s->rows[s->category];
+  const char *action=(!s->menuCubesOpen && s->category==AP_COLORS && selected==AP_COLOR_MENU_CUBES)?"Open":NULL;
   LunaCubePage page={.title=categories[s->category],.count=appearanceWorkspaceRows(s),
     .label=appearanceCubeLabel,.value=appearanceCubeValue,
     .description=appearanceWorkspaceDescription,.adjust=appearanceWorkspaceAdjust,
     .context=s,.sectionTitle="Appearance"};
   if(s->category==AP_ANIMATIONS && s->animationEditor)
     page.title=s->animationEditor==1?"Customize Cinematic":"Customize Instant";
-  uiCubeSubmenuPageDraw(&page,s->rows[s->category],&s->pageFocus,opacity);
+  if(s->menuCubesOpen) {
+    page.title="Menu Cubes";
+    page.sectionTitle="Colors";
+    selected=s->menuCubesRow;
+    if(selected==AP_CUBE_RESET)action="Reset";
+  }
+  page.libraryFooter=action!=NULL;
+  uiCubeSubmenuPageDraw(&page,selected,&s->pageFocus,opacity);
+  if(action) {
+    ButtonPrompt prompts[]={{ICON_CROSS,lunaText(action)},{ICON_CIRCLE,lunaText("Back")}};
+    uiCubeSubmenuFooterDraw(&(PromptBar){NULL,prompts,2},opacity);
+  }
   uint64_t ink=GS_SETREG_RGBA(235,247,255,(int)(128*opacity));
   if(s->savedAt&&uiNowMs()-s->savedAt<1800U)
     drawTextWindow(gsGlobal->Width*525/640,gsGlobal->Height*24/480,
@@ -77,8 +90,13 @@ static int appearanceCubeInput(void *context,int input) {
     s->animationEditor=0;s->pageFocus.selected=-1;
     return LUNA_CUBE_SUBMENU_STAY;
   }
+  if(s->menuCubesOpen && (input&(PAD_CIRCLE|PAD_TRIANGLE|PAD_START))) {
+    s->menuCubesOpen=0;
+    s->pageFocus.selected=-1;
+    return LUNA_CUBE_SUBMENU_STAY;
+  }
   if(input&(PAD_CIRCLE|PAD_TRIANGLE|PAD_START))return LUNA_CUBE_SUBMENU_BACK;
-  int count=appearanceWorkspaceRows(s),*row=&s->rows[s->category];
+  int count=appearanceWorkspaceRows(s),*row=s->menuCubesOpen?&s->menuCubesRow:&s->rows[s->category];
   if(*row>=count)*row=0;
   if(input&(PAD_UP|PAD_L1))*row=(*row+count-1)%count;
   else if(input&(PAD_DOWN|PAD_R1))*row=(*row+1)%count;
@@ -90,6 +108,13 @@ static int appearanceCubeInput(void *context,int input) {
   } else if(s->category==AP_ANIMATIONS && s->animationEditor && *row==AP_ANIM_RESTORE) {
     if(input&PAD_CROSS)appearanceWorkspaceAdjust(s,*row,0);
   } else if(s->category==AP_THEMES&&*row==1) {
+    if(input&PAD_CROSS)appearanceWorkspaceAdjust(s,*row,0);
+  } else if(s->category==AP_COLORS && !s->menuCubesOpen && *row==AP_COLOR_MENU_CUBES) {
+    if(input&PAD_CROSS) {
+      s->menuCubesOpen=1;
+      s->pageFocus.selected=-1;
+    }
+  } else if(s->menuCubesOpen && *row==AP_CUBE_RESET) {
     if(input&PAD_CROSS)appearanceWorkspaceAdjust(s,*row,0);
   } else if(input&(PAD_LEFT|PAD_RIGHT|PAD_CROSS))
     appearanceWorkspaceAdjust(s,*row,input&PAD_LEFT?-1:1);
