@@ -154,6 +154,8 @@ int getIconWidth(IconType iconType);
 void drawIcon(float x, float y, int z, uint64_t color, IconType iconType);
 // Themed wordmark when selected; otherwise the standard Start-menu artwork.
 void drawLunaLogo(float centerX, float top, float width, int z, uint64_t color);
+// Themed wordmark when selected; otherwise Classic's pixel-tuned artwork.
+void drawClassicLunaLogo(float centerX, float top, float width, int z, uint64_t color);
 // Standard Start-menu wordmark and tint, sampled directly at its 78 x 12 size.
 void drawGameOptionsLogo(float centerX, float top, float width, int z, uint64_t color);
 void drawIconScaled(float x, float y, int z, uint64_t color, IconType iconType, float scale);

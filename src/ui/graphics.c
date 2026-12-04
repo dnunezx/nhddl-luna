@@ -31,6 +31,7 @@ GSTEXTURE **fontPages;
 GSTEXTURE *icons;
 GSTEXTURE *gridSelector;
 static GSTEXTURE gameOptionsLogo;
+static GSTEXTURE classicLogo;
 
 // The supplied selector is opaque, with its glow composited on black. Convert
 // it once into a transparent overlay so grid covers remain visible beneath it.
@@ -150,26 +151,45 @@ static void releaseGraphicsResources(void) {
   free(gridSelector);
   gridSelector = NULL;
   releaseGraphicsTexture(&gameOptionsLogo);
+  releaseGraphicsTexture(&classicLogo);
   graphicsInitialized = 0;
 }
 
-static void prepareGameOptionsLogo(void) {
+static void prepareLunaLogoTexture(GSTEXTURE *texture, const unsigned char *coverage) {
   // Power-of-two backing with transparent padding; the wordmark is 78 x 12.
-  gameOptionsLogo.Width = 128;
-  gameOptionsLogo.Height = 16;
-  gameOptionsLogo.PSM = GS_PSM_CT32;
-  gameOptionsLogo.Filter = GS_FILTER_NEAREST;
-  gameOptionsLogo.Mem = memalign(128, 128 * 16 * sizeof(u32));
-  if (gameOptionsLogo.Mem == NULL)
+  texture->Width = 128;
+  texture->Height = 16;
+  texture->PSM = GS_PSM_CT32;
+  texture->Filter = GS_FILTER_NEAREST;
+  texture->Mem = memalign(128, 128 * 16 * sizeof(u32));
+  if (texture->Mem == NULL)
     return;
-  u32 *pixels = gameOptionsLogo.Mem;
+  u32 *pixels = texture->Mem;
   for (int i = 0; i < 128 * 16; i++)
     pixels[i] = 0x00ffffff;
   for (int y = 0; y < GAME_OPTIONS_LOGO_HEIGHT; y++)
     for (int x = 0; x < GAME_OPTIONS_LOGO_WIDTH; x++) {
-      const u32 alpha = GAME_OPTIONS_LOGO_ALPHA[y * GAME_OPTIONS_LOGO_WIDTH + x] * 128U / 255U;
+      const u32 alpha = coverage[y * GAME_OPTIONS_LOGO_WIDTH + x] * 128U / 255U;
       pixels[(y + 1) * 128 + x + 1] = 0x00ffffff | (alpha << 24);
     }
+}
+
+static void prepareClassicLogo(void) {
+  // Repeat each mask row so both interlaced fields sample the same strokes
+  // when Classic draws the wordmark at its native 78 x 12 size.
+  static const char mask[GAME_OPTIONS_LOGO_HEIGHT / 2][GAME_OPTIONS_LOGO_WIDTH + 1] = {
+      "##             " "      " "##           ##" "      " "###############" "      " "###############",
+      "##             " "      " "##           ##" "      " "             ##" "      " "             ##",
+      "##             " "      " "##           ##" "      " "             ##" "      " "###############",
+      "##             " "      " "##             " "      " "##           ##" "      " "##           ##",
+      "##             " "      " "##             " "      " "##           ##" "      " "##           ##",
+      "###############" "      " "###############" "      " "##           ##" "      " "##           ##",
+  };
+  unsigned char coverage[GAME_OPTIONS_LOGO_WIDTH * GAME_OPTIONS_LOGO_HEIGHT];
+  for (int y = 0; y < GAME_OPTIONS_LOGO_HEIGHT; y++)
+    for (int x = 0; x < GAME_OPTIONS_LOGO_WIDTH; x++)
+      coverage[y * GAME_OPTIONS_LOGO_WIDTH + x] = mask[y / 2][x] == '#' ? 255 : 0;
+  prepareLunaLogoTexture(&classicLogo, coverage);
 }
 
 static void prepareFontPageAlpha(GSTEXTURE *page) {
@@ -256,7 +276,8 @@ int initGraphics() {
   }
   prepareIconsAlpha();
   if(!bindTextureSafe(gsGlobal,icons))goto fail;
-  prepareGameOptionsLogo();
+  prepareLunaLogoTexture(&gameOptionsLogo, GAME_OPTIONS_LOGO_ALPHA);
+  prepareClassicLogo();
 
   gridSelector = calloc(sizeof(GSTEXTURE), 1);
   if (gridSelector != NULL &&
@@ -358,18 +379,11 @@ static void drawLunaLogoFallback(float centerX,float top,float width,int z,uint6
   gsKit_set_test(gsGlobal,savedTest.ATE?GS_ATEST_ON:GS_ATEST_OFF);
 }
 
-void drawLunaLogo(float centerX,float top,float width,int z,uint64_t color) {
-  if (!authoredTextLayout &&
-      uiUndergroundLogoDraw(centerX, top, width, z, ((color >> 24) & 255) / 128.0f))
-    return;
-  drawGameOptionsLogo(centerX,top,width,z,color);
-}
-
-void drawGameOptionsLogo(float centerX,float top,float width,int z,uint64_t color) {
+static void drawStandardLunaLogo(GSTEXTURE *texture, float centerX, float top,
+                                 float width, int z, uint64_t color) {
   if(width<=0||((color>>24)&255)==0)return;
   // All standard wordmarks share the Start menu's ink; retain each screen's fade.
   color=GS_SETREG_RGBA(179,198,216,(color>>24)&255);
-  GSTEXTURE *texture=&gameOptionsLogo;
   texture->Filter=fabsf(width-GAME_OPTIONS_LOGO_WIDTH)<.01f?GS_FILTER_NEAREST:GS_FILTER_LINEAR;
   // Keep a usable logo if this optional texture cannot be allocated or bound.
   if(texture->Mem==NULL||!bindTextureSafe(gsGlobal,texture)) {
@@ -393,6 +407,26 @@ void drawGameOptionsLogo(float centerX,float top,float width,int z,uint64_t colo
   gsGlobal->PrimAlphaEnable=savedAlpha;
   *gsGlobal->Test=savedTest;
   gsKit_set_test(gsGlobal,savedTest.ATE?GS_ATEST_ON:GS_ATEST_OFF);
+}
+
+static void drawThemedLunaLogo(GSTEXTURE *texture, float centerX, float top,
+                               float width, int z, uint64_t color) {
+  if (!authoredTextLayout &&
+      uiUndergroundLogoDraw(centerX, top, width, z, ((color >> 24) & 255) / 128.0f))
+    return;
+  drawStandardLunaLogo(texture, centerX, top, width, z, color);
+}
+
+void drawLunaLogo(float centerX, float top, float width, int z, uint64_t color) {
+  drawThemedLunaLogo(&gameOptionsLogo, centerX, top, width, z, color);
+}
+
+void drawClassicLunaLogo(float centerX, float top, float width, int z, uint64_t color) {
+  drawThemedLunaLogo(&classicLogo, centerX, top, width, z, color);
+}
+
+void drawGameOptionsLogo(float centerX, float top, float width, int z, uint64_t color) {
+  drawStandardLunaLogo(&gameOptionsLogo, centerX, top, width, z, color);
 }
 
 // Draws the icon in [x1,y1],[x2,y2] window.

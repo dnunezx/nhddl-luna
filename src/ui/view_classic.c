@@ -373,8 +373,8 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   uiUndergroundFrameDraw(coverArtX1 - 4, headerHeight, coverArtX2 + 4,
                           gsGlobal->Height - footerHeight + 2, 2, 1);
   // Match Appearance's logo width and top inset, centered in the List header.
-  drawLunaLogo(gsGlobal->Width * .5f, gsGlobal->Height * 20.0f / 480,
-                gsGlobal->Width * 78.0f / 640, 3, FontMainColor);
+  drawClassicLunaLogo(gsGlobal->Width * .5f, gsGlobal->Height * 20.0f / 480,
+                     gsGlobal->Width * 78.0f / 640, 3, FontMainColor);
   const int headerY = headerHeight - getFontLineHeight();
   const int classicRight = baseX + getLineWidth(lunaText("List"));
   const int favoriteTextX = classicRight + 22;
