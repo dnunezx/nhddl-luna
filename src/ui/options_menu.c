@@ -302,8 +302,9 @@ static int editGameInput(OptionsMenuState *state, int input) {
     }
 #ifdef LUNA_ENABLE_PSXCORE
     // Navigation never depends on successful storage IO.
-    if (input & PAD_UP) { state->selectedGameRow = (state->selectedGameRow + 3) % 4; return 0; }
-    if (input & PAD_DOWN) { state->selectedGameRow = (state->selectedGameRow + 1) % 4; return 0; }
+    int count=owRowCount(state,GAME_MEMORY_CARDS);
+    if (input & PAD_UP) { state->selectedGameRow = (state->selectedGameRow + count - 1) % count; return 0; }
+    if (input & PAD_DOWN) { state->selectedGameRow = (state->selectedGameRow + 1) % count; return 0; }
     if (!state->ps1CardsReady) {
       if ((input & (PAD_CROSS | PAD_CIRCLE | PAD_START | PAD_SQUARE)) &&
           uiPs1VmcRetry(state->target, state->vmcStatus)) loadPs1Cards(state);
@@ -312,6 +313,7 @@ static int editGameInput(OptionsMenuState *state, int input) {
     if (input & (PAD_CROSS | PAD_CIRCLE)) {
       int changed = 0;
       if (!state->selectedGameRow) changed = uiPs1VmcPolicy(state->target, &state->ps1Cards);
+      else if (state->selectedGameRow == 4) changed = uiPs1VmcSlot1Source(state->target, &state->ps1Cards);
       else {
         if(state->selectedGameRow<=2)changed=uiPs1VmcSlot(state->target,&state->ps1Cards,state->selectedGameRow-1);
         else uiPs1VmcManage(&state->ps1Cards,-1);

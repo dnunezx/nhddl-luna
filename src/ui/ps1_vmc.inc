@@ -14,6 +14,26 @@ int uiPs1VmcRetry(Target *target, const char *error) {
 const char *uiPs1VmcLoad(Target *target,LunaPsxVmcSettings *settings) {
   ps1Busy("Reading memory card settings...");return lunaPsxVmcLoad(target,settings,NULL);
 }
+static const char *const ps1Slot1Sources[]={"Virtual card","Physical PS1 card","MMCE Game ID","Use default"};
+
+const char *uiPs1VmcSlot1SourceLabel(unsigned source) {
+  return ps1Slot1Sources[source];
+}
+
+int uiPs1VmcSlot1Source(Target *target,LunaPsxVmcSettings *settings) {
+  const char *restriction=lunaPsxHardwareCardRestriction(target);
+  const char *const virtualSources[]={ps1Slot1Sources[LUNA_PS1_SLOT1_VIRTUAL],ps1Slot1Sources[LUNA_PS1_SLOT1_DEFAULT]};
+  int current=restriction?(settings->slot1Source==LUNA_PS1_SLOT1_DEFAULT):settings->slot1Source;
+  int source=ps1Action("Slot 1 source",target->name,
+      restriction?restriction:"Physical PS1 cards and MMCE use console slot 2. Games can read and write the card.",
+      restriction?virtualSources:ps1Slot1Sources,restriction?2:4,current);
+  if(restriction && source==1)source=LUNA_PS1_SLOT1_DEFAULT;
+  if(source<0 || (unsigned)source==settings->slot1Source)return 0;
+  if(source==LUNA_PS1_SLOT1_MMCE && !ps1Confirm("Use MMCE Game ID?",
+      "Needs sd2psXtd with PS1 Game ID enabled and an existing channel 1 image for this game."))return 0;
+  settings->slot1Source=source;
+  return 1;
+}
 static int ps1CollectRoots(BrowserRoot *roots) {
   int count = 0;
   for (int i = 0; i < MAX_DEVICES; ++i) {
@@ -79,7 +99,7 @@ static int ps1Assign(Target *target,LunaPsxVmcSettings *settings,const char *roo
   snprintf(selected.key,sizeof(selected.key),"%s",key);
   unsigned char gameVolume[16];const char *error=lunaPsxVmcVolume(settings->gameRoot,gameVolume,1);
   if(!error)error=lunaPsxVmcVolume(root,selected.volume,0);
-  if(!error)error=lunaPsxVmcPrepare(&selected,0);
+  if(!error)error=lunaPsxVmcPrepareForLaunch(&selected,0);
   if(error){ps1Message(error);return 0;}*settings=selected;return 1;
 }
 static int ps1CreateAt(const char *root,Target *target,LunaPsxVmcSettings *settings) {
@@ -149,6 +169,10 @@ void uiPs1VmcDescribe(const LunaPsxVmcSettings *s,char name[64],char slots[2][32
   char root[8],relative[2][NP_FILE_PATH_BYTES],path[LUNA_VMC_PATH];
   const char *error=lunaPsxVmcResolve(s,root,relative);
   for(unsigned i=0;i<2;++i) {
+    if(!i && lunaPsxVmcSlot1Source(s)!=LUNA_PS1_SLOT1_VIRTUAL) {
+      snprintf(slots[i],32,"%s",lunaText("Inactive"));
+      continue;
+    }
     if(error){snprintf(slots[i],32,"%s",lunaText("Unavailable"));continue;}
     snprintf(path,sizeof(path),"%s%s",root,relative[i]);
     const char *problem=lunaVmcReady(path,LUNA_VMC_PS1);

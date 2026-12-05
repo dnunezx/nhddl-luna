@@ -51,7 +51,7 @@ GlassColorPreset loadGlassColorPreset(Target *target);
 // The UI font defaults to DejaVu Sans when no valid preference exists.
 UIFont loadUIFont(Target *target);
 
-// Ambient sound is disabled when no valid preference has been saved.
+// Ambient sound defaults to on when no valid preference has been saved.
 int loadAmbientSoundEnabled(Target *target);
 
 #endif

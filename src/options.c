@@ -4,6 +4,7 @@
 #include "devices/devices.h"
 #include "ui/game_options.h"
 #include "storage.h"
+#include "vmc_storage.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -976,6 +977,16 @@ ArgumentList *loadLaunchArgumentLists(Target *target) {
     core->isGlobal = 0;
   (void)lunaApplyGlobalGameCore(result, globalOpl);
   (void)lunaApplyGlobalPS2Logo(result, loadPS2LogoEnabled(target));
+  if (!res && target->platform == TARGET_PS2 && STORAGE_SETTINGS.ps2VirtualCards) {
+    for (int slot = 0; slot < 2; ++slot) {
+      const char *name = slot ? "mc1" : "mc0";
+      char path[LUNA_VMC_PATH];
+      if (getArgument(result, name) || storagePS2SharedCardPath(target->device, slot, path, sizeof(path)))
+        continue;
+      Argument *card = insertArgument(result, name, path);
+      if (card) card->isGlobal = 1;
+    }
+  }
   return result;
 }
 

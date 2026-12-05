@@ -559,8 +559,6 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
   int visualFocus = -1;
   int visualFocusDistance = 0x7FFFFFFF;
   int foregroundCacheIdx = -1;
-  int panelLineY;
-  int panelLineHeight = psbbnFieldStableHeight();
 
 #ifdef LUNA_CAMERA_ANIMATIONS
   lunaCameraCollectionBeginFrame(titles->total > 0
@@ -601,11 +599,6 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
     drawCollectionCornerArt(covers[visualFocus], visualFocus, entryProgress,
                             getTargetByIdx(titles, targetIndex[visualFocus]));
 
-  // The original shell keeps the Collection selector on the left and lets
-  // the cover stack overlap its right edge.
-  panelLineY = psbbnFieldStableY(headerHeight + 42);
-  gsKit_prim_sprite(gsGlobal, 24, panelLineY, panelRight, panelLineY + panelLineHeight, 1, glassPresetColor(0x2A, 0x74, 0xB8, 0x18));
-  gsKit_prim_line(gsGlobal, 24, panelLineY, 24, psbbnFieldStableY(bottom), 1, glassPresetColor(0x2A, 0x8C, 0xE8, 0x14));
   // Dock the selector low on the left so the cover tail can recede through the
   // space it previously occupied without colliding with the words.
   int selectorCenterY = psbbnFieldStableY(gsGlobal->Height - footerHeight - getFontLineHeight() - 16);

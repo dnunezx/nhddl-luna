@@ -1,4 +1,4 @@
-// LUNA supplies existing shared cards to the unchanged PSXCore bootstrap.
+// LUNA selects card sources and hands them to the PSXCore bootstrap.
 #include "luna_psxcore.h"
 #include "luna_psxcore_library.h"
 #include "luna_psxcore_discset.h"
@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 // Match the unchanged bootstrap's firmware profile before leaving the UI.
 static const char *firmwareCheck(const char *path,unsigned index) {
@@ -40,6 +41,13 @@ static const char *firmwareCheck(const char *path,unsigned index) {
     return error;
 }
 static int titleError(char *out,size_t size,const char *message) {snprintf(out,size,"%s",lunaText(message));return -1;}
+const char *lunaPsxHardwareCardRestriction(const Target *target) {
+    if(target->discs) return "Physical PS1 cards require a single-disc launch.";
+    if(!strncasecmp(NEUTRINO_ELF_PATH,"mc1:",4) || !strncasecmp(NEUTRINO_ELF_PATH,"mmce1:",6) ||
+       !strncasecmp(LUNA_PSXCORE_RETURN_PATH,"mc1:",4))
+        return "Physical PS1 cards need console slot 2. Start LUNA from another device.";
+    return NULL;
+}
 int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
     int createCards,int codeValidation,int hdtvFix,int startDisc,char *error,size_t size,int (*progress)(uint64_t,uint64_t)) {
     if(!target || target->platform!=TARGET_PS1 || !target->device ||
@@ -82,6 +90,13 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
             return titleError(error,size,"The selected game changed. Reopen its memory card settings.");
         settings=*selection;
     }
+    const char *cardOption=NULL;
+    unsigned slot1Source=lunaPsxVmcSlot1Source(&settings);
+    if(slot1Source!=LUNA_PS1_SLOT1_VIRTUAL) {
+        reason=lunaPsxHardwareCardRestriction(target);
+        if(reason)return titleError(error,size,reason);
+        cardOption=slot1Source==LUNA_PS1_SLOT1_MMCE?"--mmce-card0-write":"--physical-card0-write";
+    }
     char id[12];reason=lunaPsxDiscInfo(path,id);
     if(reason){snprintf(error,size,lunaText("Cannot prepare PS1 disc: %s"),lunaText(reason));return -1;}
     char asset[192];const char *names[]={"POPS.ELF","IOPRP252.IMG"};
@@ -96,7 +111,7 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
         if(reason)return titleError(error,size,reason);
     }
     if(settings.mode==LUNA_PS1_CARDS_DEFAULT)createCards=1;
-    reason=lunaPsxVmcPrepare(&settings,createCards);
+    reason=lunaPsxVmcPrepareForLaunch(&settings,createCards);
     if(reason) {
         if(!strcmp(reason,"Memory cards have not been created yet.")) {
             snprintf(error,size,"%s",lunaText("This pair needs PS1 memory cards.\nPress Square to create missing cards and launch.\nPress Triangle to return."));return 1;
@@ -137,7 +152,10 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
     snprintf(bootstrap,sizeof(bootstrap),"%.*s/psxcore-runtime-bootstrap.elf",(int)(slash-NEUTRINO_ELF_PATH),NEUTRINO_ELF_PATH);
     snprintf(discDevice,sizeof(discDevice),"%u",(unsigned)target->device->index);
     const char *args[LUNA_PSX_MAX_ARGS]={"--file",path,"--backend",target->device->mode==MODE_USB?"usb":"ata",
-        "--device",discDevice,"--card0",cards[0],"--card1",cards[1]};unsigned count=10;
+        "--device",discDevice};unsigned count=6;
+    if(cardOption)args[count++]=cardOption;
+    else {args[count++]="--card0";args[count++]=cards[0];}
+    args[count++]="--card1";args[count++]=cards[1];
     // The pinned firmware's direct-file boot needs PSXCore's guarded license
     // adapter. Use its public option; the core validates and owns the change.
     args[count++]="--license";

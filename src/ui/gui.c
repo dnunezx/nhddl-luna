@@ -222,10 +222,6 @@ int psbbnFieldStableY(int y) {
   return (gsGlobal->Interlace == GS_INTERLACED) ? (y & ~1) : y;
 }
 
-int psbbnFieldStableHeight(void) {
-  return (gsGlobal->Interlace == GS_INTERLACED) ? 2 : 1;
-}
-
 void initVMode(GSGLOBAL *gsGlobal) {
   // Retain the console's original region for Auto after a runtime mode change.
   static int consoleMode;

@@ -162,9 +162,11 @@ endif()
 
 if(LUNA_ENABLE_PSXCORE)
   enable_language(ASM)
+  set(LUNA_PSXCORE_RETURN_PATH "mc0:/APP_LUNA/luna.elf" CACHE STRING "PSXCore in-game return path")
   target_sources(${EE_BIN} PRIVATE src/psxcore_launch.c src/psxcore_transfer.c src/psxcore_transfer.S src/psxcore_library.c src/psxcore_title.c src/psxcore_vmc.c src/psxcore_discset.c src/psxcore_discset_io.c)
   target_link_libraries(${EE_BIN} PSXCore::core)
-  target_compile_definitions(${EE_BIN} PRIVATE LUNA_ENABLE_PSXCORE=1)
+  target_compile_definitions(${EE_BIN} PRIVATE LUNA_ENABLE_PSXCORE=1
+    LUNA_PSXCORE_RETURN_PATH="${LUNA_PSXCORE_RETURN_PATH}")
   target_link_options(${EE_BIN} PRIVATE -Wl,--defsym=luna_psxcore_heap_limit=1)
 endif()
 

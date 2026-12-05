@@ -99,14 +99,19 @@ static void drawCollectionV2(TargetList *titles, int selectedTitleIdx, int flowO
                               float optionsProgress) {
   drawSharedLibraryBackground(frameNowMs);
   int left = gsGlobal->Width * 6 / 100;
-  int labelY = psbbnFieldStableY(gsGlobal->Height / 2 - getFontLineHeight() / 2);
-  drawPSBBNFocusGlow(left,labelY,gsGlobal->Width * 30 / 100,
-      left + getLineWidth(lunaText("Collection")));
-  drawTextWindow(left,labelY,gsGlobal->Width * 30 / 100,0,6,
-      FontMainColor,ALIGN_LEFT,lunaText("Collection"));
-  if (favoritesOnly)
-    drawTextWindow(left,labelY + getFontLineHeight() + 10,gsGlobal->Width / 3,0,6,
-        HeaderTextColor,ALIGN_LEFT,lunaText("Favorites"));
+  int right = gsGlobal->Width * 30 / 100;
+  int lineHeight = getFontLineHeight();
+  int collectionY = psbbnFieldStableY(gsGlobal->Height / 2 - lineHeight / 2);
+  int favoritesY = psbbnFieldStableY(collectionY + lineHeight + 10);
+  const char *collectionLabel = lunaText("Collection");
+  const char *favoritesLabel = lunaText("Favorites");
+  int activeY = favoritesOnly ? favoritesY : collectionY;
+  int activeRight = left + getLineWidth(favoritesOnly ? favoritesLabel : collectionLabel);
+  drawPSBBNFocusGlow(left, activeY, right, activeRight);
+  drawTextWindow(left, collectionY, right, 0, 6,
+                 favoritesOnly ? HeaderTextColor : FontMainColor, ALIGN_LEFT, collectionLabel);
+  drawTextWindow(left, favoritesY, right, 0, 6,
+                 favoritesOnly ? FontMainColor : HeaderTextColor, ALIGN_LEFT, favoritesLabel);
   if (titles->total <= 0) {
     drawTextWindow(gsGlobal->Width / 3,headerHeight,gsGlobal->Width - keepoutArea,
         gsGlobal->Height-footerHeight,6,HeaderTextColor,ALIGN_CENTER,

@@ -22,6 +22,8 @@ int uiPs1VmcPolicy(Target *target, LunaPsxVmcSettings *settings);
 // Returns 1 after changing the pending per-game assignment.
 int uiPs1VmcPicker(Target *target, LunaPsxVmcSettings *settings);
 int uiPs1VmcSlot(Target *target, LunaPsxVmcSettings *settings, int slot);
+int uiPs1VmcSlot1Source(Target *target, LunaPsxVmcSettings *settings);
+const char *uiPs1VmcSlot1SourceLabel(unsigned source);
 void uiPs1VmcManage(const LunaPsxVmcSettings *settings, int slot);
 void uiPs1VmcDescribe(const LunaPsxVmcSettings *settings, char name[64], char slots[2][32]);
 // Returns STORAGE_UI_REFRESH only after saving a playlist and requesting a scan.

@@ -40,18 +40,6 @@ static const char *vmcPs2Path(Target *target,const char *value,char out[LUNA_VMC
   out[used]=0;
   return NULL;
 }
-const char *uiVmcCheckPs2(Target *target,ArgumentList *arguments) {
-  if(!target || !arguments)return "Cannot read game settings.";
-  char paths[2][LUNA_VMC_PATH]={{0}};
-  for(unsigned i=0;i<2;++i) {
-    Argument *card=getArgument(arguments,i?"mc1":"mc0");
-    if(!card || card->isDisabled || !card->value || !card->value[0] || !strcmp(card->value,"no") || !strcmp(card->value,"yes"))continue;
-    const char *pathError=vmcPs2Path(target,card->value,paths[i]);if(pathError)return pathError;
-    const char *error=lunaVmcReady(paths[i],LUNA_VMC_PS2);if(error)return error;
-  }
-  if(paths[0][0] && paths[1][0] && !strcasecmp(paths[0],paths[1]))return "Use a different card image in each slot.";
-  return NULL;
-}
 static int vmcEnsureDirectory(const char *path) {
   iox_stat_t st;if(fileXioGetStat(path,&st)>=0)return FIO_S_ISDIR(st.mode);
   return fileXioMkdir(path,0777)>=0;
@@ -62,6 +50,29 @@ static int vmcStorageDirectory(int platform,const char *root,char path[256]) {
     snprintf(path,256,"%s/POPS/CARDS",root);
   } else snprintf(path,256,"%s%sVMC",root,root[strlen(root)-1]=='/'?"":"/");
   return vmcEnsureDirectory(path);
+}
+const char *uiVmcCheckPs2(Target *target,ArgumentList *arguments) {
+  if(!target || !arguments)return "Cannot read game settings.";
+  char paths[2][LUNA_VMC_PATH]={{0}};
+  int shared[2]={0};
+  for(int i=0;i<2;++i) {
+    Argument *card=getArgument(arguments,i?"mc1":"mc0");
+    if(!card || card->isDisabled || !card->value || !card->value[0] || !strcmp(card->value,"no") || !strcmp(card->value,"yes"))continue;
+    const char *error=vmcPs2Path(target,card->value,paths[i]);if(error)return error;
+    char defaultPath[LUNA_VMC_PATH];
+    shared[i]=STORAGE_SETTINGS.ps2VirtualCards && card->isGlobal &&
+        !storagePS2SharedCardPath(target->device,i,defaultPath,sizeof(defaultPath)) && !strcmp(card->value,defaultPath);
+  }
+  if(paths[0][0] && paths[1][0] && !strcasecmp(paths[0],paths[1]))return "Use a different card image in each slot.";
+  if(shared[0] || shared[1]) {
+    char directory[256];
+    if(!vmcStorageDirectory(LUNA_VMC_PS2,storageVMCRoot(target->device),directory))return "Could not open the shared card folder.";
+  }
+  for(int i=0;i<2;++i)if(paths[i][0]) {
+    const char *error=shared[i]?lunaVmcEnsure(paths[i],LUNA_VMC_PS2,NULL):lunaVmcReady(paths[i],LUNA_VMC_PS2);
+    if(error)return error;
+  }
+  return NULL;
 }
 static int vmcCollectRoots(int platform,BrowserRoot *roots) {
 #ifndef LUNA_ENABLE_PSXCORE
@@ -119,7 +130,7 @@ static int vmcAssignSelected(const char *path,void *context) {
 #ifdef LUNA_ENABLE_PSXCORE
   if(a->ps1) {
     char root[8],cards[2][NP_FILE_PATH_BYTES],selectedRoot[8];unsigned char volume[16],gameVolume[16];
-    if(a->ps1->mode==LUNA_PS1_CARDS_DEFAULT){error=lunaPsxVmcPrepare(a->ps1,1);if(error){ps1Message(error);return 0;}}
+    if(a->ps1->mode==LUNA_PS1_CARDS_DEFAULT){error=lunaPsxVmcPrepareForLaunch(a->ps1,1);if(error){ps1Message(error);return 0;}}
     const char *colon=strchr(path,':');
     if(!colon || colon-path!=5 || !np_file_card_path_valid(colon+1)){ps1Message("Choose a PS1 card inside /POPS/CARDS on a supported drive.");return 0;}
     snprintf(selectedRoot,sizeof(selectedRoot),"%.6s",path);
@@ -132,7 +143,7 @@ static int vmcAssignSelected(const char *path,void *context) {
     if(!np_file_card_pair_valid(cards)){ps1Message("Use a different card image in each slot.");return 0;}
     LunaPsxVmcSettings next=*a->ps1;next.mode=LUNA_PS1_CARDS_SLOTS;memset(next.key,0,sizeof(next.key));
     memcpy(next.volume,volume,16);memcpy(next.cards,cards,sizeof(cards));
-    error=lunaPsxVmcPrepare(&next,0);if(error){ps1Message(error);return 0;}
+    error=lunaPsxVmcPrepareForLaunch(&next,0);if(error){ps1Message(error);return 0;}
     *a->ps1=next;return 1;
   }
 #endif
@@ -403,7 +414,7 @@ static int uiVmcPs2PolicyPage(Target *target,ArgumentList *arguments,LunaGameOpt
     if(!choice && exists){ps1Message("A card with this name already exists. Choose existing cards or another name.");return 0;}
   }
   for(unsigned i=0;i<2;++i) {
-    iox_stat_t st;const char *error=fileXioGetStat(paths[i],&st)>=0?lunaVmcReady(paths[i],LUNA_VMC_PS2):lunaVmcCreate(paths[i],LUNA_VMC_PS2,vmcProgress);
+    const char *error=lunaVmcEnsure(paths[i],LUNA_VMC_PS2,vmcProgress);
     if(error){ps1Message(error);return 0;}
   }
   return lunaGameOptionsSetVMCPair(options,arguments,paths[0],paths[1]);

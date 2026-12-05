@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <timer.h>
 #define NEWLIB_PORT_AWARE
@@ -202,10 +203,13 @@ _Static_assert(sizeof(VmcSelectionV1) == 368, "LUNA legacy card selection layout
 typedef struct {
   uint32_t magic, version, mode;
   char gamePath[NP_FILE_PATH_BYTES], key[49];
-  unsigned char volume[16], reserved[3];
+  unsigned char volume[16], slot1Source, reserved[2];
   char cards[2][NP_FILE_PATH_BYTES];
   unsigned char sha256[32];
 } VmcSelection;
+_Static_assert(sizeof(VmcSelection) == sizeof(VmcSelectionV1) + 2 * NP_FILE_PATH_BYTES,
+               "LUNA card selection layout");
+static const char *prepareVirtualCards(const LunaPsxVmcSettings *s, int create, unsigned firstSlot);
 static void settingsPath(const LunaPsxVmcSettings *s, char path[160]) {
   unsigned char hash[32]; char hex[65];
   np_boot_sha256(s->gamePath,strlen(s->gamePath)+1,hash); hexDigest(hash,hex);
@@ -213,8 +217,9 @@ static void settingsPath(const LunaPsxVmcSettings *s, char path[160]) {
 }
 static const char *selectionCheck(const VmcSelection *r, const LunaPsxVmcSettings *s) {
   unsigned char hash[32]; np_boot_sha256(r,offsetof(VmcSelection,sha256),hash);
-  if (r->magic != 0x33434d4c || r->version != 2 || r->mode > LUNA_PS1_CARDS_SLOTS ||
-      r->reserved[0] || r->reserved[1] || r->reserved[2] || memcmp(hash,r->sha256,32) ||
+  if (r->magic != 0x33434d4c || (r->version != 2 && r->version != 3) || r->mode > LUNA_PS1_CARDS_SLOTS ||
+      r->slot1Source > LUNA_PS1_SLOT1_DEFAULT || (r->version == 2 && r->slot1Source) ||
+      r->reserved[0] || r->reserved[1] || memcmp(hash,r->sha256,32) ||
       !memchr(r->gamePath,0,sizeof(r->gamePath)) || strcmp(r->gamePath,s->gamePath) ||
       !memchr(r->key,0,sizeof(r->key))) return "The memory card selection is invalid.";
   if (r->mode == LUNA_PS1_CARDS_DEFAULT ? r->key[0] || np_file_volume_id_present(r->volume) :
@@ -241,6 +246,9 @@ const char *lunaPsxVmcLoad(Target *target, LunaPsxVmcSettings *s, LunaPsxVmcProg
       !lunaPsxVmcDevice(target->device,s->gameRoot) || strncmp(target->fullPath,s->gameRoot,6))
     return "This PS1 game needs supported local storage.";
   const char *identityError=lunaPsxGameIdentity(target,s->gamePath);if(identityError)return identityError;
+  s->slot1Source = LUNA_PS1_SLOT1_DEFAULT;
+  s->defaultSlot1Source = lunaPsxHardwareCardRestriction(target) ?
+                          LUNA_PS1_SLOT1_VIRTUAL : STORAGE_SETTINGS.ps1CardDefault;
   char path[160], stage[168]; settingsPath(s,path); snprintf(stage,sizeof(stage),"%s.new",path);
   if (!missing(stage)) return "An interrupted card selection needs recovery. Preserve its .new file.";
   snprintf(stage,sizeof(stage),"%s.prev",path);
@@ -262,18 +270,21 @@ const char *lunaPsxVmcLoad(Target *target, LunaPsxVmcSettings *s, LunaPsxVmcProg
   }
   VmcSelection record; const char *error = readSelection(path,&record,s);
   if (error) return error;
+  s->slot1Source = record.slot1Source;
   s->mode=record.mode; memcpy(s->key,record.key,sizeof(s->key)); memcpy(s->volume,record.volume,16);memcpy(s->cards,record.cards,sizeof(s->cards));
   return NULL;
 }
 const char *lunaPsxVmcSave(const LunaPsxVmcSettings *s) {
   if (!rootValid(s->gameRoot) || !np_file_path_valid(s->gamePath,sizeof(s->gamePath),1)) return "The game path is invalid.";
-  VmcSelection record={0}; record.magic=0x33434d4c; record.version=2; record.mode=s->mode;
+  if (s->slot1Source > LUNA_PS1_SLOT1_DEFAULT) return "The memory card selection is invalid.";
+  VmcSelection record={0}; record.magic=0x33434d4c; record.version=s->slot1Source ? 3 : 2; record.mode=s->mode;
+  record.slot1Source = s->slot1Source;
   memcpy(record.key,s->key,sizeof(record.key)); memcpy(record.volume,s->volume,16);
   memcpy(record.gamePath,s->gamePath,sizeof(record.gamePath));
   if(s->mode==LUNA_PS1_CARDS_SLOTS)memcpy(record.cards,s->cards,sizeof(record.cards));
   np_boot_sha256(&record,offsetof(VmcSelection,sha256),record.sha256);
   const char *error=selectionCheck(&record,s); if (error) return error;
-  if (s->mode!=LUNA_PS1_CARDS_DEFAULT) { error=lunaPsxVmcPrepare(s,0); if(error)return error; }
+  if (s->mode!=LUNA_PS1_CARDS_DEFAULT) { error=lunaPsxVmcPrepareForLaunch(s,0); if(error)return error; }
   char path[160], stage[168], previous[168];
   snprintf(path,sizeof(path),"%s/POPS",s->gameRoot); error=directory(path); if(error)return error;
   snprintf(path,sizeof(path),"%s/POPS/CARD_SELECTIONS",s->gameRoot); error=directory(path); if(error)return error;
@@ -303,7 +314,8 @@ const char *lunaPsxVmcReset(Target *target) {
   if(target->discs) {
     // Persist an explicit default after resolving a migration conflict; never
     // rewrite any member's old selection or its memory-card images.
-    s.mode=LUNA_PS1_CARDS_DEFAULT;memset(s.key,0,sizeof(s.key));memset(s.volume,0,16);memset(s.cards,0,sizeof(s.cards));
+    s.mode=LUNA_PS1_CARDS_DEFAULT;s.slot1Source=LUNA_PS1_SLOT1_VIRTUAL;
+    memset(s.key,0,sizeof(s.key));memset(s.volume,0,16);memset(s.cards,0,sizeof(s.cards));
     return lunaPsxVmcSave(&s);
   }
   return NULL;
@@ -357,7 +369,7 @@ static const char *copyVerified(const char *source, const char *destination) {
   return bad || memcmp(original, copied, 32) ? "The copied file failed verification." : NULL;
 }
 
-static const char *checkRecovery(const char *base) {
+static const char *checkRecovery(const char *base, unsigned firstSlot) {
   char paths[2][NP_FILE_PATH_BYTES], path[288];
   const char *error=lunaPsxVmcPaths(base,paths); if(error)return error;
   snprintf(path,sizeof(path),"%s/cards.pending",base);
@@ -365,7 +377,7 @@ static const char *checkRecovery(const char *base) {
   snprintf(path,sizeof(path),"%s/cards.pending.new",base);
   if (!missing(path)) return "A card operation was interrupted. Open Manage cards > Recover cards.";
   const char *suffix[]={".new",".bak",".recover",".recovery-old"};
-  for(unsigned i=0;i<2;++i) {
+  for(unsigned i=firstSlot;i<2;++i) {
     for(unsigned j=0;j<4;++j) {
       snprintf(path,sizeof(path),"%.6s%s%s",base,paths[i],suffix[j]);
       if(!missing(path))return "An unfinished save needs recovery. Open Manage cards > Recover cards.";
@@ -385,10 +397,21 @@ static void cardFrame(unsigned frame,unsigned char p[128]) {
   for(unsigned i=0;i<127;++i)p[127]^=p[i];
 }
 const char *lunaPsxVmcPrepare(const LunaPsxVmcSettings *s,int create) {
+  return prepareVirtualCards(s, create, 0);
+}
+unsigned lunaPsxVmcSlot1Source(const LunaPsxVmcSettings *s) {
+  return s->slot1Source == LUNA_PS1_SLOT1_DEFAULT ? s->defaultSlot1Source : s->slot1Source;
+}
+const char *lunaPsxVmcPrepareForLaunch(const LunaPsxVmcSettings *s,int create) {
+  return prepareVirtualCards(s, create, lunaPsxVmcSlot1Source(s) != LUNA_PS1_SLOT1_VIRTUAL);
+}
+static const char *prepareVirtualCards(const LunaPsxVmcSettings *s,int create,unsigned firstSlot) {
   if(s->mode==LUNA_PS1_CARDS_SLOTS) {
     char root[8],cards[2][NP_FILE_PATH_BYTES],path[LUNA_VMC_PATH];
     const char *error=lunaPsxVmcResolve(s,root,cards);if(error)return error;
-    for(unsigned i=0;i<2;++i) {
+    if (firstSlot && !strcasecmp(cards[1], NP_FILE_CARD0))
+      return "Choose a different virtual card for slot 2 when using a physical card.";
+    for(unsigned i=firstSlot;i<2;++i) {
       snprintf(path,sizeof(path),"%s%s",root,cards[i]);
       error=lunaVmcReady(path,LUNA_VMC_PS1);if(error)return error;
     }
@@ -396,10 +419,10 @@ const char *lunaPsxVmcPrepare(const LunaPsxVmcSettings *s,int create) {
   }
   char base[128], paths[2][NP_FILE_PATH_BYTES], path[288];
   const char *error=lunaPsxVmcBase(s,base); if(error)return error;
-  error=checkRecovery(base); if(error)return error;
+  error=checkRecovery(base,firstSlot); if(error)return error;
   error=lunaPsxVmcPaths(base,paths); if(error)return error;
-  int absentSlots[2]; unsigned char hash[32];
-  for(unsigned i=0;i<2;++i) {
+  int absentSlots[2]={0}; unsigned char hash[32];
+  for(unsigned i=firstSlot;i<2;++i) {
     snprintf(path,sizeof(path),"%.6s%s",base,paths[i]); absentSlots[i]=missing(path);
     if(!absentSlots[i]){error=lunaVmcReady(path,LUNA_VMC_PS1);if(!error)error=lunaPsxVmcCard(path,hash);if(error)return error;}
     else {
@@ -441,7 +464,7 @@ const char *lunaPsxVmcCreate(const char *root,const char *name,char key[49]) {
 static const char *snapshot(const char *base,char out[256],int recovery) {
   char cards[2][NP_FILE_PATH_BYTES],path[288],destination[288],parent[128];
   const char *error=lunaPsxVmcPaths(base,cards);if(error)return error;
-  if(!recovery) { error=checkRecovery(base);if(error)return error; }
+  if(!recovery) { error=checkRecovery(base,0);if(error)return error; }
   snprintf(parent,sizeof(parent),"%.6s/POPS/BACKUPS",base);error=directory(parent);if(error)return error;
   for(unsigned i=1;i<=9999;++i) {
     snprintf(out,256,"%s/%llu_%04u",parent,(unsigned long long)GetTimerSystemTime(),i);
@@ -472,7 +495,7 @@ static const char *snapshot(const char *base,char out[256],int recovery) {
 const char *lunaPsxVmcBackup(const char *base,char out[256]) {return snapshot(base,out,0);}
 const char *lunaPsxVmcReplace(const char *base,const char *source,int slot) {
   if(slot < -1 || slot > 1)return "Choose a valid slot.";
-  const char *error=checkRecovery(base);if(error)return error;
+  const char *error=checkRecovery(base,0);if(error)return error;
   char relative[2][NP_FILE_PATH_BYTES],cards[2][288],inputs[2][288],stage[2][288],old[2][288],pending[160],backup[256];
   unsigned char hashes[2][32],check[32];
   error=lunaPsxVmcPaths(base,relative);if(error)return error;

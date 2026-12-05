@@ -15,5 +15,6 @@ const char *lunaVmcReplace(const char *path, const char *source, int platform, L
 /* Recovery snapshots every candidate, including invalid ones, before mutation. */
 const char *lunaVmcRecover(const char *path, const char *suffix, int platform, LunaVmcProgress progress);
 const char *lunaVmcCreate(const char *path, int platform, LunaVmcProgress progress);
+const char *lunaVmcEnsure(const char *path, int platform, LunaVmcProgress progress);
 extern const char *const lunaVmcRecoverySuffixes[9];
 #endif

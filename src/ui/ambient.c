@@ -15,6 +15,8 @@
 #define AMBIENT_CORE 1
 #define AMBIENT_VOICES 3U
 #define AMBIENT_VOLUME 0x3fff
+#define AMBIENT_SPU_RATE 48000U
+#define AMBIENT_SPU_PITCH 0x1000U
 
 extern unsigned char ps2snd_irx[] __attribute__((aligned(16)));
 extern uint32_t size_ps2snd_irx;
@@ -24,6 +26,7 @@ static int audioInitialized;
 static int enabled;
 static uint32_t channelBytes;
 static uint32_t sampleFrames;
+static uint16_t voicePitch;
 static uint8_t uploadBuffer[AMBIENT_UPLOAD_BYTES] __attribute__((aligned(64)));
 
 static uint16_t read16(const uint8_t *p) {
@@ -39,8 +42,11 @@ static int inspectAudio(FILE *file) {
   uint8_t header[32];
   if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
       memcmp(header, "LADP", 4) || read16(header + 4) != 1 ||
-      read16(header + 6) != 2 || read32(header + 8) != 48000 ||
+      read16(header + 6) != 2 ||
       read32(header + 20) || read32(header + 24) || read32(header + 28))
+    return -1;
+  uint32_t sampleRate = read32(header + 8);
+  if (sampleRate != AMBIENT_SPU_RATE && sampleRate != AMBIENT_SPU_RATE / 2)
     return -1;
   sampleFrames = read32(header + 12);
   channelBytes = read32(header + 16);
@@ -54,6 +60,7 @@ static int inspectAudio(FILE *file) {
       ftell(file) != (long)(sizeof(header) + channelBytes * 2) ||
       fseek(file, sizeof(header), SEEK_SET))
     return -1;
+  voicePitch = sampleRate * AMBIENT_SPU_PITCH / AMBIENT_SPU_RATE;
   return 0;
 }
 
@@ -97,7 +104,7 @@ static void startVoices(void) {
     sceSdSetAddr(voice | SD_VADDR_LSAX, address);
     sceSdSetParam(voice | SD_VPARAM_VOLL, channel == 0 ? AMBIENT_VOLUME : 0);
     sceSdSetParam(voice | SD_VPARAM_VOLR, channel == 1 ? AMBIENT_VOLUME : 0);
-    sceSdSetParam(voice | SD_VPARAM_PITCH, 0x1000);
+    sceSdSetParam(voice | SD_VPARAM_PITCH, voicePitch);
     sceSdSetParam(voice | SD_VPARAM_ADSR1,
                   SD_SET_ADSR1(SD_ADSR_AR_LINEARi, 0x10, 0, 15));
     sceSdSetParam(voice | SD_VPARAM_ADSR2,

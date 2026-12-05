@@ -11,7 +11,9 @@
 #include "ui/ambient.h"
 #include "ui/space_flight.h"
 #include "ui/neo.h"
+#include "ui/file_manager.h"
 #include "options.h"
+#include "storage.h"
 #include <libpad.h>
 #include <math.h>
 #include <stdio.h>
@@ -69,7 +71,11 @@ static const char *const menuCubeColors[LUNA_CUBE_COLOR_COUNT]={
 };
 static const char *const menuCubeFinishes[LUNA_CUBE_FINISH_COUNT]={"Clear","Frosted"};
 static const char *const menuCubeGlows[LUNA_CUBE_GLOW_COUNT]={"Original","Soft","Off"};
-static const char *const shapes[]={"Diamond","Cube","Octahedron","Sphere","LUNA","Skull","Atom","Iron Cross"};
+static const char *const shapes[]={
+  "Diamond","Cube","Octahedron","Sphere","LUNA","Skull","Atom","Iron Cross",
+  "Spiral Galaxy","Ripple"
+};
+_Static_assert(sizeof(shapes)/sizeof(*shapes)==ORB_SHAPE_PLAYTIME,"Update orb shape labels");
 typedef struct {
   Target *target;
   LunaAppearance saved,pending,runtime;
@@ -348,7 +354,11 @@ int uiAppearanceLoop(Target *target) {
   appearanceCubeLoop(&state);appearanceReleaseButtons();return 0;
 }
 
-enum { DEFAULT_LOGO, DEFAULT_CORE, DEFAULT_STARTUP_VIEW, DEFAULT_COUNT };
+enum { DEFAULT_LOGO, DEFAULT_CORE, DEFAULT_STARTUP_VIEW,
+#ifdef LUNA_ENABLE_PSXCORE
+       DEFAULT_PS1_CARDS,
+#endif
+       DEFAULT_PS2_CARDS, DEFAULT_COUNT };
 typedef struct {
   Target *target;int logo,core;const char *error;
   UILibraryView startupView;
@@ -357,17 +367,34 @@ typedef struct {
 } DefaultsEditor;
 static const char *defaultsLabel(void *context,int row) {
   (void)context;
-  return (const char *const[]){"PlayStation 2 logo","Game core","Startup view"}[row];
+  static const char *const labels[] = {"PlayStation 2 logo", "Game core", "Startup view",
+#ifdef LUNA_ENABLE_PSXCORE
+      "PlayStation memory cards",
+#endif
+      "PlayStation 2 memory cards"};
+  return labels[row];
 }
 static const char *defaultsValue(void *context,int row) {
   DefaultsEditor *s=context;
   if(row==DEFAULT_STARTUP_VIEW)return lunaNavViewLabel(s->startupView);
+#ifdef LUNA_ENABLE_PSXCORE
+  if(row==DEFAULT_PS1_CARDS)return uiPs1VmcSlot1SourceLabel(STORAGE_SETTINGS.ps1CardDefault);
+#endif
+  if(row==DEFAULT_PS2_CARDS)return STORAGE_SETTINGS.ps2VirtualCards?"Virtual cards":"Physical cards";
   return row==DEFAULT_CORE?(s->core?"OPL":"Neutrino"):(s->logo?"On":"Off");
 }
 static const char *defaultsDescription(void *context,int row) {
   DefaultsEditor *s=context;
   if(s->error)return s->error;
   if(row==DEFAULT_STARTUP_VIEW)return "Choose the enabled library view LUNA opens at startup.";
+#ifdef LUNA_ENABLE_PSXCORE
+  if(row==DEFAULT_PS1_CARDS) {
+    if(STORAGE_SETTINGS.ps1CardDefault==LUNA_PS1_SLOT1_MMCE)
+      return "Needs sd2psXtd with PS1 Game ID enabled and an existing channel 1 image for this game.";
+    return "Default for PS1 slot 1. Physical cards use console slot 2 on single-disc launches.";
+  }
+#endif
+  if(row==DEFAULT_PS2_CARDS)return "Virtual uses shared cards on supported game drives. Per-game slot choices take priority.";
   return row==DEFAULT_CORE?"Default game core. Each game can override it.":"Default PS2 startup logo. Each game can override it.";
 }
 static void defaultsAdjust(void *context,int row,int direction) {
@@ -383,6 +410,17 @@ static void defaultsAdjust(void *context,int row,int direction) {
     if(candidate==s->startupView)return;
     if(saveStartupLibraryView(s->target,candidate))s->error="Could not save global settings";
     else {s->startupView=candidate;s->error=NULL;}
+    return;
+  }
+  if(row>DEFAULT_STARTUP_VIEW) {
+    StorageSettings settings=STORAGE_SETTINGS;
+#ifdef LUNA_ENABLE_PSXCORE
+    if(row==DEFAULT_PS1_CARDS)
+      settings.ps1CardDefault=(settings.ps1CardDefault+(direction<0?LUNA_PS1_SLOT1_DEFAULT-1:1))%LUNA_PS1_SLOT1_DEFAULT;
+    else
+#endif
+      settings.ps2VirtualCards^=1;
+    s->error=storageSave(&settings)?"Could not save global settings":NULL;
     return;
   }
   int result=row==DEFAULT_CORE?saveGameCoreOpl(s->target,!s->core):savePS2LogoEnabled(s->target,!s->logo);

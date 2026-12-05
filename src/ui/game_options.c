@@ -174,8 +174,12 @@ int lunaGameOptionsSetVMC(LunaGameOptions *options, ArgumentList *arguments,
     return 0;
   Argument *other=getArgument(arguments,slot ? "mc0" : "mc1");
   if(path[0] && other && !other->isDisabled && other->value && !strcasecmp(path,other->value))return 0;
-  if (!setArgument(arguments, slot == 0 ? "mc0" : "mc1", path, path[0] != '\0'))
+  const char *name = slot ? "mc1" : "mc0";
+  if (!setArgument(arguments, name, path, 1))
     return 0;
+  Argument *card = getArgument(arguments, name);
+  card->isDisabled = !path[0];
+  card->isGlobal = 0;
   lunaGameOptionsRead(options, arguments);
   return 1;
 }

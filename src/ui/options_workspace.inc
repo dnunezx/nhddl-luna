@@ -14,7 +14,7 @@ static const char *owSectionLabel(GameSection section) {
 }
 static int owRowCount(const OptionsMenuState *s, GameSection section) {
   if (s->target->platform == TARGET_PS1)
-    return section == GAME_MEMORY_CARDS ? 4 : section == GAME_DISCS ? 2 : 1;
+    return section == GAME_MEMORY_CARDS ? 5 : section == GAME_DISCS ? 2 : 1;
   if (section == GAME_CHEATS) return 3 + s->cheatFile.entryCount;
   if (section == GAME_MEMORY_CARDS) return gameVMCEnabled(s->titleArguments) ? 4 : 3;
   return gameSectionRowCount(s,section);
@@ -25,13 +25,24 @@ static void owDescribeRow(OptionsMenuState *s, GameSection section, int row,
   const char *label="", *value="", *help="";
   if (s->target->platform == TARGET_PS1) {
     if (section == GAME_MEMORY_CARDS) {
-      static const char *const labels[]={"Card assignment","Slot 1","Slot 2","Manage cards"};
+      static const char *const labels[]={"Card assignment","Slot 1","Slot 2","Manage cards","Slot 1 source"};
       label=labels[row];
+      help="Games using the same cards share their saved data. Missing default cards are created at launch.";
 #ifdef LUNA_ENABLE_PSXCORE
       value=!s->ps1CardsReady ? s->vmcStatus[0] ? "Unavailable" : "Open" : row==0 ? s->ps1SetName :
             row<3 ? s->ps1SlotStatus[row-1] : ">";
+      unsigned source=lunaPsxVmcSlot1Source(&s->ps1Cards);
+      if(row==1 && source!=LUNA_PS1_SLOT1_VIRTUAL)label="Virtual slot 1";
+      if(row==4) {
+        const char *restriction=lunaPsxHardwareCardRestriction(s->target);
+        help=restriction?restriction:"Select where the game reads and writes saves for slot 1.";
+        if(s->ps1CardsReady) {
+          value=uiPs1VmcSlot1SourceLabel(source);
+          if(s->ps1Cards.slot1Source==LUNA_PS1_SLOT1_DEFAULT)
+            snprintf(out->value,sizeof(out->value),lunaText("Default: %s"),lunaText(value));
+        }
+      }
 #endif
-      help="Games using the same cards share their saved data. Missing default cards are created at launch.";
     } else if (section == GAME_DISCS) {
       unsigned count=s->target->discs ? s->target->discs->count : 1;
       int disc=s->gameOptions.ps1StartDisc;
@@ -84,7 +95,8 @@ static void owSummary(OptionsMenuState *s, GameSection section, char *out, size_
   if (section==GAME_MEMORY_CARDS) {
     snprintf(out,size,"%s",lunaText(s->target->platform==TARGET_PS1 ?
 #ifdef LUNA_ENABLE_PSXCORE
-        s->ps1CardsReady ? s->ps1SetName : s->vmcStatus[0] ? "Unavailable" : "Open to load cards"
+        s->ps1CardsReady ? lunaPsxVmcSlot1Source(&s->ps1Cards)==LUNA_PS1_SLOT1_VIRTUAL ? s->ps1SetName :
+          uiPs1VmcSlot1SourceLabel(lunaPsxVmcSlot1Source(&s->ps1Cards)) : s->vmcStatus[0] ? "Unavailable" : "Open to load cards"
 #else
         "Shared cards"
 #endif

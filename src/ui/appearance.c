@@ -56,7 +56,8 @@ static const char *const views[UI_VIEW_ID_LIMIT] = {
   [UI_VIEW_COLLECTION_V2] = "collection-v2"
 };
 static const char *const shapes[] = {
-  "diamond", "cube", "octahedron", "sphere", "luna", "skull", "atom", "iron-cross"
+  "diamond", "cube", "octahedron", "sphere", "luna", "skull", "atom", "iron-cross",
+  "spiral-galaxy", "ripple"
 };
 
 _Static_assert(sizeof(backgrounds) / sizeof(*backgrounds) == LIBRARY_BACKGROUND_COUNT, "Update background storage names");
@@ -169,6 +170,10 @@ static int parseField(const AppearanceField *field, char *value, uint32_t *out) 
   if (field->offset == offsetof(LunaAppearance, background) &&
       (!strcmp(value, "gridrunner") || !strcmp(value, "midnight-cubes"))) {
     *out = LIBRARY_BACKGROUND_STARS;
+    return 0;
+  }
+  if (field->offset == offsetof(LunaAppearance, orbsAppearance) && !strcmp(value, "luna-soft")) {
+    *out = ORBS_APPEARANCE_LUNA;
     return 0;
   }
   if (field->mask && !strcmp(value, "none"))

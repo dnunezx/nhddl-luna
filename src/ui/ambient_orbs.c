@@ -4,6 +4,7 @@
 #include "ui/ambient_orbs.h"
 #include "ui/ps2_menu_scene.h"
 #include "options.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -17,6 +18,9 @@
 #define ORB_TRAIL_SEGMENTS 6
 #define ORB_PLAYTIME_TRAIL_STEP_MS 120
 #define ORB_PLAYTIME_TRAIL_SEGMENTS 18
+#define ORB_PLAYTIME_TRAIL_MS (ORB_PLAYTIME_TRAIL_STEP_MS * ORB_PLAYTIME_TRAIL_SEGMENTS)
+#define ORB_BREAKUP_TRAIL_STEP_MS 60
+#define ORB_TRAIL_SAMPLE_CAPACITY (ORB_PLAYTIME_TRAIL_MS / ORB_BREAKUP_TRAIL_STEP_MS + 2)
 #define ORB_FORMATION_PERIOD_MS 4600
 #define ORB_SPLASH_FORMATION_PERIOD_MS 1800
 #define ORB_FORMATION_MORPH_MS 1000
@@ -29,10 +33,14 @@
 #define ORB_CUBE_ROTATION_MS 8000
 #define ORB_OCTAHEDRON_ROTATION_MS 7600
 #define ORB_SPHERE_ROTATION_MS 8200
+#define ORB_GALAXY_ROTATION_MS 9400
+#define ORB_RIPPLE_PERIOD_MS 2800
 #define ORB_SPEED_SWELL_PERIOD_MS 12000
 #define ORB_SELECTION_PULSE_MS 1100
 #define ORB_SIZE_PULSE_MS 2400
 #define ORB_SELECTION_EVENT_COUNT 12
+#define ORB_TRAIL_PROFILE_WIDTH 64
+#define ORB_TRAIL_PROFILE_HEIGHT 64
 static uint32_t glassStartMs;
 static uint32_t backgroundStartMs;
 static uint32_t orbitStartMs;
@@ -53,10 +61,19 @@ static u32 originalCorePixels[64 * 64] __attribute__((aligned(64)));
 static GSTEXTURE originalHaloTexture;
 static GSTEXTURE originalCoreTexture;
 static int originalMasksLoaded;
+static u32 orbTrailProfilePixels[ORB_TRAIL_PROFILE_WIDTH * ORB_TRAIL_PROFILE_HEIGHT] __attribute__((aligned(64)));
+static GSTEXTURE orbTrailProfile = {
+    .Width = ORB_TRAIL_PROFILE_WIDTH, .Height = ORB_TRAIL_PROFILE_HEIGHT,
+    .PSM = GS_PSM_CT32, .Mem = orbTrailProfilePixels,
+    .Filter = GS_FILTER_LINEAR, .Delayed = GS_SETTING_ON,
+};
+static int orbTrailProfileReady;
+static u32 orbTrailProfileColors[2];
 void resetAmbientOrbsTextures(void) {
   originalMasksLoaded = 0;
   originalHaloTexture.Vram = originalCoreTexture.Vram = 0;
   originalHaloTexture.VramClut = originalCoreTexture.VramClut = 0;
+  orbTrailProfile.Vram = 0;
 }
 static uint32_t originalClockAnchorMs;
 static uint32_t originalClockStartMs;
@@ -487,6 +504,21 @@ typedef struct {
   int initialized;
 } OrbFormation;
 
+typedef struct {
+  float x, y, opacity;
+} OrbTrailPosition;
+
+typedef struct {
+  uint32_t formationMs, animationMs;
+  OrbTrailPosition positions[ORB_COUNT];
+} OrbTrailSample;
+
+static struct {
+  OrbFormation formation;
+  int viewport[6];
+  OrbTrailSample samples[ORB_TRAIL_SAMPLE_CAPACITY];
+} orbTrailCache;
+
 static OrbShape pickEnabledOrbShape(uint32_t mask, OrbShape previous,
                                      uint32_t choice) {
   mask &= ORBS_SHAPES_ALL_MASK;
@@ -505,8 +537,9 @@ static OrbShape nextEnabledOrbitShape(OrbShape previous) {
   static const OrbShape order[] = {
     ORB_SHAPE_CUBE, ORB_SHAPE_OCTAHEDRON, ORB_SHAPE_LUNA,
     ORB_SHAPE_SKULL, ORB_SHAPE_ATOM, ORB_SHAPE_DIAMOND, ORB_SHAPE_SPHERE,
-    ORB_SHAPE_IRON_CROSS
+    ORB_SHAPE_IRON_CROSS, ORB_SHAPE_SPIRAL_GALAXY, ORB_SHAPE_RIPPLE
   };
+  _Static_assert(sizeof(order) / sizeof(*order) == ORB_SHAPE_PLAYTIME, "Update Orbit shape order");
   int start = -1;
   for (int i = 0; i < ORB_SHAPE_PLAYTIME; i++)
     if (order[i] == previous)
@@ -622,6 +655,34 @@ static void orbPlaytimePosition(int index, uint32_t animationMs,
                  (orbWave(phaseY) / 127.0f * 0.36f +
                   weave * (follower & 1 ? 0.018f : -0.018f)));
   *depth = 65.0f + orbWave(phaseX) * 24.0f / 127.0f;
+}
+
+static GlassPoint orbEllipsePoint(int centerX, int centerY, int radiusX, int radiusY,
+                                  uint32_t angle, float radius, float tilt) {
+  const float sine = orbWave(angle) / 127.0f;
+  return (GlassPoint){
+      .x = centerX + radiusX * radius * orbWave(angle + 16384U) / 127.0f,
+      .y = centerY + radiusY * radius * tilt * sine,
+      .depth = (int)(sine * radius * 100.0f),
+  };
+}
+
+static GlassPoint orbGalaxyPoint(int arm, float along, uint32_t rotation, const OrbMotion *motion,
+                                 int centerX, int centerY, int radiusX, int radiusY) {
+  const uint32_t angle = rotation + (uint32_t)arm * 32768U + (uint32_t)(along * 60948.0f);
+  const float radius = (0.12f + 0.98f * along) * (1.0f + motion->breath * 0.0004f);
+  return orbEllipsePoint(centerX, centerY, radiusX, radiusY, angle, radius, 0.82f);
+}
+
+static GlassPoint orbRipplePoint(float along, uint32_t elapsedMs, uint32_t rotation,
+                                 int centerX, int centerY, int radiusX, int radiusY) {
+  const uint32_t angle = (uint32_t)(along * 65536.0f);
+  // Stagger the wave around the ring, including across its seam.
+  const uint32_t delay = (uint32_t)((127.0f + orbWave(angle)) * 2.8f);
+  const uint32_t phase = glassPhase(elapsedMs, ORB_RIPPLE_PERIOD_MS, delay) & 65535U;
+  const float swell = phase < 24576U ? phase / 24576.0f : (65536U - phase) / 40960.0f;
+  const float radius = 0.18f + 0.87f * swell * swell * (3.0f - 2.0f * swell);
+  return orbEllipsePoint(centerX, centerY, radiusX, radiusY, angle + rotation, radius, 0.72f);
 }
 
 // Share the projected curves between the lights and their formation outlines.
@@ -751,6 +812,25 @@ static void orbPatternPosition(OrbShape shape, int index, uint32_t elapsedMs,
                                float *depth) {
   if (shape == ORB_SHAPE_PLAYTIME) {
     orbPlaytimePosition(index, elapsedMs, motion, x, y, depth);
+    return;
+  }
+  if (shape == ORB_SHAPE_SPIRAL_GALAXY || shape == ORB_SHAPE_RIPPLE) {
+    GlassPoint point;
+    if (shape == ORB_SHAPE_SPIRAL_GALAXY) {
+      const int lightsPerArm = ORB_COUNT / 2;
+      const int arm = index / lightsPerArm;
+      const int light = index % lightsPerArm;
+      const uint32_t rotation = glassPhase(elapsedMs, ORB_GALAXY_ROTATION_MS, 0);
+      const uint32_t drift = glassPhase(elapsedMs, 3900, light * 360U);
+      const float along = (light + 0.5f + orbWave(drift) * (0.44f / 127.0f)) / lightsPerArm;
+      point = orbGalaxyPoint(arm, along, rotation, motion, centerX, centerY, radiusX, radiusY);
+    } else {
+      point = orbRipplePoint(index / (float)ORB_COUNT, elapsedMs, glassPhase(elapsedMs, 14800, 0),
+                             centerX, centerY, radiusX, radiusY);
+    }
+    *x = point.x;
+    *y = point.y;
+    *depth = 65.0f + point.depth / 5.0f;
     return;
   }
   if (shape == ORB_SHAPE_LUNA) {
@@ -1031,6 +1111,141 @@ static void drawOrbTrailSegment(float oldX, float oldY, float newX, float newY,
                           oldColor, newColor, oldColor, newColor);
 }
 
+typedef struct {
+  float x, y;
+  float offsetX, offsetY;
+  float opacity, remaining;
+} OrbTrailPoint;
+
+// Outer halo and inner stroke, matching the original trail widths and alphas.
+static const struct {
+  float baseWidth, extraWidth;
+  int baseAlpha, extraAlpha;
+} orbTrailBands[] = {{3.0f, 6.0f, 4, 28}, {2.0f, 3.0f, 5, 45}};
+
+static int bindOrbTrailProfile(u32 outerColor, u32 innerColor) {
+  if (!orbTrailProfileReady || orbTrailProfileColors[0] != outerColor ||
+      orbTrailProfileColors[1] != innerColor) {
+    if (orbTrailProfile.Vram)
+      gsKit_TexManager_free(gsGlobal, &orbTrailProfile);
+    for (int y = 0; y < ORB_TRAIL_PROFILE_HEIGHT; y++) {
+      const float remaining = y / (float)(ORB_TRAIL_PROFILE_HEIGHT - 1);
+      const float outerWidth = orbTrailBands[0].baseWidth + orbTrailBands[0].extraWidth * remaining;
+      const float innerWidth = orbTrailBands[1].baseWidth + orbTrailBands[1].extraWidth * remaining;
+      const int outerAlpha = orbTrailBands[0].baseAlpha + (int)(orbTrailBands[0].extraAlpha * remaining);
+      const int innerAlpha = orbTrailBands[1].baseAlpha + (int)(orbTrailBands[1].extraAlpha * remaining);
+      const int centerAlpha = outerAlpha + innerAlpha;
+      // Additive layers can share one texel by combining their RGB contributions.
+      u32 centerColor = (u32)centerAlpha << 24;
+      for (int shift = 0; shift < 24; shift += 8) {
+        const int outer = (outerColor >> shift) & 0xff;
+        const int inner = (innerColor >> shift) & 0xff;
+        centerColor |= (u32)((outer * outerAlpha + inner * innerAlpha + centerAlpha / 2) /
+                            centerAlpha) << shift;
+      }
+      const u32 edgeColor = outerColor | ((u32)outerAlpha << 24);
+      for (int x = 0; x < ORB_TRAIL_PROFILE_WIDTH; x++) {
+        const float across = fabsf(2.0f * x / (ORB_TRAIL_PROFILE_WIDTH - 1) - 1.0f);
+        orbTrailProfilePixels[y * ORB_TRAIL_PROFILE_WIDTH + x] =
+            across * outerWidth <= innerWidth ? centerColor : edgeColor;
+      }
+    }
+    orbTrailProfileColors[0] = outerColor;
+    orbTrailProfileColors[1] = innerColor;
+    orbTrailProfileReady = 1;
+  }
+  return bindTextureSafe(gsGlobal, &orbTrailProfile);
+}
+
+static void drawOrbTrailRibbonLayer(const OrbTrailPoint *trail, int segments, float scale,
+                                    int z, int band, uint64_t tint, int textured) {
+  const float uMax = ORB_TRAIL_PROFILE_WIDTH - 1;
+  const float vMax = ORB_TRAIL_PROFILE_HEIGHT - 1;
+  const float baseWidth = orbTrailBands[band].baseWidth * scale;
+  const float extraWidth = orbTrailBands[band].extraWidth * scale;
+  const int baseAlpha = textured ? 0x80 : orbTrailBands[band].baseAlpha;
+  const int extraAlpha = textured ? 0 : orbTrailBands[band].extraAlpha;
+  for (int sample = 1; sample <= segments; sample++) {
+    const OrbTrailPoint *newer = &trail[sample - 1];
+    const OrbTrailPoint *older = &trail[sample];
+    const float dx = newer->x - older->x;
+    const float dy = newer->y - older->y;
+    if (dx * dx + dy * dy < 0.0001f)
+      continue;
+    const int oldAlpha = (int)((baseAlpha + (int)(extraAlpha * older->remaining)) * older->opacity);
+    const int newAlpha = (int)((baseAlpha + (int)(extraAlpha * newer->remaining)) * newer->opacity);
+    if (!oldAlpha && !newAlpha)
+      continue;
+    const uint64_t oldColor = tint | ((uint64_t)oldAlpha << 24);
+    const uint64_t newColor = tint | ((uint64_t)newAlpha << 24);
+    const float oldWidth = baseWidth + extraWidth * older->remaining;
+    const float newWidth = baseWidth + extraWidth * newer->remaining;
+    const float oldX = older->offsetX * oldWidth;
+    const float oldY = older->offsetY * oldWidth;
+    const float newX = newer->offsetX * newWidth;
+    const float newY = newer->offsetY * newWidth;
+    if (textured) {
+      const float oldV = older->remaining * vMax;
+      const float newV = newer->remaining * vMax;
+      gsKit_prim_quad_goraud_texture(gsGlobal, &orbTrailProfile,
+                                    older->x + oldX, older->y + oldY, 0, oldV,
+                                    newer->x + newX, newer->y + newY, 0, newV,
+                                    older->x - oldX, older->y - oldY, uMax, oldV,
+                                    newer->x - newX, newer->y - newY, uMax, newV, z,
+                                    oldColor, newColor, oldColor, newColor);
+    } else {
+      gsKit_prim_quad_gouraud(gsGlobal,
+                              older->x + oldX, older->y + oldY,
+                              newer->x + newX, newer->y + newY,
+                              older->x - oldX, older->y - oldY,
+                              newer->x - newX, newer->y - newY, z,
+                              oldColor, newColor, oldColor, newColor);
+    }
+  }
+}
+
+static void drawOrbTrailRibbon(OrbTrailPoint *trail, int segments, float scale, int z,
+                               uint64_t outerColor, uint64_t innerColor, int textured) {
+  for (int sample = 0; sample <= segments; sample++) {
+    const OrbTrailPoint *newer = &trail[sample > 0 ? sample - 1 : sample];
+    const OrbTrailPoint *older = &trail[sample < segments ? sample + 1 : sample];
+    const float dx = newer->x - older->x;
+    const float dy = newer->y - older->y;
+    const float length = sqrtf(dx * dx + dy * dy);
+    const float halfWidth = 0.5f / (length > 0.5f ? length : 0.5f);
+    // Adjacent quads reuse the same offset at their join.
+    float offsetX = -dy * halfWidth;
+    float offsetY = dx * halfWidth;
+    if (sample > 0 && offsetX * newer->offsetX + offsetY * newer->offsetY < 0.0f) {
+      // Keep the strip from crossing itself on a sharp reversal.
+      offsetX = -offsetX;
+      offsetY = -offsetY;
+    }
+    trail[sample].offsetX = offsetX;
+    trail[sample].offsetY = offsetY;
+  }
+  if (textured) {
+    // The profile supplies both RGB and alpha; neutral vertices modulate neither.
+    drawOrbTrailRibbonLayer(trail, segments, scale, z, 0, 0x808080U, 1);
+  } else {
+    drawOrbTrailRibbonLayer(trail, segments, scale, z, 0, outerColor, 0);
+    drawOrbTrailRibbonLayer(trail, segments, scale, z, 1, innerColor, 0);
+  }
+}
+
+static int sampleBreakupTrail(uint32_t *ages, uint32_t breakupAge, uint32_t historyMs) {
+  // The points behind the head stay on a grid anchored to the breakup time.
+  const uint32_t remainder = breakupAge % ORB_BREAKUP_TRAIL_STEP_MS;
+  uint32_t age = remainder ? remainder : ORB_BREAKUP_TRAIL_STEP_MS;
+  int end = 1;
+  while (age < historyMs) {
+    ages[end++] = age;
+    age += ORB_BREAKUP_TRAIL_STEP_MS;
+  }
+  ages[end] = historyMs;
+  return end;
+}
+
 // Fade both width and light along the stroke so a formation reads as an orb
 // afterimage rather than a solid bar joining two points.
 static void drawOrbTailStroke(float x1, float y1, float x2, float y2,
@@ -1156,6 +1371,83 @@ static void drawOrbCurvedGuides(OrbShape shape, float extent,
   }
 }
 
+static int orbGalaxyStrokeAlpha(uint32_t pulse, float along, int alpha) {
+  const uint32_t phase = pulse - (uint32_t)(along * 65536.0f);
+  const float crest = (127.0f + orbWave(phase)) / 254.0f;
+  return (int)(alpha * (0.25f + 0.75f * crest * crest) * (1.0f - 0.55f * along * along));
+}
+
+static void drawOrbGalaxyGuides(int centerX, int centerY, int radiusX, int radiusY,
+                               uint32_t animationMs, const OrbMotion *motion, int z, int alpha) {
+  const int steps = 20;
+  const uint32_t rotation = glassPhase(animationMs, ORB_GALAXY_ROTATION_MS, 0);
+  const uint32_t pulse = glassPhase(animationMs, 1600, 0);
+  const float corePulse = (127.0f + orbWave(pulse)) / 254.0f;
+  const float coreRadius = radiusX * (0.11f + 0.08f * corePulse);
+  drawOrbGlowDisc(centerX, centerY, coreRadius, z,
+                  orbLightColor(0x9C, 0x6C, 0xFF, alpha * 2 / 3, ORBS_COLOR_PART_ORBS),
+                  orbLightColor(0x9C, 0x6C, 0xFF, 0, ORBS_COLOR_PART_ORBS));
+  drawOrbGlowDisc(centerX, centerY, coreRadius * 0.40f, z,
+                  orbLightColor(0xE8, 0xEC, 0xFF, alpha, ORBS_COLOR_PART_ORBS),
+                  orbLightColor(0xE8, 0xEC, 0xFF, 0, ORBS_COLOR_PART_ORBS));
+  for (int arm = 0; arm < 2; arm++) {
+    const uint32_t armPulse = pulse + (uint32_t)arm * 32768U;
+    const int red = arm ? 0x88 : 0x42;
+    const int green = arm ? 0x66 : 0xA8;
+    GlassPoint a = orbGalaxyPoint(arm, 0, rotation, motion, centerX, centerY, radiusX, radiusY);
+    int previousAlpha = orbGalaxyStrokeAlpha(armPulse, 0, alpha);
+    for (int step = 1; step <= steps; step++) {
+      const float along = step / (float)steps;
+      const GlassPoint b = orbGalaxyPoint(arm, along, rotation, motion, centerX, centerY, radiusX, radiusY);
+      const int nextAlpha = orbGalaxyStrokeAlpha(armPulse, along, alpha);
+      drawOrbTrailSegment(a.x, a.y, b.x, b.y, 6.0f, 6.0f, z,
+                          orbLightColor(red, green, 0xEF, previousAlpha * 2 / 3, ORBS_COLOR_PART_TAILS),
+                          orbLightColor(red, green, 0xEF, nextAlpha * 2 / 3, ORBS_COLOR_PART_TAILS));
+      drawOrbTrailSegment(a.x, a.y, b.x, b.y, 2.3f, 2.3f, z,
+                          orbLightColor(0xBC, 0xE8, 0xFF, previousAlpha, ORBS_COLOR_PART_TAILS),
+                          orbLightColor(0xBC, 0xE8, 0xFF, nextAlpha, ORBS_COLOR_PART_TAILS));
+      a = b;
+      previousAlpha = nextAlpha;
+    }
+  }
+}
+
+static void drawOrbRippleGuides(int centerX, int centerY, int radiusX, int radiusY,
+                               uint32_t animationMs, int z, int alpha) {
+  const int steps = 24;
+  const uint32_t rotation = glassPhase(animationMs, 14800, 0);
+  const uint32_t wavePhase = glassPhase(animationMs, ORB_RIPPLE_PERIOD_MS, 0);
+  const uint64_t crest = orbLightColor(0xA0, 0xEC, 0xFF, alpha * 3 / 4, ORBS_COLOR_PART_TAILS);
+  const uint64_t glow = orbLightColor(0x38, 0x94, 0xF8, alpha / 2, ORBS_COLOR_PART_TAILS);
+  GlassPoint a = orbRipplePoint(0, animationMs, rotation, centerX, centerY, radiusX, radiusY);
+  for (int step = 1; step <= steps; step++) {
+    const GlassPoint b = orbRipplePoint(step / (float)steps, animationMs, rotation,
+                                      centerX, centerY, radiusX, radiusY);
+    drawOrbTrailSegment(a.x, a.y, b.x, b.y, 6.0f, 6.0f, z, glow, glow);
+    drawOrbTrailSegment(a.x, a.y, b.x, b.y, 2.3f, 2.3f, z, crest, crest);
+    a = b;
+  }
+  // Expanding echoes fade to zero before their radii wrap back to the center.
+  for (int echo = 0; echo < 2; echo++) {
+    const uint32_t phase = (wavePhase + (uint32_t)echo * 32768U) & 65535U;
+    const float age = phase / 65536.0f;
+    const float envelope = orbWave(phase / 2U) / 127.0f;
+    const int strength = (int)(alpha * 0.58f * envelope * envelope * (1.0f - age));
+    if (!strength)
+      continue;
+    const float radius = 0.18f + 1.04f * age;
+    const float width = 3.8f - 2.3f * age;
+    const uint64_t color = orbLightColor(0x54, 0xAC, 0xFF, strength, ORBS_COLOR_PART_TAILS);
+    a = orbEllipsePoint(centerX, centerY, radiusX, radiusY, 0, radius, 0.72f);
+    for (int step = 1; step <= steps; step++) {
+      const GlassPoint b = orbEllipsePoint(centerX, centerY, radiusX, radiusY,
+                                          (uint32_t)step * 65536U / steps, radius, 0.72f);
+      drawOrbTrailSegment(a.x, a.y, b.x, b.y, width, width, z, color, color);
+      a = b;
+    }
+  }
+}
+
 static void drawOrbFormationEdges(OrbShape shape, float extent,
                                    int centerX, int centerY, int radiusX,
                                    int radiusY, uint32_t animationMs,
@@ -1181,6 +1473,16 @@ static void drawOrbFormationEdges(OrbShape shape, float extent,
   if (extent <= 0.0f || shape == ORB_SHAPE_PLAYTIME ||
       shape == ORB_SHAPE_SPHERE || shape == ORB_SHAPE_LUNA)
     return;
+  if (shape == ORB_SHAPE_SPIRAL_GALAXY) {
+    if (alpha > 0)
+      drawOrbGalaxyGuides(centerX, centerY, radiusX, radiusY, animationMs, motion, z, alpha);
+    return;
+  }
+  if (shape == ORB_SHAPE_RIPPLE) {
+    if (alpha > 0)
+      drawOrbRippleGuides(centerX, centerY, radiusX, radiusY, animationMs, z, alpha);
+    return;
+  }
   if (shape == ORB_SHAPE_SKULL || shape == ORB_SHAPE_ATOM) {
     drawOrbCurvedGuides(shape, extent, centerX, centerY, radiusX, radiusY,
                         animationMs, motion, z, alpha);
@@ -1499,24 +1801,77 @@ static void drawAmbientOrbs(int centerX, int centerY, int radiusX, int radiusY,
   const float playtimeWeight =
       (formation->from == ORB_SHAPE_PLAYTIME ? 1.0f - blend : 0.0f) +
       (formation->to == ORB_SHAPE_PLAYTIME ? blend : 0.0f);
-  const float trailWeight = playtimeWeight;
-  const int trailSegments = ORB_TRAIL_SEGMENTS +
-      (int)((ORB_PLAYTIME_TRAIL_SEGMENTS - ORB_TRAIL_SEGMENTS) *
-            trailWeight + 0.5f);
+  const int breakingUp = formationMode != 2 &&
+                         ambientOrbsAppearance != ORBS_APPEARANCE_PS2_ORIGINAL &&
+                         formation->from != ORB_SHAPE_PLAYTIME && formation->to == ORB_SHAPE_PLAYTIME;
+  const uint32_t breakupAge = breakingUp && formationMs > formation->phaseStartMs ?
+                              formationMs - formation->phaseStartMs : 0;
+  const int anchoredTrail = breakingUp && breakupAge <= ORB_PLAYTIME_TRAIL_MS + formation->morphMs;
+  int trailSegments = ORB_TRAIL_SEGMENTS +
+      (int)((ORB_PLAYTIME_TRAIL_SEGMENTS - ORB_TRAIL_SEGMENTS) * playtimeWeight + 0.5f);
   const uint32_t trailStepMs = ORB_TRAIL_STEP_MS +
       (uint32_t)((ORB_PLAYTIME_TRAIL_STEP_MS - ORB_TRAIL_STEP_MS) *
-                 trailWeight);
-  OrbMotion motion[ORB_PLAYTIME_TRAIL_SEGMENTS + 1];
-  uint32_t animationTime[ORB_PLAYTIME_TRAIL_SEGMENTS + 1];
+                 playtimeWeight);
+  uint32_t trailHistoryMs = trailSegments * trailStepMs;
+  uint32_t trailAges[ORB_TRAIL_SAMPLE_CAPACITY] = {0};
+  if (anchoredTrail) {
+    const float segmentCount = ORB_TRAIL_SEGMENTS +
+        (ORB_PLAYTIME_TRAIL_SEGMENTS - ORB_TRAIL_SEGMENTS) * playtimeWeight;
+    const float stepMs = ORB_TRAIL_STEP_MS +
+        (ORB_PLAYTIME_TRAIL_STEP_MS - ORB_TRAIL_STEP_MS) * playtimeWeight;
+    trailHistoryMs = (uint32_t)(segmentCount * stepMs);
+    trailSegments = sampleBreakupTrail(trailAges, breakupAge / formationSpeed, trailHistoryMs);
+  } else {
+    for (int sample = 1; sample <= trailSegments; sample++)
+      trailAges[sample] = sample * trailStepMs;
+  }
+  const u32 outerTrailColor = orbLightColor(0x40, 0x78, 0xC8, 0, ORBS_COLOR_PART_TAILS);
+  const u32 innerTrailColor = orbLightColor(0xA0, 0xD8, 0xFF, 0, ORBS_COLOR_PART_TAILS);
+  const int trailProfileBound = anchoredTrail && bindOrbTrailProfile(outerTrailColor, innerTrailColor);
+  OrbMotion motion[ORB_TRAIL_SAMPLE_CAPACITY];
+  uint32_t animationTime[ORB_TRAIL_SAMPLE_CAPACITY];
+  uint32_t formationTime[ORB_TRAIL_SAMPLE_CAPACITY];
+  const OrbTrailSample *cachedSamples[ORB_TRAIL_SAMPLE_CAPACITY] = {0};
   float positionsX[ORB_COUNT], positionsY[ORB_COUNT];
   float depths[ORB_COUNT], opacities[ORB_COUNT];
+  if (anchoredTrail) {
+    const int viewport[] = {centerX, centerY, radiusX, radiusY, gsGlobal->Width, gsGlobal->Height};
+    if (memcmp(&orbTrailCache.formation, formation, sizeof(*formation)) ||
+        memcmp(orbTrailCache.viewport, viewport, sizeof(viewport))) {
+      memcpy(&orbTrailCache.formation, formation, sizeof(*formation));
+      memcpy(orbTrailCache.viewport, viewport, sizeof(viewport));
+      for (int slot = 0; slot < ORB_TRAIL_SAMPLE_CAPACITY; slot++)
+        orbTrailCache.samples[slot].formationMs = 0;
+    }
+  }
   for (int sample = 0; sample <= trailSegments; sample++) {
-    const uint32_t age = sample * trailStepMs;
+    const uint32_t age = trailAges[sample];
     const uint32_t sampleMs = elapsedMs > age ? elapsedMs - age : 0;
     const uint32_t movementAge = age * movementSpeed;
     const uint32_t sampleMovementMs = movementMs > movementAge ?
                                       movementMs - movementAge : 0;
+    const uint32_t formationAge = age * formationSpeed;
+    formationTime[sample] = formationMs > formationAge ? formationMs - formationAge : 0;
     animationTime[sample] = orbAnimationMs(sampleMs, sampleMovementMs);
+    if (anchoredTrail && sample > 0 && sample < trailSegments && formationTime[sample] > 0) {
+      // Only the interior samples are on the fixed grid. Include animation time
+      // in the key because title selection can change the sampled path.
+      const uint32_t tick = formationTime[sample] / (ORB_BREAKUP_TRAIL_STEP_MS * formationSpeed);
+      OrbTrailSample *cached = &orbTrailCache.samples[tick % ORB_TRAIL_SAMPLE_CAPACITY];
+      if (cached->formationMs != formationTime[sample] || cached->animationMs != animationTime[sample]) {
+        cached->formationMs = formationTime[sample];
+        cached->animationMs = animationTime[sample];
+        const OrbMotion sampleMotion = orbMotion(animationTime[sample]);
+        for (int i = 0; i < ORB_COUNT; i++) {
+          OrbTrailPosition *point = &cached->positions[i];
+          float depth;
+          orbFormationPosition(formation, i, formationTime[sample], animationTime[sample], &sampleMotion,
+                               centerX, centerY, radiusX, radiusY, &point->x, &point->y, &depth, &point->opacity);
+        }
+      }
+      cachedSamples[sample] = cached;
+      continue;
+    }
     motion[sample] = orbMotion(animationTime[sample]);
   }
   for (int i = 0; i < ORB_COUNT; i++) {
@@ -1562,6 +1917,8 @@ static void drawAmbientOrbs(int centerX, int centerY, int radiusX, int radiusY,
   const float logoStrength =
       (formation->from == ORB_SHAPE_LUNA ? fromExtent : 0.0f) +
       (formation->to == ORB_SHAPE_LUNA ? toExtent : 0.0f);
+  const float trailScale = (1.0f - logoStrength * 0.4f) *
+                           (1.0f - playtimeWeight * 0.15f);
   for (int i = 0; i < ORB_COUNT; i++) {
     const float x = positionsX[i];
     const float y = positionsY[i];
@@ -1570,14 +1927,26 @@ static void drawAmbientOrbs(int centerX, int centerY, int radiusX, int radiusY,
     float newX = x;
     float newY = y;
     float newOpacity = opacity;
+    OrbTrailPoint trail[ORB_TRAIL_SAMPLE_CAPACITY];
+    if (anchoredTrail)
+      trail[0] = (OrbTrailPoint){.x = x, .y = y, .opacity = opacity, .remaining = 1.0f};
     for (int segment = 1; segment <= trailSegments; segment++) {
       float oldX, oldY, oldDepth, oldOpacity;
-      const uint32_t age = segment * trailStepMs * formationSpeed;
-      orbFormationPosition(formation, i,
-                            formationMs > age ? formationMs - age : 0,
-                           animationTime[segment],
-                           &motion[segment], centerX, centerY, radiusX, radiusY,
-                           &oldX, &oldY, &oldDepth, &oldOpacity);
+      if (cachedSamples[segment]) {
+        const OrbTrailPosition *point = &cachedSamples[segment]->positions[i];
+        oldX = point->x;
+        oldY = point->y;
+        oldOpacity = point->opacity;
+      } else {
+        orbFormationPosition(formation, i, formationTime[segment], animationTime[segment],
+                             &motion[segment], centerX, centerY, radiusX, radiusY,
+                             &oldX, &oldY, &oldDepth, &oldOpacity);
+      }
+      if (anchoredTrail) {
+        const float remaining = (trailHistoryMs - trailAges[segment]) / (float)trailHistoryMs;
+        trail[segment] = (OrbTrailPoint){.x = oldX, .y = oldY, .opacity = oldOpacity, .remaining = remaining};
+        continue;
+      }
       const int oldOuterAlpha = (int)((4 + (trailSegments - segment) * 28 /
                                       trailSegments) * oldOpacity);
       const int newOuterAlpha = (int)((4 + (trailSegments - segment + 1) * 28 /
@@ -1590,8 +1959,6 @@ static void drawAmbientOrbs(int centerX, int centerY, int radiusX, int radiusY,
       const int newOuterWidth = 3 + (trailSegments - segment + 1) * 6 / trailSegments;
       const int oldInnerWidth = 2 + (trailSegments - segment) * 3 / trailSegments;
       const int newInnerWidth = 2 + (trailSegments - segment + 1) * 3 / trailSegments;
-      const float trailScale = (1.0f - logoStrength * 0.4f) *
-                               (1.0f - playtimeWeight * 0.15f);
       if (oldOuterAlpha || newOuterAlpha)
         drawOrbTrailSegment(oldX, oldY, newX, newY,
                             oldOuterWidth * trailScale, newOuterWidth * trailScale, trailZ,
@@ -1610,6 +1977,9 @@ static void drawAmbientOrbs(int centerX, int centerY, int radiusX, int radiusY,
       newY = oldY;
       newOpacity = oldOpacity;
     }
+    if (anchoredTrail)
+      drawOrbTrailRibbon(trail, trailSegments, trailScale, trailZ,
+                         outerTrailColor, innerTrailColor, trailProfileBound);
     if (opacity <= 0.0f)
       continue;
     const float logoOrbScale = 1.0f - logoStrength * 0.5f;

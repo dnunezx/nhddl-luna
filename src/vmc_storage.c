@@ -220,3 +220,7 @@ const char *lunaVmcCreate(const char *path,int platform,LunaVmcProgress progress
   if(progress)progress(100);
   return NULL;
 }
+
+const char *lunaVmcEnsure(const char *path,int platform,LunaVmcProgress progress) {
+  return pathFree(path) ? lunaVmcCreate(path,platform,progress) : lunaVmcReady(path,platform);
+}

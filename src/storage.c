@@ -42,6 +42,14 @@ const char *storageVMCRoot(const struct DeviceMapEntry *device) {
   }
 }
 
+int storagePS2SharedCardPath(const struct DeviceMapEntry *device, int slot, char *path, size_t size) {
+  const char *root = storageVMCRoot(device);
+  if (!root || !*root || slot < 0 || slot > 1) return -EINVAL;
+  int length = snprintf(path, size, "%s%sVMC/Shared_slot%d.bin", root,
+                        root[strlen(root) - 1] == '/' ? "" : "/", slot + 1);
+  return length < 0 || (size_t)length >= size ? -ENAMETOOLONG : 0;
+}
+
 const char *storageVMCRelativePath(const struct DeviceMapEntry *device,
                                  const char *path) {
   if (!device || !path) return path;
@@ -82,7 +90,8 @@ int storageValidSettings(const StorageSettings *settings) {
   return !(settings->enabled & ~STORAGE_SUPPORTED) &&
       !((settings->enabled & MODE_MX4SIO) && (settings->enabled & MODE_MMCE)) &&
       storageValidIP(settings->ip) &&
-      (settings->mmceGameID == 0 || settings->mmceGameID == 1);
+      (settings->mmceGameID == 0 || settings->mmceGameID == 1) &&
+      settings->ps1CardDefault <= LUNA_PS1_SLOT1_MMCE && settings->ps2VirtualCards <= 1;
 }
 
 int storageRequiredConflict(const StorageSettings *settings) {
@@ -107,6 +116,17 @@ static int readSettings(const char *path, StorageSettings *saved, int useSavedSo
       if (!strcmp(line + 12, "0") || !strcmp(line + 12, "1"))
         saved->mmceGameID = line[12] == '1';
       else invalid = 1;
+    } else if (!strncmp(line, "ps1_card=", 9)) {
+      const char *value = line + 9;
+      if (!strcmp(value, "physical")) saved->ps1CardDefault = LUNA_PS1_SLOT1_PHYSICAL;
+      else if (!strcmp(value, "mmce")) saved->ps1CardDefault = LUNA_PS1_SLOT1_MMCE;
+      else if (!strcmp(value, "virtual")) saved->ps1CardDefault = LUNA_PS1_SLOT1_VIRTUAL;
+      else invalid = 1;
+    } else if (!strncmp(line, "ps2_card=", 9)) {
+      const char *value = line + 9;
+      if (!strcmp(value, "virtual")) saved->ps2VirtualCards = 1;
+      else if (!strcmp(value, "physical")) saved->ps2VirtualCards = 0;
+      else invalid = 1;
     } else if (!strncmp(line, "ip=", 3)) {
       if (strlen(line + 3) >= sizeof(saved->ip)) { version = 0; break; }
       strcpy(saved->ip, line + 3);
@@ -121,8 +141,10 @@ static int readSettings(const char *path, StorageSettings *saved, int useSavedSo
 static int writeSettings(const char *path, const StorageSettings *settings) {
   FILE *file = fopen(path, "wb");
   if (!file) return -EIO;
-  int bad = fprintf(file, "LUNA_STORAGE_1\nenabled=%u\nip=%s\nmmce_gameid=%d\n",
-                    (unsigned)settings->enabled, settings->ip, settings->mmceGameID) < 0;
+  static const char *const ps1Cards[] = {"virtual", "physical", "mmce"};
+  int bad = fprintf(file, "LUNA_STORAGE_1\nenabled=%u\nip=%s\nmmce_gameid=%d\nps1_card=%s\nps2_card=%s\n",
+                    (unsigned)settings->enabled, settings->ip, settings->mmceGameID,
+                    ps1Cards[settings->ps1CardDefault], settings->ps2VirtualCards ? "virtual" : "physical") < 0;
   if (fflush(file)) bad = 1;
   if (fclose(file)) bad = 1;
   return bad ? -EIO : 0;
@@ -132,6 +154,8 @@ void storageConfigure(const char *directory, ModeType defaults, ModeType require
                       int useSavedSources) {
   requiredModes = required;
   STORAGE_SETTINGS.mmceGameID = 0; // Old preference files also default to Off.
+  STORAGE_SETTINGS.ps1CardDefault = LUNA_PS1_SLOT1_VIRTUAL;
+  STORAGE_SETTINGS.ps2VirtualCards = 0;
   STORAGE_SETTINGS.enabled = defaults & STORAGE_SUPPORTED;
   snprintf(STORAGE_SETTINGS.ip, sizeof(STORAGE_SETTINGS.ip), "%s", LAUNCHER_OPTIONS.udpfsIp);
   if ((STORAGE_SETTINGS.enabled & MODE_MX4SIO) && (STORAGE_SETTINGS.enabled & MODE_MMCE))
@@ -152,7 +176,11 @@ void storageConfigure(const char *directory, ModeType defaults, ModeType require
       readSettings(backup, &saved, useSavedSources)) {
     // Command-line storage overrides leave the independent card preference in effect.
     if (useSavedSources) STORAGE_SETTINGS = saved;
-    else STORAGE_SETTINGS.mmceGameID = saved.mmceGameID;
+    else {
+      STORAGE_SETTINGS.mmceGameID = saved.mmceGameID;
+      STORAGE_SETTINGS.ps1CardDefault = saved.ps1CardDefault;
+      STORAGE_SETTINGS.ps2VirtualCards = saved.ps2VirtualCards;
+    }
   }
   snprintf(LAUNCHER_OPTIONS.udpfsIp, sizeof(LAUNCHER_OPTIONS.udpfsIp), "%s", STORAGE_SETTINGS.ip);
 }
@@ -173,6 +201,8 @@ int storageSave(const StorageSettings *settings) {
   remove(backup);
   // A failed library refresh must not undo a successfully saved card preference.
   STORAGE_SETTINGS.mmceGameID = settings->mmceGameID;
+  STORAGE_SETTINGS.ps1CardDefault = settings->ps1CardDefault;
+  STORAGE_SETTINGS.ps2VirtualCards = settings->ps2VirtualCards;
   return 0;
 }
 

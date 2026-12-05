@@ -7,10 +7,13 @@
 #define STORAGE_SOURCE_COUNT 7
 #define STORAGE_SUPPORTED (MODE_ATA | MODE_HDL | MODE_USB | MODE_MX4SIO | MODE_MMCE | MODE_ILINK | MODE_UDPFS)
 #define STORAGE_UI_REFRESH 2
+enum { LUNA_PS1_SLOT1_VIRTUAL, LUNA_PS1_SLOT1_PHYSICAL, LUNA_PS1_SLOT1_MMCE, LUNA_PS1_SLOT1_DEFAULT };
 typedef struct {
   ModeType enabled;
   char ip[16];
   int mmceGameID;
+  unsigned ps1CardDefault;
+  unsigned ps2VirtualCards;
 } StorageSettings;
 typedef struct {
   int devices;
@@ -37,6 +40,7 @@ int storageRequiredConflict(const StorageSettings *settings);
 void storageProtectRuntime(const char *path);
 // File VMCs use the game's enabled local drive, or its mounted PFS metadata.
 const char *storageVMCRoot(const struct DeviceMapEntry *device);
+int storagePS2SharedCardPath(const struct DeviceMapEntry *device, int slot, char *path, size_t size);
 // Save card paths relative to the metadata root, including pfs0:/OPL.
 const char *storageVMCRelativePath(const struct DeviceMapEntry *device,
                                  const char *path);
