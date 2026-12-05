@@ -481,6 +481,15 @@ static int gameOptionsBackupValid(const char *path) {
   return valid;
 }
 
+static int titleConfigFileMissing(const char *path) {
+  if (strncmp(path, "udpfs0:", 7)) return configFileMissing(path);
+  // Some UDPFS servers return EIO from GETSTAT for absent files.
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return errno == ENOENT;
+  close(fd);
+  return 0;
+}
+
 // Generates ArgumentList from global and title-specific config file
 int getTitleLaunchArguments(ArgumentList *result, Target *target) {
   struct DeviceMapEntry *device = target->device;
@@ -540,7 +549,7 @@ int getTitleLaunchArguments(ArgumentList *result, Target *target) {
       return -ENAMETOOLONG;
     if (gameOptionsBackupValid(backup))
       return loadArgumentList(result, device, backup);
-    if (configFileMissing(targetPath))
+    if (titleConfigFileMissing(targetPath))
       continue; // An incomplete first backup must not hide legacy/default settings.
     return loadArgumentList(result, device, targetPath);
   }
@@ -669,7 +678,7 @@ int updateTitleLaunchArguments(Target *target, ArgumentList *options) {
   result = commitConfigFile(stage, path);
   if (result) return result;
   // Removing the recovery file publishes the new choice to readers.
-  return remove(backup) && !configFileMissing(backup) ? -EIO : 0;
+  return remove(backup) && !titleConfigFileMissing(backup) ? -EIO : 0;
 }
 
 // Parses options file into ArgumentList

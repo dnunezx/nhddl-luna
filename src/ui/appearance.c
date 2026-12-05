@@ -209,9 +209,15 @@ static int validSettings(const LunaAppearance *settings) {
   return 1;
 }
 
+static int appearanceRecordMissing(const char *path, int openError) {
+  // UDPFS OPEN reports ENOENT even when GETSTAT reports EIO for a missing record.
+  if (!strncmp(path, "udpfs0:", 7)) return openError == ENOENT;
+  return configFileMissing(path);
+}
+
 static int readRecord(const char *path, AppearanceRecord *record) {
   FILE *file = fopen(path, "rb");
-  if (!file) return configFileMissing(path) ? -ENOENT : -EIO;
+  if (!file) return appearanceRecordMissing(path, errno) ? -ENOENT : -EIO;
   char bytes[RECORD_LIMIT + 1];
   size_t length = fread(bytes, 1, RECORD_LIMIT, file);
   int bad = ferror(file), extra = fgetc(file);
@@ -381,7 +387,7 @@ static int writeRecord(const char *path, const AppearanceRecord *record,
   struct stat info;
   if (!stat(path, &info) && info.st_size > length && remove(path)) return -EIO;
   FILE *file = fopen(path, "r+b");
-  if (!file && configFileMissing(path)) file = fopen(path, "wb");
+  if (!file && appearanceRecordMissing(path, errno)) file = fopen(path, "wb");
   if (!file) return -EIO;
   int result = fwrite(bytes, 1, (size_t)length, file) == (size_t)length ? 0 : -EIO;
   if (fclose(file)) result = -EIO;
