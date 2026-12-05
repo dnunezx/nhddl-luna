@@ -4,8 +4,8 @@
 #define CINEMATIC_PROFILE {{4,4,4,4,4,4,4,4,4,4,4},2,2,1}
 #define INSTANT_PROFILE {{1,1,1,1,1,1,LUNA_ANIMATION_ORIGINAL,1, \
                           LUNA_ANIMATION_ORIGINAL,1,LUNA_ANIMATION_ORIGINAL},2,3,1}
-static const LunaAnimations defaults = {0,{CINEMATIC_PROFILE,INSTANT_PROFILE}};
-static LunaAnimations active = {0,{CINEMATIC_PROFILE,INSTANT_PROFILE}};
+static const LunaAnimations defaults = {LUNA_ANIMATION_INSTANT,{CINEMATIC_PROFILE,INSTANT_PROFILE}};
+static LunaAnimations active = {LUNA_ANIMATION_INSTANT,{CINEMATIC_PROFILE,INSTANT_PROFILE}};
 static const unsigned percentages[] = {0,25,50,75,100,150,200};
 static struct { uint32_t real, visual, remainder; int initialized; } clocks[LUNA_ANIM_CLOCK_COUNT];
 

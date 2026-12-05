@@ -170,9 +170,19 @@ void psnowGenreStep(PsnowGenreModel *m,unsigned elapsedMs) {
         m->entryRotation=psnowGenreExponent(m->entryRotation,m->entryAge-500,1000,m->fps);
     }
   }
-  if(lunaAnimationInstant(LUNA_ANIM_MENU_MOVE) || (!lunaAnimationBlink() && m->descriptionAge>=0))m->descriptionAge=10000;
-  m->ticks+=lunaAnimationInstant(LUNA_ANIM_MENU_MOVE)?elapsedMs:
-      lunaAnimationStep(LUNA_ANIM_MENU_MOVE,elapsedMs,10000);
+  int instantMove=lunaAnimationInstant(LUNA_ANIM_MENU_MOVE);
+  if(instantMove || (!lunaAnimationBlink() && m->descriptionAge>=0))m->descriptionAge=10000;
+  float moveElapsed=instantMove?elapsedMs:lunaAnimationStep(LUNA_ANIM_MENU_MOVE,elapsedMs,10000);
+
+  /* Run the genre picker wobble at Cinematic's original speed in either mode. */
+  m->ringTicks+=m->profile==1?elapsedMs:moveElapsed;
+  while(m->ringTicks>=tick) {
+    m->ringTicks-=tick;
+    m->ringVelocity=fminf(.02f,m->ringVelocity+.001f);
+    if(lunaAnimationEffects()>0 && lunaAnimationBlink())m->ringPhase+=m->ringVelocity;
+  }
+
+  m->ticks+=moveElapsed;
   while(m->ticks>=tick) {
     m->ticks-=tick;
     m->descriptionAge+=tick;
@@ -184,8 +194,6 @@ void psnowGenreStep(PsnowGenreModel *m,unsigned elapsedMs) {
       m->cubePhase=m->cubeFrom+(m->cubeTarget-m->cubeFrom)*m->cubeProgress;
     }
 
-    m->ringVelocity=fminf(.02f,m->ringVelocity+.001f);
-    if(lunaAnimationEffects()>0 && lunaAnimationBlink())m->ringPhase+=m->ringVelocity;
     for(int i=0;i<m->count;i++) {
       PsnowGenreItem *p=&m->items[i];p->age+=tick;
       if(p->stage) {

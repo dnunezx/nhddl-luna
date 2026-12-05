@@ -14,7 +14,7 @@ typedef struct {
 typedef struct {
   PsnowGenreItem items[PSNOW_GENRE_ITEMS];
   int count,selected,fps,profile;
-  float ticks,entryProgress,entryAge,entryRotation,ringPhase,ringVelocity;
+  float ticks,entryProgress,entryAge,entryRotation,ringTicks,ringPhase,ringVelocity;
   float descriptionAge,selectionAge,entryTicks;
   float cubePhase,cubeFrom,cubeTarget,cubeProgress,cubeAge;
 } PsnowGenreModel;
