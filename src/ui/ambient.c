@@ -1,5 +1,6 @@
 #include "ui/ambient.h"
 #include "common.h"
+#include "devices/devices.h"
 #include <kernel.h>
 #include <loadfile.h>
 #include <ps2snd.h>
@@ -21,6 +22,9 @@
 extern unsigned char ps2snd_irx[] __attribute__((aligned(16)));
 extern uint32_t size_ps2snd_irx;
 
+static char bootTrackPath[PATH_MAX + 1];
+static ModeType bootDeviceMode;
+static uint8_t bootDeviceIndex;
 static int audioDriversLoaded;
 static int audioInitialized;
 static int enabled;
@@ -62,6 +66,66 @@ static int inspectAudio(FILE *file) {
     return -1;
   voicePitch = sampleRate * AMBIENT_SPU_PITCH / AMBIENT_SPU_RATE;
   return 0;
+}
+
+void ambientConfigure(const char *bootPath, const char *directory) {
+  size_t length = directory ? strlen(directory) : 0;
+  if (bootPath) {
+    const char *end = strrchr(bootPath, '/');
+    if (!end) end = strrchr(bootPath, ':');
+    if (end) {
+      directory = bootPath;
+      length = end - bootPath + 1;
+    }
+  }
+
+  bootTrackPath[0] = '\0';
+  bootDeviceMode = MODE_NONE;
+  if (!length || length > PATH_MAX) return;
+  int written = snprintf(bootTrackPath, sizeof(bootTrackPath), "%.*s%sambient.adp",
+                         (int)length, directory, directory[length - 1] == '/' ? "" : "/");
+  if (written < 0 || (size_t)written >= sizeof(bootTrackPath)) {
+    bootTrackPath[0] = '\0';
+    return;
+  }
+
+  if (!strncmp(bootTrackPath, "mass", 4) && bootTrackPath[4] >= '0' &&
+      bootTrackPath[4] <= '9' && bootTrackPath[5] == ':') {
+    char mountpoint[] = "mass0:";
+    mountpoint[4] = bootTrackPath[4];
+    struct DeviceMapEntry bootDevice = {0};
+    if (!getBDMDeviceDriver(mountpoint, &bootDevice)) {
+      bootDeviceMode = bootDevice.mode;
+      bootDeviceIndex = bootDevice.index;
+    }
+  }
+}
+
+static FILE *openAudio(const char *path) {
+  FILE *file = fopen(path, "rb");
+  if (file && inspectAudio(file)) {
+    fclose(file);
+    return NULL;
+  }
+  return file;
+}
+
+static FILE *openBootAudio(void) {
+  if (!bootTrackPath[0]) return NULL;
+  if (bootDeviceMode == MODE_NONE) return openAudio(bootTrackPath);
+
+  // A storage reset can assign the same USB or SD device a different mass unit.
+  char path[sizeof(bootTrackPath)];
+  strcpy(path, bootTrackPath);
+  for (int i = 0; i < MAX_DEVICES; i++) {
+    const struct DeviceMapEntry *device = &deviceModeMap[i];
+    if (device->mode != bootDeviceMode || device->index != bootDeviceIndex ||
+        !device->mountpoint || strncmp(device->mountpoint, "mass", 4))
+      continue;
+    if (device->mountpoint[4] == bootTrackPath[4]) return openAudio(bootTrackPath);
+    path[4] = device->mountpoint[4];
+  }
+  return path[4] != bootTrackPath[4] ? openAudio(path) : NULL;
 }
 
 static void silenceAudio(void) {
@@ -122,7 +186,7 @@ void ambientForgetDrivers(void) {
 }
 
 void ambientStart(int shouldPlay) {
-  char path[PATH_MAX];
+  char path[PATH_MAX + 1];
   int iopResult;
   if (audioInitialized) {
     ambientSetEnabled(shouldPlay);
@@ -135,14 +199,9 @@ void ambientStart(int shouldPlay) {
   snprintf(path, sizeof(path), "mc%c:/APP_LUNA/ambient.adp",
            !strncmp(LAUNCHER_OPTIONS.returnPath, "mc1:", 4) ? '1' : '0');
 #endif
-  FILE *file = fopen(path, "rb");
-  if (file == NULL) {
-    return;
-  }
-  if (inspectAudio(file)) {
-    fclose(file);
-    return;
-  }
+  FILE *file = openBootAudio();
+  if (!file && strcmp(bootTrackPath, path)) file = openAudio(path);
+  if (!file) return;
   if (!audioDriversLoaded) {
     if (SifLoadModule("rom0:LIBSD", 0, NULL) < 0 ||
         SifExecModuleBuffer(ps2snd_irx, size_ps2snd_irx, 0, NULL,

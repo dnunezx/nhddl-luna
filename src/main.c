@@ -56,7 +56,7 @@ static ModeType configuredLibraryModes = MODE_NONE;
 #endif
 
 // Does a quick init for options given in argv
-int argInit();
+int argInit(const char *bootPath);
 // Initializes modules, NHDDL configuraton, Neutrino path and device map
 int init(char *elfPath);
 char *resolveRootDevice(char *argv0);
@@ -99,7 +99,7 @@ int main(int argc, char *argv[]) {
   TargetList *titles;
   if ((argc > 0 && argv[0][0] == '-') || (argc > 1 && argv[1][0] == '-'))
     // If argv contains arguments, use them for init
-    res = argInit();
+    res = argInit(argv[0][0] == '-' ? NULL : argv[0]);
   else {
     LAUNCHER_OPTIONS.mode = parseFilename(argv[0]);
     res = init(argv[0]);
@@ -238,7 +238,7 @@ int initDevices() {
 }
 
 // Does a quick init for options given in argv
-int argInit() {
+int argInit(const char *bootPath) {
   int res;
   char cwdPath[PATH_MAX + 1] = "";
 
@@ -257,6 +257,7 @@ int argInit() {
   lunaLanguageConfigure(cwdPath);
   lunaDisplayConfigure(cwdPath);
   quickPlayConfigure(cwdPath, NULL);
+  ambientConfigure(bootPath, cwdPath);
   lunaIgrConfigure(cwdPath, commandLineIgrPath);
 
   // Search for neutrino.elf
@@ -277,6 +278,7 @@ int init(char *elfPath) {
   if (elfPath) {
     // Guess root device
     elfPath = resolveRootDevice(elfPath);
+    ambientConfigure(elfPath, ".");
     char *path = strrchr(elfPath, '/');
     if (path)
       *(++path) = '\0'; // Terminate the path at directory

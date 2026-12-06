@@ -29,6 +29,9 @@ struct DeviceMapEntry {
 // Device must be ignored if mode is MODE_ALL or MODE_NONE
 extern struct DeviceMapEntry deviceModeMap[];
 
+// Reads a BDM mount's driver mode and device number.
+int getBDMDeviceDriver(char *mountpoint, struct DeviceMapEntry *entry);
+
 // Initializes device mode map and returns device count
 int initDeviceMap();
 // Backends that failed with I/O/allocation errors during the latest discovery.
