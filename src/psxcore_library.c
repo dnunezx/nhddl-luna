@@ -1,11 +1,17 @@
 // Original LUNA PS1 library metadata reader, 2026.
 #include "luna_psxcore_library.h"
+#include "psxcore_cue.h"
+#include "psxcore_file.h"
 #include "psxcore_vcd.h"
 #include "psxcore_hash.h"
+#include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static uint32_t le32(const unsigned char *p) {
   return p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
@@ -77,9 +83,79 @@ static void readSerial(FILE *file, uint64_t bytes, char id[12]) {
     }
   }
 }
+
+static void artworkID(NpSha256 *hash, char id[12]) {
+  unsigned char digest[32];
+  np_sha256_final(hash,digest);
+  snprintf(id,12,"PSX%02X%02X%02X%02X",digest[0],digest[1],digest[2],digest[3]);
+}
+
+static int cueOpen(void *context, const char *path, uint32_t *bytes) {
+  (void)context;
+  struct stat info;
+  if(stat(path,&info) || !S_ISREG(info.st_mode) || info.st_size<=0 || (uint64_t)info.st_size>INT32_MAX)
+    return -1;
+  *bytes=(uint32_t)info.st_size;
+  return open(path,O_RDONLY);
+}
+
+static int cueClose(void *context, int fd) {
+  (void)context;
+  return close(fd);
+}
+
+static int cueSeek(void *context, int fd, uint32_t offset) {
+  (void)context;
+  return lseek(fd,(off_t)offset,SEEK_SET)==(off_t)offset ? 0 : -1;
+}
+
+static int cueRead(void *context, int fd, void *out, unsigned bytes) {
+  (void)context;
+  return read(fd,out,bytes);
+}
+
+static const char *cueDiscInfo(const char *path, char id[12]) {
+  const char *device=strchr(path,':');
+  if(!np_file_image_path_valid(device ? device+1 : path,NP_FILE_PATH_BYTES))
+    return "file-image-path";
+  static const NpCueIo io={cueOpen,cueClose,cueSeek,cueRead};
+  NpCue *cue=malloc(sizeof(*cue));
+  if(!cue)return "disc-memory";
+
+  const char *error=np_cue_open(cue,path,&io,NULL);
+  if(!error) {
+    char serial[16];
+    int dashed;
+    np_cue_serial(cue,serial,&dashed);
+    if(serial[0]) memcpy(id,serial,12);
+    else {
+      // Use the same artwork fingerprint as the VCD reader, on the virtual image.
+      NpSha256 hash;
+      unsigned char data[4096];
+      np_sha256_init(&hash);
+      np_sha256_update(&hash,cue->header,sizeof(cue->header));
+      uint32_t end=NP_VCD_DATA_OFFSET+16*sizeof(data);
+      if(end>cue->image_bytes)end=cue->image_bytes;
+      for(uint32_t offset=NP_VCD_DATA_OFFSET;offset<end;) {
+        unsigned bytes=end-offset;
+        if(bytes>sizeof(data))bytes=sizeof(data);
+        if(np_cue_read(cue,offset,data,bytes)!=(int)bytes) { error="disc-read"; break; }
+        np_sha256_update(&hash,data,bytes);
+        offset+=bytes;
+      }
+      if(!error)artworkID(&hash,id);
+    }
+  } else if(!strcmp(error,"cue-open"))error="disc-open";
+  if(np_cue_close(cue)<0 && !error)error="disc-read";
+  free(cue);
+  if(error)id[0]=0;
+  return error;
+}
+
 const char *lunaPsxDiscInfo(const char *path, char titleID[12]) {
   if(!path || !titleID)return "disc-input";
   titleID[0]=0;
+  if(np_cue_filename(path))return cueDiscInfo(path,titleID);
   FILE *file=fopen(path,"rb"); if(!file)return "disc-open";
   const char *error=NULL;
   unsigned char header[NP_VCD_HEADER_BYTES];
@@ -92,7 +168,7 @@ const char *lunaPsxDiscInfo(const char *path, char titleID[12]) {
     readSerial(file,(uint64_t)bytes,titleID);
     if(!titleID[0]) {
       // Artwork identity only; card selection is independent of disc hashes.
-      NpSha256 hash; unsigned char digest[32],data[4096];
+      NpSha256 hash; unsigned char data[4096];
       np_sha256_init(&hash); np_sha256_update(&hash,header,sizeof(header));
       if(!fseek(file,NP_VCD_DATA_OFFSET,SEEK_SET)) {
         for(unsigned i=0;i<16;++i) {
@@ -100,8 +176,7 @@ const char *lunaPsxDiscInfo(const char *path, char titleID[12]) {
           np_sha256_update(&hash,data,n); if(n<sizeof(data))break;
         }
       }
-      np_sha256_final(&hash,digest);
-      snprintf(titleID,12,"PSX%02X%02X%02X%02X",digest[0],digest[1],digest[2],digest[3]);
+      artworkID(&hash,titleID);
     }
   }
   int readError=ferror(file), closed=fclose(file);

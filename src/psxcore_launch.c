@@ -1,5 +1,6 @@
 // Original LUNA PSXCore handoff, 2026.
 #include "luna_psxcore.h"
+#include "psxcore_cue.h"
 #include "devices/devices.h"
 #include "ui/ambient.h"
 #include "ui/art_cache.h"
@@ -18,6 +19,13 @@ _Static_assert(LUNA_PSX_STAGE+LUNA_PSX_CAPACITY<=LUNA_PSX_CONTROL,"stage boundar
 _Static_assert(LUNA_PSX_CONTROL+sizeof(LunaPsxTransfer)<=LUNA_PSX_STUB,"plan boundary");
 static int prepared;
 
+static int bootstrapHasToken(const unsigned char *bytes,size_t size,const char *token) {
+    size_t tokenBytes=strlen(token)+1;
+    for(size_t offset=0;offset+tokenBytes<=size;++offset)
+        if(!memcmp(bytes+offset,token,tokenBytes))return 1;
+    return 0;
+}
+
 const char *lunaPsxPrepare(const char *bootstrap,unsigned argumentCount,
     const char *const arguments[]) {
     prepared=0;
@@ -34,6 +42,11 @@ const char *lunaPsxPrepare(const char *bootstrap,unsigned argumentCount,
     int extra=fgetc(f),bad=ferror(f),closed=fclose(f);
     if(extra!=EOF || bad || closed)return "bootstrap-read-size";
     // Reject features unavailable in an older bootstrap before leaving the library.
+    const unsigned char *bytes=(const unsigned char *)LUNA_PSX_STAGE;
+    for(unsigned i=0;i+1<argumentCount;++i)
+        if(!strcmp(arguments[i],"--file") && np_cue_filename(arguments[i+1]) &&
+           !bootstrapHasToken(bytes,n,"cue-layout-unverified"))
+            return "This PSXCore bootstrap does not support BIN/CUE. Update PSXCore.";
     static const struct { const char *option, *error; } features[] = {
         {"--code-validation", "This PSXCore bootstrap does not support Code Validation On. Update PSXCore."},
         {"--disc-set", "This PSXCore bootstrap does not support disc sets. Update PSXCore."},
@@ -46,12 +59,7 @@ const char *lunaPsxPrepare(const char *bootstrap,unsigned argumentCount,
         unsigned arg=0;
         while(arg<argumentCount && strcmp(arguments[arg],option))++arg;
         if(arg==argumentCount)continue;
-        size_t optionBytes=strlen(option)+1;
-        const unsigned char *bytes=(const unsigned char *)LUNA_PSX_STAGE;
-        int supported=0;
-        for(size_t offset=0;offset+optionBytes<=n;++offset)
-            if(!memcmp(bytes+offset,option,optionBytes)){supported=1;break;}
-        if(!supported)return features[i].error;
+        if(!bootstrapHasToken(bytes,n,option))return features[i].error;
     }
     error=lunaPsxBootstrapCheck((void *)LUNA_PSX_STAGE,n,&plan.elf);
     if(error)return error;

@@ -8,6 +8,7 @@
 #ifdef LUNA_ENABLE_PSXCORE
 #include "luna_psxcore_library.h"
 #include "luna_psxcore_discset.h"
+#include "psxcore_cue.h"
 #include "psxcore_vcd.h"
 #endif
 #include <errno.h>
@@ -180,17 +181,16 @@ int _findISO(DIR *directory, TargetList *result, struct DeviceMapEntry *device,
     next:
       break;
     default:
-      // Make sure file has .iso extension
       fileext = strrchr(entry->d_name, '.');
-      int isVcd = 0;
+      int isPs1Image = 0;
       int isPlaylist = 0;
 #ifdef LUNA_ENABLE_PSXCORE
       int ps1Device = (device->mode == MODE_ATA && device->index == 0) ||
                       (device->mode == MODE_USB && device->index <= 1);
-      isVcd = ps1Device && np_vcd_filename(entry->d_name);
+      isPs1Image = ps1Device && (np_vcd_filename(entry->d_name) || np_cue_filename(entry->d_name));
       isPlaylist = ps1Device && lunaPsxPlaylistFilename(entry->d_name);
 #endif
-      if (isVcd || isPlaylist || (fileext && !strcasecmp(fileext, ".iso"))) {
+      if (isPs1Image || isPlaylist || (fileext && !strcasecmp(fileext, ".iso"))) {
         // Generate full path
         strcat(titlePath, entry->d_name);
 
@@ -201,7 +201,7 @@ int _findISO(DIR *directory, TargetList *result, struct DeviceMapEntry *device,
         title->next = NULL;
         title->fullPath = strdup(titlePath);
         title->device = device;
-        title->platform = isVcd || isPlaylist ? TARGET_PS1 : TARGET_PS2;
+        title->platform = isPs1Image || isPlaylist ? TARGET_PS1 : TARGET_PS2;
         if (isPlaylist) title->discs = calloc(1, sizeof(*title->discs));
 
         // Get file name without the extension
@@ -262,6 +262,7 @@ int processTitleID(TargetList *result, struct DeviceMapEntry *device, int comple
       if (curTarget->discs) { curTarget=curTarget->next; continue; }
       char id[12];
       const char *error = lunaPsxDiscInfo(curTarget->fullPath,id);
+      if (error && !strcmp(error, "disc-memory")) { freeTitleCache(cache); return -ENOMEM; }
       if (error && (!strcmp(error, "disc-open") || !strcmp(error, "disc-read"))) {
         scanResult = TITLE_SCAN_PARTIAL;
       }

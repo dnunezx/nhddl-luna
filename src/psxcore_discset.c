@@ -105,7 +105,7 @@ const char *lunaPsxGameIdentity(const Target *target,char out[256]) {
         if(strlen(target->discs->key)!=32)return "The disc set has no valid identity. Rescan the library.";
         snprintf(out,256,"/LUNA/PS1SETS/%s.m3u",target->discs->key);
     } else {
-        if(!np_file_path_valid(target->fullPath+6,256,0))return "The game path is invalid.";
+        if(!np_file_image_path_valid(target->fullPath+6,LUNA_DISC_PATH_BYTES))return "The game path is invalid.";
         snprintf(out,256,"%s",target->fullPath+6);
     }
     return NULL;
