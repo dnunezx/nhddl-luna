@@ -4,6 +4,22 @@
 static u32 ringRibbonPixels[64*2] __attribute__((aligned(128)));
 static GSTEXTURE ringRibbonTexture;
 static float ringRibbonCos[RING_RIBBON_SEGMENTS+1],ringRibbonSin[RING_RIBBON_SEGMENTS+1];
+static uint32_t ringRibbonTint(float core,LunaRingColor preset) {
+  int r=(int)(24+121*core),g=(int)(114+106*core),b=255;
+  if(preset!=LUNA_RING_ORIGINAL) {
+    static const int palette[LUNA_RING_COLOR_COUNT][3]={
+      {0,0,0},{45,232,255},{55,123,255},{176,110,255},
+      {255,105,174},{90,242,135},{245,250,255},{244,3,13}};
+    const int *color=palette[preset];
+    float light=.5f+.5f*core;
+    /* Crimson keeps the wallpaper hue instead of adding a pink-white core. */
+    float highlight=preset==LUNA_RING_CRIMSON?0:.15f;
+    r=(int)(color[0]*light+(255-color[0])*core*highlight);
+    g=(int)(color[1]*light+(255-color[1])*core*highlight);
+    b=(int)(color[2]*light+(255-color[2])*core*highlight);
+  }
+  return (uint32_t)r|((uint32_t)g<<8)|((uint32_t)b<<16);
+}
 static void ringRibbonTextureInit(GSTEXTURE *texture,u32 *pixels,LunaRingColor preset) {
   memset(texture,0,sizeof(*texture));
   texture->Width=64; texture->Height=2;
@@ -14,20 +30,7 @@ static void ringRibbonTextureInit(GSTEXTURE *texture,u32 *pixels,LunaRingColor p
     float core=expf(-d*d*18),glow=expf(-d*d*6);
     float edge=ringClamp((1-d)*8);
     int alpha=(int)(128*ringClamp(.72f*core+.28f*glow)*edge);
-    int r=(int)(24+121*core),g=(int)(114+106*core),b=255;
-    if(preset!=LUNA_RING_ORIGINAL) {
-      static const int palette[LUNA_RING_COLOR_COUNT][3]={
-        {0,0,0},{45,232,255},{55,123,255},{176,110,255},
-        {255,105,174},{90,242,135},{245,250,255},{244,3,13}};
-      const int *color=palette[preset];
-      float light=.5f+.5f*core;
-      /* Crimson keeps the wallpaper hue instead of adding a pink-white core. */
-      float highlight=preset==LUNA_RING_CRIMSON?0:.15f;
-      r=(int)(color[0]*light+(255-color[0])*core*highlight);
-      g=(int)(color[1]*light+(255-color[1])*core*highlight);
-      b=(int)(color[2]*light+(255-color[2])*core*highlight);
-    }
-    u32 pixel=(u32)r|((u32)g<<8)|((u32)b<<16)|((u32)alpha<<24);
+    u32 pixel=ringRibbonTint(core,preset)|((u32)alpha<<24);
     pixels[x]=pixels[x+64]=pixel;
   }
 }

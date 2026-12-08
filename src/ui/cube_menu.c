@@ -189,6 +189,52 @@ void uiCubeMenuSetAppearance(const LunaMenuCubes *style) {
 }
 
 #include "cube_draw.inc"
+
+void uiCubeAppearancePreviewDraw(float opacity) {
+  if (!cubeWorkReady || opacity <= 0) return;
+  const float centerY = 314, side = 41, extent = 43;
+  const char *const labels[] = {"Idle", "Selected"};
+  const CubeVec camera = {0,0,0};
+  const CubeVec angles = {.34f,.53f,.14f};
+  const CubeVec size = {side,side,side};
+  const GSTEST savedTest = *gsGlobal->Test;
+  const uint64_t savedBlend = gsGlobal->PrimAlpha;
+  const int savedAlpha = gsGlobal->PrimAlphaEnable, savedPabe = gsGlobal->PABE;
+  const CubeGlass *savedScene = cubeRenderScene;
+  gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
+  gsKit_set_test(gsGlobal, GS_ATEST_OFF);
+  gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
+  gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0,1,0,1,0), 0);
+  gsKit_prim_sprite(gsGlobal,cubeSX(98),cubeSY(271),cubeSX(442),cubeSY(375),6,
+      glassPresetColor(2,4,8,(int)(128*opacity)));
+  // The glass bends the same lines on each side so the finishes are comparable.
+  for(int line=0;line<3;line++) {
+    float y=centerY-13+line*12;
+    gsKit_prim_sprite(gsGlobal,cubeSX(126),cubeSY(y),cubeSX(414),cubeSY(y+1.5f),6,
+        cubeColor(94,120,154,.32f*opacity));
+  }
+  for(int selected=0;selected<2;selected++) {
+    const float centerX=198+selected*144;
+    CubeGlass sample={.position={320-centerX,240-centerY,0}, .depth=500,
+      .left=centerX-extent, .top=centerY-extent, .width=2*extent, .height=2*extent,
+      .fade=opacity, .highlight=selected, .style=&cubeMenuStyle};
+    cubeGlassBuildFaces(&sample,angles,size,camera);
+    cubeGlassDraw(&sample,camera);
+  }
+  cubeRenderScene=savedScene;
+  cubeRestoreGlassState();
+  gsKit_set_primalpha(gsGlobal,savedBlend,savedPabe);
+  gsGlobal->PrimAlphaEnable=savedAlpha;
+  *gsGlobal->Test=savedTest;
+  gsKit_set_test(gsGlobal,savedTest.ZTE?GS_ZTEST_ON:GS_ZTEST_OFF);
+  gsKit_set_test(gsGlobal,savedTest.ATE?GS_ATEST_ON:GS_ATEST_OFF);
+  for(int selected=0;selected<2;selected++) {
+    const float centerX=198+selected*144;
+    drawTextWindow((int)cubeSX(centerX-64),(int)cubeSY(349),(int)cubeSX(centerX+64),
+        (int)cubeSY(375),7,cubeColor(222,235,251,opacity),ALIGN_HCENTER,lunaText(labels[selected]));
+  }
+}
+
 static CubeMenu *activeCubeMenu;
 static const LunaCubeHub *activeCubeHub;
 static const LunaCubeSubmenu *activeCubeSubmenu;

@@ -113,7 +113,7 @@ void uiCubeSubmenuPageDraw(const LunaCubePage *page,int selected,
   int left=(int)cubeSX(32),right=(int)cubeSX(506),line=getFontLineHeight();
   int rowHeight=page->stackedValues?2*line:line;
   int step=rowHeight+line/3;
-  int top=(int)cubeSY(127),bottom=(int)cubeSY(370);
+  int top=(int)cubeSY(127),bottom=(int)cubeSY(page->listBottom>0?page->listBottom:370);
   int tabTop=top;
   if(page->tabs && page->tabCount>0)top+=line+line/3+6;
   int visible=uiMenuVisibleRows(1+(bottom-top-rowHeight)/step);

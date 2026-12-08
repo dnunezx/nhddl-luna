@@ -4,6 +4,8 @@
 
 struct LunaMenuCubes;
 void uiCubeMenuSetAppearance(const struct LunaMenuCubes *style);
+// Draw a steady pair of samples in the active Appearance submenu.
+void uiCubeAppearancePreviewDraw(float opacity);
 
 enum { LUNA_MENU_VISIBLE_ROWS = 7 };
 static inline int uiMenuVisibleRows(int capacity) {
@@ -38,6 +40,7 @@ typedef struct {
   // Optional tab labels; the caller owns which tab is accessible.
   const char *const *tabs;
   int tabCount, selectedTab;
+  int listBottom; // Optional row-area limit in 480-line layout coordinates.
 } LunaCubePage;
 enum { LUNA_CUBE_SUBMENU_STAY, LUNA_CUBE_SUBMENU_BACK, LUNA_CUBE_SUBMENU_DONE };
 typedef struct {

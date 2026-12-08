@@ -143,6 +143,7 @@ static void ringMove(RingMenu *menu, int direction) {
 #include <unistd.h>
 
 #include "ring_scene.inc"
+#include "ring_appearance.inc"
 int uiRingMenuLoop(int hasLibrary, const char *status, int showEntryBurst) {
   /* Bounded effect pool stays off the nested library/menu thread's stack. */
   static RingMenu menu;

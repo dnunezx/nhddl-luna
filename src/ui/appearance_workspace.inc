@@ -57,6 +57,7 @@ static void appearanceCubeDraw(void *context,float opacity) {
     .label=appearanceCubeLabel,.value=appearanceCubeValue,
     .description=appearanceWorkspaceDescription,.adjust=appearanceWorkspaceAdjust,
     .context=s,.sectionTitle="Appearance"};
+  if(s->category==AP_COLORS)page.listBottom=266;
   if(s->category==AP_ANIMATIONS && s->animationEditor)
     page.title=s->animationEditor==1?"Customize Cinematic":"Customize Instant";
   if(s->menuCubesOpen) {
@@ -67,6 +68,16 @@ static void appearanceCubeDraw(void *context,float opacity) {
   }
   page.libraryFooter=action!=NULL;
   uiCubeSubmenuPageDraw(&page,selected,&s->pageFocus,opacity);
+  if(s->menuCubesOpen)uiCubeAppearancePreviewDraw(opacity);
+  else if(s->category==AP_COLORS) {
+    static const LunaRingPreviewFocus focusByRow[AP_COLOR_COUNT]={
+      [AP_COLOR_RING]=LUNA_RING_PREVIEW_RING,
+      [AP_COLOR_EXTERIOR]=LUNA_RING_PREVIEW_EXTERIOR,
+      [AP_COLOR_INTERIOR]=LUNA_RING_PREVIEW_INTERIOR,
+    };
+    const LunaRingPreviewFocus focus=focusByRow[selected];
+    if(focus!=LUNA_RING_PREVIEW_NONE)uiRingAppearancePreviewDraw(focus,opacity);
+  }
   if(action) {
     ButtonPrompt prompts[]={{ICON_CROSS,lunaText(action)},{ICON_CIRCLE,lunaText("Back")}};
     uiCubeSubmenuFooterDraw(&(PromptBar){NULL,prompts,2},opacity);

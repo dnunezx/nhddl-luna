@@ -175,6 +175,25 @@ static void cubeBlit(GSTEXTURE *texture,float u0,float v0,float u1,float v1,floa
   cubeBind(texture,0,0);cubeBlend(mode);
   cubeEmit(p,uv,4,cubeColor(128,128,128,alpha),mode!=0);
 }
+static void cubeGlassBuildFaces(CubeGlass *s,CubeVec angles,CubeVec size,CubeVec camera) {
+  // Every face, corner and reflection offset shares this crystal's rotation.
+  s->rotation=cubePrepareRotation(angles);
+  for(int f=0;f<6;f++) {
+    CubeGlassFace *face=&s->face[f];
+    const float *normal=cubeUnitMesh[f][0]+3;
+    face->normal=cubeRotate((CubeVec){normal[0],normal[1],normal[2]},&s->rotation);
+    CubeVec centerFace={0,0,0};
+    for(int j=0;j<4;j++) {
+      const float *v=cubeUnitMesh[f][j];
+      CubeVec q=cubeRotate((CubeVec){size.x*v[0],size.y*v[1],size.z*v[2]},&s->rotation);
+      face->v[j]=(CubeVec){q.x+s->position.x,q.y+s->position.y,q.z+s->position.z};
+      centerFace.x+=face->v[j].x*.25f;centerFace.y+=face->v[j].y*.25f;centerFace.z+=face->v[j].z*.25f;
+    }
+    face->front=face->normal.x*(-camera.x-centerFace.x)+face->normal.y*(camera.y-centerFace.y)+
+      face->normal.z*(camera.z-500-centerFace.z);
+    if(face->front>0)s->visible|=1U<<f;
+  }
+}
 static void cubeGlassBuild(CubeGlass *s,int row,const CubeMenu *m,CubeVec camera,float fade) {
   int index=row%CUBE_SCENE_CAPACITY;
   memset(s,0,sizeof(*s));s->position=cubeRowPosition(m,row,m->scroll);
@@ -209,23 +228,7 @@ static void cubeGlassBuild(CubeGlass *s,int row,const CubeMenu *m,CubeVec camera
   s->left=fmaxf(0,s->left);s->top=fmaxf(0,s->top);
   s->width=right-s->left;s->height=bottom-s->top;
   if(!portal&&(s->width<=0||s->height<=0)){s->fade=0;return;}
-  // Every face, corner and reflection offset shares this crystal's rotation.
-  s->rotation=cubePrepareRotation(angles);
-  for(int f=0;f<6;f++) {
-    CubeGlassFace *face=&s->face[f];
-    const float *normal=cubeUnitMesh[f][0]+3;
-    face->normal=cubeRotate((CubeVec){normal[0],normal[1],normal[2]},&s->rotation);
-    CubeVec centerFace={0,0,0};
-    for(int j=0;j<4;j++) {
-      const float *v=cubeUnitMesh[f][j];
-      CubeVec q=cubeRotate((CubeVec){size.x*v[0],size.y*v[1],size.z*v[2]},&s->rotation);
-      face->v[j]=(CubeVec){q.x+s->position.x,q.y+s->position.y,q.z+s->position.z};
-      centerFace.x+=face->v[j].x*.25f;centerFace.y+=face->v[j].y*.25f;centerFace.z+=face->v[j].z*.25f;
-    }
-    face->front=face->normal.x*(-camera.x-centerFace.x)+face->normal.y*(camera.y-centerFace.y)+
-      face->normal.z*(camera.z-500-centerFace.z);
-    if(face->front>0)s->visible|=1U<<f;
-  }
+  cubeGlassBuildFaces(s,angles,size,camera);
   if(portal) {
     /* Crop the expanded geometry itself so its faces and rim stay intact. */
     float left=640,top=480,right=0,bottom=0;

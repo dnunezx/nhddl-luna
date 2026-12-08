@@ -149,7 +149,8 @@ static const char *appearanceRowLabel(void *context,int row) {
     case AP_BACKGROUND:return "Background";
     case AP_COLORS:
       if(s->menuCubesOpen)return (const char *const[]){"Color","Finish","Glow","Reset Menu Cubes"}[row];
-      return (const char *const[]){"Glass color","Ring color","Menu exterior glow","Menu interior glow","Menu Cubes"}[row];
+      return (const char *const[]){"Glass color","Start menu ring color","Start menu exterior glow",
+        "Start menu interior glow","Menu Cubes"}[row];
     case AP_TEXT:return "Font";
     case AP_SOUND:return "Ambient sound";
     case AP_VIEWS:

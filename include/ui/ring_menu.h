@@ -13,6 +13,10 @@ void uiRingSetColor(LunaRingColor color);
 LunaRingColor uiRingGetColor(void);
 void uiRingSetEffectsColor(LunaRingColor color);
 void uiRingSetOrbInteriorColor(LunaRingColor color);
+typedef enum {
+  LUNA_RING_PREVIEW_NONE, LUNA_RING_PREVIEW_RING, LUNA_RING_PREVIEW_EXTERIOR, LUNA_RING_PREVIEW_INTERIOR
+} LunaRingPreviewFocus;
+void uiRingAppearancePreviewDraw(LunaRingPreviewFocus focus, float opacity);
 int uiRingMenuLoop(int hasLibrary, const char *status, int showEntryBurst);
 
 #endif
