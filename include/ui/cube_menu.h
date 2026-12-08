@@ -5,6 +5,13 @@
 struct LunaMenuCubes;
 void uiCubeMenuSetAppearance(const struct LunaMenuCubes *style);
 
+enum { LUNA_MENU_VISIBLE_ROWS = 7 };
+static inline int uiMenuVisibleRows(int capacity) {
+  if(capacity<1)return 1;
+  return capacity<LUNA_MENU_VISIBLE_ROWS?capacity:LUNA_MENU_VISIBLE_ROWS;
+}
+int uiMenuFirstRow(int first,int visible,int selected,int count);
+
 // Native-size menu text, fitted at UTF-8 boundaries with an ellipsis when needed.
 void uiCubeMenuTextDraw(int left, int top, int right, int z, uint64_t color,
                         const char *text, int rightAligned);
@@ -57,12 +64,13 @@ typedef struct {
   int (*input)(void *context, int buttons);
   void (*footer)(void *context, float pageProgress);
   int gameOptionsLogo;
-  int showAllCategories;
-  // Opt-in app lists recycle the standard crystal scene across longer lists.
+  // Hubs with more than seven entries scroll through them.
   int scrollable;
+  int roomierLayout;
   int literalLabels;
+  int (*drawSubtitle)(void *context, float left, float top, float right, float bottom, float opacity);
 } LunaCubeHub;
-// One crystal per visible row. Longer lists opt into scrollable windows.
+// Up to seven visible rows, with one additional crystal during scrolling.
 int uiCubeHubLoop(int *selected, const char *status, const LunaCubeHub *hub);
 // Redraw the active hub or page beneath a blocking picker, without presenting.
 void uiCubeHubDrawBackdrop(void);

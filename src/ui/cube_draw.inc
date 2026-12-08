@@ -111,13 +111,14 @@ void uiCubeSubmenuFocusDraw(int left,int top,int right,int bottom,float opacity)
 void uiCubeSubmenuPageDraw(const LunaCubePage *page,int selected,
                           LunaCubePageFocus *focus,float opacity) {
   int left=(int)cubeSX(32),right=(int)cubeSX(506),line=getFontLineHeight();
-  int step=(page->stackedValues?2*line:line)+line/3;
+  int rowHeight=page->stackedValues?2*line:line;
+  int step=rowHeight+line/3;
   int top=(int)cubeSY(127),bottom=(int)cubeSY(370);
   int tabTop=top;
   if(page->tabs && page->tabCount>0)top+=line+line/3+6;
-  int visible=(bottom-top)/step;
-  if(visible<1)visible=1;
-  int first=selected/visible*visible,y=top+(selected-first)*step;
+  int visible=uiMenuVisibleRows(1+(bottom-top-rowHeight)/step);
+  int first=uiMenuFirstRow(focus->selected<0?0:focus->first,visible,selected,page->count);
+  int y=top+(selected-first)*step;
   uint32_t now=uiNowMs();
   unsigned duration=focus->glideMs>0?(unsigned)focus->glideMs:110;
   float progress=cubeClamp(lunaAnimationElapsed(LUNA_ANIM_MENU_MOVE,now-focus->startMs)/(float)duration);
@@ -163,7 +164,7 @@ void uiCubeSubmenuPageDraw(const LunaCubePage *page,int selected,
     }
   }
   if(page->count>0)uiCubeSubmenuFocusDraw(left-4,focusY-1,right-10,
-      focusY+(page->stackedValues?2*line:line)+2,opacity);
+      focusY+rowHeight+2,opacity);
   int maxLabel=0,maxValue=0;
   if(!page->stackedValues&&page->value) {
     for(int row=first;row<page->count&&row<first+visible;row++) {
@@ -195,7 +196,7 @@ void uiCubeSubmenuPageDraw(const LunaCubePage *page,int selected,
   }
   if(page->count==0)drawTextWindow(textLeft,top,textRight,top+line,7,ink,
                                   ALIGN_LEFT,lunaText("Nothing to show"));
-  if(opacity>=.999f && page->count>=0)drawListScrollbar(right-6,top,top+visible*step,
+  if(opacity>=.999f && page->count>=0)drawListScrollbar(right-6,top,top+(visible-1)*step+rowHeight,
                                      page->count,first,visible,7);
   const char *description=page->description&&page->count>0?
       page->description(page->context,selected):page->status;
@@ -206,15 +207,24 @@ void uiCubeSubmenuPageDraw(const LunaCubePage *page,int selected,
     uiCubeSubmenuFooterDraw(&(PromptBar){NULL,prompts,2},opacity);
   }
 }
+static int cubeLabelStep(int count,int top) {
+  int line=getFontLineHeight();
+  int step=line+line/3;
+  if(count>1) {
+    int fitStep=((int)cubeSY(CUBE_LIST_BOTTOM)-top-line)/(count-1);
+    if(fitStep<step)step=fitStep;
+  }
+  return step;
+}
 static float cubeListVisibility(const CubeMenu *m,int row) {
   float slot=row-m->scroll;
   return cubeClamp(fminf(slot+1,m->itemCount-slot));
 }
 static void cubeDrawScrollingRows(const CubeMenu *m,const LunaCubeHub *hub,
                                   int first,int past,float opacity) {
-  int left=(int)cubeSX(60),right=(int)cubeSX(300);
-  int top=(int)cubeSY(CUBE_LIST_TOP);
-  int bottom=(int)cubeSY(CUBE_LIST_TOP+m->itemCount*m->listStep);
+  int left=(int)cubeSX(60+m->contentOffsetX),right=(int)cubeSX(300+m->contentOffsetX);
+  int top=(int)roundf(cubeSY(m->listTop));
+  int bottom=(int)roundf(cubeSY(cubeListY(m,m->itemCount,0)));
   int selectedY=(int)roundf(cubeSY(cubeListY(m,m->row,m->scroll)));
   int clipTop=top-getFontLineHeight()/2;
   gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(0,gsGlobal->Width-1,clipTop,bottom-1));
@@ -231,7 +241,7 @@ static void cubeDrawScrollingRows(const CubeMenu *m,const LunaCubeHub *hub,
     uiCubeMenuTextDraw(left,y,right-12,6,cubeTextFade(color,alpha),label,0);
   }
   gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(0,gsGlobal->Width-1,0,gsGlobal->Height-1));
-  if(opacity>.01f)drawListScrollbar((int)cubeSX(36),top,bottom,hub->count,
+  if(opacity>.01f)drawListScrollbar((int)cubeSX(36+m->contentOffsetX),top,bottom,hub->count,
       (int)roundf(m->scroll),m->itemCount,6);
 }
 static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCubeHub *hub,const LunaCubeSubmenu *submenu) {
@@ -268,7 +278,7 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
   }
   int sceneCount=pastRow-firstRow;
   int portal=m->submenuOpen?m->selected-firstRow:-1;
-  CubeGlass scene[CUBE_COUNT];int order[CUBE_COUNT];
+  CubeGlass scene[CUBE_SCENE_CAPACITY];int order[CUBE_SCENE_CAPACITY];
   for(int i=0;i<sceneCount;i++) {
     int row=firstRow+i;
     float fade=overall;
@@ -296,41 +306,35 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
   }
   cubeRestoreGlassState();
   if(!cubePageSceneOnly) {
+  /* Leave extra clearance for the wordmark's left edge on a CRT. */
+  float logoX=fmaxf(56,60+m->contentOffsetX);
   if(hub->gameOptionsLogo)
-    drawGameOptionsLogo(cubeSX(60),cubeSY(20),cubeSX(78),6,cubeColor(185,210,235,text));
+    drawGameOptionsLogo(cubeSX(logoX),cubeSY(20),cubeSX(78),6,cubeColor(185,210,235,text));
   else
-    drawLunaLogo(cubeSX(60),cubeSY(20),cubeSX(78),6,cubeColor(185,210,235,text));
-  uiCubeMenuTextDraw((int)cubeSX(60),(int)cubeSY(128),(int)cubeSX(310),6,
+    drawLunaLogo(cubeSX(logoX),cubeSY(20),cubeSX(78),6,cubeColor(185,210,235,text));
+  uiCubeMenuTextDraw((int)cubeSX(60+m->contentOffsetX),(int)cubeSY(128),
+      (int)cubeSX(310+m->contentOffsetX),6,
       cubeColor(255,255,255,text),lunaText(hub->title),0);
-  if(status)cubeText(320,53,cubeColor(215,229,244,text),status);
-  if(hub->subtitle)drawTextWindow((int)cubeSX(25),(int)cubeSY(65),(int)cubeSX(615),
+  if(status)cubeText(320+m->contentOffsetX,53,cubeColor(215,229,244,text),status);
+  if(hub->subtitle && (!hub->drawSubtitle ||
+      !hub->drawSubtitle(hub->context,cubeSX(168),cubeSY(44),cubeSX(472),cubeSY(124),text)))
+    drawTextWindow((int)cubeSX(25),(int)cubeSY(65),(int)cubeSX(615),
       (int)cubeSY(112),6,cubeColor(215,229,244,text),ALIGN_HCENTER,hub->subtitle);
   if(hub->scrollable)cubeDrawScrollingRows(m,hub,firstRow,pastRow,text);
   else {
   const int listTop=(int)cubeSY(CUBE_LIST_TOP);
-  int rowStep=getFontLineHeight()+getFontLineHeight()/3;
+  const int rowStep=cubeLabelStep(m->itemCount,listTop);
   const int listLeft=(int)cubeSX(60),rowRight=(int)cubeSX(300);
-  int visible=(int)((cubeSY(352)-listTop)/rowStep);
-  if(visible<1)visible=1;
-  if(visible>m->itemCount)visible=m->itemCount;
-  int first=m->selected>=visible?m->selected-visible+1:0;
-  if(hub->showAllCategories) {
-    if(m->itemCount>1) {
-      int fitStep=((int)cubeSY(352)-listTop-getFontLineHeight())/(m->itemCount-1);
-      if(fitStep<rowStep)rowStep=fitStep;
-    }
-    visible=m->itemCount;first=0;
-  }
   const char *selectedLabel=hub->literalLabels?labels[m->selected]:lunaText(labels[m->selected]);
   const int selectedLeft=listLeft;
   int textRight=selectedLeft+(int)ceilf(getLineDrawWidth(selectedLabel));
   if(textRight>rowRight-12)textRight=rowRight-12;
-  if(text>.01f)drawPSBBNFocusGlow(selectedLeft,(int)(listTop+rowStep*fmaxf(0,fminf(visible-1,m->row-first))),rowRight,textRight);
-  for(int i=first;i<first+visible;i++) {
+  if(text>.01f)drawPSBBNFocusGlow(selectedLeft,(int)(listTop+rowStep*m->row),rowRight,textRight);
+  for(int i=0;i<m->itemCount;i++) {
     float alpha=text*(i==m->selected?1:.65f);
     const char *label=hub->literalLabels?labels[i]:lunaText(labels[i]);
     uint64_t color=i==m->selected?GS_SETREG_RGBA(0xF0,0xFA,0xFF,0x80):HeaderTextColor;
-    uiCubeMenuTextDraw(listLeft,listTop+rowStep*(i-first),rowRight-12,6,
+    uiCubeMenuTextDraw(listLeft,listTop+rowStep*i,rowRight-12,6,
         cubeTextFade(color,alpha),label,0);
   }
   }
@@ -338,7 +342,8 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
       {ICON_CIRCLE,lunaText("Back")}};
   ButtonPrompt confirm[]={{ICON_CROSS,lunaText("Confirm")},{ICON_CIRCLE,lunaText("Cancel")}};
   if(confirming&&hub->confirmText)
-    cubeText(175,365,cubeColor(240,250,255,text),lunaText(hub->confirmText));
+    cubeText(175+m->contentOffsetX,365,
+        cubeColor(240,250,255,text),lunaText(hub->confirmText));
   else if(hub->description) {
     const char *description=hub->description(hub->context,m->selected);
     uiCubeMenuHelpDraw((int)cubeSX(32),(int)cubeSX(608),cubeColor(190,211,232,text),lunaText(description));

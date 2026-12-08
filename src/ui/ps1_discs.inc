@@ -32,7 +32,7 @@ int uiPs1DiscManage(Target *target) {
   for(;;) {
     drawBrowserFrameSelected(lunaText("Manage discs"),target->name,lunaText(status),
       PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_TRIANGLE,lunaText("Back")),
-      (int)set->count+2,selected,browserFirstRow(selected),ps1DiscRow,set,&selector);
+      (int)set->count+2,selected,ps1DiscRow,set,&selector);
     int input=readInput();
     if(input&(PAD_CIRCLE|PAD_TRIANGLE))break;
     if(input&PAD_UP)selected=(selected+(int)set->count+1)%((int)set->count+2);

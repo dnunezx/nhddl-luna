@@ -15,6 +15,7 @@
 #include "cheat_storage.h"
 #include "ui/cube_menu.h"
 #include "ui/options_reveal.h"
+#include "ui/texture_budget.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -74,6 +75,7 @@ typedef struct {
   const LunaOptionsScene *scene;
   LunaOptionsReveal transition;
   LunaCubePageFocus pageFocus;
+  GSTEXTURE titleLogo;
   OptionsWorkspaceRow workspaceRow;
   char workspaceHelp[320];
   int result;
@@ -608,6 +610,7 @@ int uiTitleOptionsLoop(Target *target, const LunaOptionsScene *scene) {
     state.saveError = 1;
     state.saveErrorLabel = lunaText("Could not read cheat settings. Change a cheat option to reset.");
   }
+  loadGameTitleLogoArt(target, &state.titleLogo);
   uiFileManagerSetPageSection("Game Options");
   uiFileManagerSetBackdrop(optionsWorkspaceBackdrop, &state);
   lunaOptionsRevealStart(&state.transition, 1, uiNowMs());
@@ -628,6 +631,7 @@ int uiTitleOptionsLoop(Target *target, const LunaOptionsScene *scene) {
   }
   uiFileManagerSetBackdrop(NULL, NULL);
   uiFileManagerSetPageSection(NULL);
+  releaseGridTexture(&state.titleLogo);
   freeArgumentList(state.titleArguments);
   lunaCheatFileFree(&state.cheatFile);
   return res;

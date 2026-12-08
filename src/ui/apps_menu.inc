@@ -84,7 +84,7 @@ static int pickElfFile(char *path,size_t size,const char *title,int (*rootAllowe
     drawBrowserFrameSelected(lunaText(title),
         pane->root<0?lunaText("Devices"):pane->path,status,
         PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_CIRCLE,lunaText("Back")),
-        total,*selected,browserFirstRow(*selected),pane->root<0?rootRow:appPickerRow,
+        total,*selected,pane->root<0?rootRow:appPickerRow,
         pane->root<0?(void *)roots:(void *)pane,&selector);
     int held=pollInput(),input=held&~previous;previous=held;
     if(input&PAD_TRIANGLE)break;
@@ -93,7 +93,7 @@ static int pickElfFile(char *path,size_t size,const char *title,int (*rootAllowe
       if(!strcmp(pane->path,roots[pane->root].path)){browserPaneDestroy(pane);pane->root=-1;}
       else if(!browserPaneUp(pane,roots[pane->root].path))snprintf(status,sizeof(status),"%s",lunaText("Could not open this folder."));
     } else if((input&(PAD_UP|PAD_DOWN|PAD_L2|PAD_R2)) && total) {
-      int step=input&(PAD_L2|PAD_R2)?fileManagerLayout().visible:1;
+      int step=input&(PAD_L2|PAD_R2)?LUNA_MENU_VISIBLE_ROWS:1;
       *selected+=input&(PAD_UP|PAD_L2)?-step:step;
       if(*selected<0)*selected=0;
       if(*selected>=total)*selected=total-1;
@@ -130,7 +130,7 @@ static int appOptionRow(int index,char *name,size_t size,char *detail,size_t det
 static void appOptions(AppsMenu *menu) {
   int selected=0,action=-1;
   for(;;) {
-    drawFileManagerList(lunaText("App options"),menu->apps->items[menu->selected].name,"",5,selected,
+    drawFileManagerList(lunaText("App options"),menu->apps->items[menu->selected].name,"",5,selected,NULL,
         appOptionRow,NULL,PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_CIRCLE,lunaText("Back")));
     int input=waitForInput(-1);
     if(input&(PAD_CIRCLE|PAD_TRIANGLE))return;
@@ -159,7 +159,7 @@ static void appOptions(AppsMenu *menu) {
     }
   } else if(action==4) {
     drawFileManagerList(lunaText("Remove from Apps"),app->name,lunaText("Remove this shortcut? The ELF will be kept."),
-        0,0,NULL,NULL,PROMPT_TWO(ICON_CROSS,lunaText("Remove"),ICON_CIRCLE,lunaText("Cancel")));
+        0,0,NULL,NULL,NULL,PROMPT_TWO(ICON_CROSS,lunaText("Remove"),ICON_CIRCLE,lunaText("Cancel")));
     if(waitForInput(PAD_CROSS|PAD_CIRCLE)&PAD_CROSS) {
       memmove(app,app+1,(menu->apps->count-index-1)*sizeof(*app));menu->apps->count--;changed=1;
       if(menu->selected>=menu->apps->count)menu->selected=menu->apps->count?menu->apps->count-1:0;
@@ -232,7 +232,7 @@ static void uiAppsLoop(void) {
       char path[PATH_MAX+1];
       if(!lunaAppsResolve(menu->apps->items[row].elf,path,sizeof(path))) {
         drawFileManagerList(lunaText("Launch ELF"),menu->apps->items[row].name,
-            lunaText("Launch this application and leave LUNA?"),0,0,NULL,NULL,
+            lunaText("Launch this application and leave LUNA?"),0,0,NULL,NULL,NULL,
             PROMPT_TWO(ICON_CROSS,lunaText("Launch"),ICON_CIRCLE,lunaText("Cancel")));
         if(waitForInput(PAD_CROSS|PAD_CIRCLE)&PAD_CROSS) {
           FileOpenProgress progress={.path=path,.application=1};

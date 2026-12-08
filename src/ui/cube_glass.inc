@@ -176,11 +176,12 @@ static void cubeBlit(GSTEXTURE *texture,float u0,float v0,float u1,float v1,floa
   cubeEmit(p,uv,4,cubeColor(128,128,128,alpha),mode!=0);
 }
 static void cubeGlassBuild(CubeGlass *s,int row,const CubeMenu *m,CubeVec camera,float fade) {
-  int index=row%CUBE_COUNT;
+  int index=row%CUBE_SCENE_CAPACITY;
   memset(s,0,sizeof(*s));s->position=cubeRowPosition(m,row,m->scroll);
   s->style=&cubeMenuStyle;
-  CubeVec angles=cubeRotation(index,m->phase[index]);
-  CubeVec size={CUBE_SIDE,CUBE_SIDE,CUBE_SIDE};
+  CubeVec angles=cubeRotation(row%CUBE_PATH_COUNT,m->phase[index]);
+  const float side=m->cubeSide;
+  CubeVec size={side,side,side};
   int portal=m->submenuOpen&&row==m->selected;
   if(portal) {
     float t=cubeSmooth(m->submenuAge/CUBE_SUBMENU_MS);
@@ -192,12 +193,11 @@ static void cubeGlassBuild(CubeGlass *s,int row,const CubeMenu *m,CubeVec camera
     angles.x=remainderf(angles.x,2*CUBE_PI)*(1-t);
     angles.y=remainderf(angles.y,2*CUBE_PI)*(1-t);
     angles.z=remainderf(angles.z,2*CUBE_PI)*(1-t);
-    size=(CubeVec){CUBE_SIDE+(500-CUBE_SIDE)*t,
-        CUBE_SIDE+(288-CUBE_SIDE)*t,CUBE_SIDE+(2-CUBE_SIDE)*t};
+    size=(CubeVec){side+(500-side)*t,side+(288-side)*t,side+(2-side)*t};
   }
   s->depth=500+s->position.z-camera.z;s->highlight=m->light[index];
   /* Native GetFadeFactor: ((distance-NEAR)/bounding_radius)-1, clamped. */
-  const float radius=CUBE_SIDE*.8660254038f;
+  const float radius=side*.8660254038f;
   s->fade=fade*cubeClamp((s->depth-16)/radius-1);
   CubePoint center=cubeProject(s->position,camera);
   float scale=cubeSceneScale*500/fmaxf(16,s->depth-radius);

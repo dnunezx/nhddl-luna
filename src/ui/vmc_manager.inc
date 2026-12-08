@@ -99,7 +99,7 @@ static int vmcChooseRoot(int platform,char root[256]) {
   for(;;) {
     drawBrowserFrameSelected(lunaText("Virtual Memory Cards"),lunaText(platform==LUNA_VMC_PS1?"PlayStation":"PlayStation 2"),
       lunaText(count?"Choose a drive.":platform==LUNA_VMC_PS2?vmcNoStorageHelp():"No supported local drives found."),
-      PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_TRIANGLE,lunaText("Back")),count,selected,browserFirstRow(selected),rootRow,roots,&selector);
+      PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_TRIANGLE,lunaText("Back")),count,selected,rootRow,roots,&selector);
     int input=readInput();if(input&(PAD_CIRCLE|PAD_TRIANGLE))break;
     if(count && (input&PAD_UP))selected=(selected+count-1)%count;
     else if(count && (input&PAD_DOWN))selected=(selected+1)%count;
@@ -170,7 +170,7 @@ static int vmcAssignToGame(int platform,const char *path) {
   int selected=0;Target *target=NULL;BrowserSelector selector={.selected=-1};
   for(;;) {
     drawBrowserFrameSelected(lunaText("Assign"),path,lunaText(count?"Choose a game.":"No games for this console."),
-      PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_TRIANGLE,lunaText("Back")),count,selected,browserFirstRow(selected),vmcGameRow,games,&selector);
+      PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_TRIANGLE,lunaText("Back")),count,selected,vmcGameRow,games,&selector);
     int input=readInput();if(input&(PAD_CIRCLE|PAD_TRIANGLE))break;
     if(count && (input&PAD_UP))selected=(selected+count-1)%count;
     else if(count && (input&PAD_DOWN))selected=(selected+1)%count;
@@ -269,7 +269,7 @@ static int vmcBrowse(int platform,const char *root,VmcAssignCard assign,void *co
   loadDirectory(directory,entries,&count,&truncated);
   for(;;) {
     drawBrowserFrameSelected(lunaText("Virtual Memory Cards"),directory,lunaText(truncated?"Only the first 512 entries are shown.":"Open a card to manage or assign it."),
-      PROMPT_TWO(ICON_CROSS,lunaText("Open/Create"),ICON_TRIANGLE,lunaText("Back")),count+1+rows.defaults,selected,browserFirstRow(selected),vmcBrowserRow,&rows,&selector);
+      PROMPT_TWO(ICON_CROSS,lunaText("Open/Create"),ICON_TRIANGLE,lunaText("Back")),count+1+rows.defaults,selected,vmcBrowserRow,&rows,&selector);
     int total=count+1+rows.defaults;
     int input=readInput();if(input&(PAD_TRIANGLE|PAD_CIRCLE)) {
       char defaults[256];snprintf(defaults,sizeof(defaults),"%s/POPS/ps1emu",root);

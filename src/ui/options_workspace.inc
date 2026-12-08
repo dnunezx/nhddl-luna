@@ -257,6 +257,29 @@ static int optionsCubeHubInput(void *context,int input) {
   return (input&PAD_SQUARE)?optionsCubeAction(context,PAD_SQUARE):LUNA_CUBE_SUBMENU_STAY;
 }
 
+static int optionsCubeDrawSubtitle(void *context, float left, float top,
+                                   float right, float bottom, float opacity) {
+  OptionsMenuState *s = context;
+  GSTEXTURE *texture = &s->titleLogo;
+  if (!texture->Mem || !bindTextureSafe(gsGlobal, texture)) return 0;
+  float scale = fminf((right - left) / texture->Width, (bottom - top) / texture->Height);
+  float width = scale * texture->Width, height = scale * texture->Height;
+  float x = (left + right - width) * .5f, y = (top + bottom - height) * .5f;
+  GSTEST savedTest = *gsGlobal->Test;
+  uint64_t savedBlend = gsGlobal->PrimAlpha;
+  int savedAlpha = gsGlobal->PrimAlphaEnable, savedPabe = gsGlobal->PABE;
+  gsKit_set_test(gsGlobal, GS_ATEST_OFF);
+  gsGlobal->PrimAlphaEnable = GS_SETTING_ON;
+  gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0,1,0,1,0), 0);
+  gsKit_prim_sprite_texture(gsGlobal, texture, x, y, 0, 0, x + width, y + height,
+      texture->Width, texture->Height, 6, GS_SETREG_RGBA(128,128,128,(int)(128 * opacity)));
+  gsKit_set_primalpha(gsGlobal, savedBlend, savedPabe);
+  gsGlobal->PrimAlphaEnable = savedAlpha;
+  *gsGlobal->Test = savedTest;
+  gsKit_set_test(gsGlobal, savedTest.ATE ? GS_ATEST_ON : GS_ATEST_OFF);
+  return 1;
+}
+
 static void optionsCubeFooter(void *context,float pageProgress) {
   OptionsMenuState *s=context;
   uiCubeOptionsFooterTransitionDraw(s->transition.position,pageProgress);
@@ -277,6 +300,7 @@ static void optionsCubeLoop(OptionsMenuState *s) {
     .submenus=submenus,.submenuCount=count,.confirmRow=-1,.context=s,
     .description=optionsCubeDescription,.subtitle=s->target->name,
     .libraryFooter=1,.gameOptionsLogo=1,
-    .background=optionsCubeBackground,.input=optionsCubeHubInput,.footer=optionsCubeFooter};
+    .background=optionsCubeBackground,.input=optionsCubeHubInput,.footer=optionsCubeFooter,
+    .drawSubtitle=optionsCubeDrawSubtitle};
   uiCubeHubLoop(&s->selectedGameHubRow,NULL,&hub);
 }

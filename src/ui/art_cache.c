@@ -12,6 +12,7 @@
 #include <malloc.h>
 #include <gsToolkit.h>
 #include <kernel.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1315,6 +1316,66 @@ static int orbsLogoPath(Target *target, char *path, size_t capacity) {
   int length = snprintf(path, capacity, "%s%s/%s_LGO.png",
                         device->mountpoint, scrollArtPath, target->id);
   return length >= 0 && length < (int)capacity ? 0 : -1;
+}
+
+static int trimGameTitleLogo(GSTEXTURE *texture) {
+  PSBBNPixel *pixels = (PSBBNPixel *)texture->Mem;
+  const int stride = texture->Width, rows = texture->Height;
+  int left = stride, top = rows, right = 0, bottom = 0;
+  for (int y = 0; y < rows; y++) {
+    for (int x = 0; x < stride; x++) {
+      PSBBNPixel *pixel = &pixels[y * stride + x];
+      // The hub uses conventional source-alpha blending.
+      pixel->a = 128 - pixel->a;
+      if (!pixel->a) continue;
+      if (x < left) left = x;
+      if (x >= right) right = x + 1;
+      if (y < top) top = y;
+      if (y >= bottom) bottom = y + 1;
+    }
+  }
+  if (left >= right) return 0;
+
+  // Retain one transparent texel around the artwork for linear filtering.
+  if (left > 0) left--;
+  if (top > 0) top--;
+  if (right < stride) right++;
+  if (bottom < rows) bottom++;
+  const int width = right - left, height = bottom - top;
+  if (width == stride && height == rows) return 1;
+  for (int y = 0; y < height; y++)
+    memmove(pixels + y * width, pixels + (top + y) * stride + left, width * sizeof(*pixels));
+  texture->Width = width;
+  texture->Height = height;
+  texture->TBW = 0;
+  return 1;
+}
+
+void loadGameTitleLogoArt(Target *target, GSTEXTURE *texture) {
+  char path[255];
+  if (orbsLogoPath(target, path, sizeof(path)) || decodePNGTextureRGBA(gsGlobal, texture, path) ||
+      !texture->Mem || texture->PSM != GS_PSM_CT32 || !texture->Width || !texture->Height) {
+    releaseGridTexture(texture);
+    return;
+  }
+  float scale = fminf(384.0f / texture->Width, 128.0f / texture->Height);
+  if (scale < 1) {
+    int width = (int)fmaxf(1, texture->Width * scale);
+    int height = (int)fmaxf(1, texture->Height * scale);
+    PSBBNPixel *resized = createArtThumbnail((const PSBBNPixel *)texture->Mem,
+        texture->Width, texture->Height, width, height);
+    if (!resized) {
+      releaseGridTexture(texture);
+      return;
+    }
+    free(texture->Mem);
+    texture->Mem = (u32 *)resized;
+    texture->Width = width;
+    texture->Height = height;
+  }
+  texture->Filter = GS_FILTER_LINEAR;
+  if (!trimGameTitleLogo(texture) || !bindTextureSafe(gsGlobal, texture))
+    releaseGridTexture(texture);
 }
 
 static int queueScrollArt(Target *target, int targetIdx) {

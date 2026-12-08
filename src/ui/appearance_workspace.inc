@@ -132,7 +132,7 @@ static void appearanceCubeLoop(AppearanceEditor *s) {
   }
   LunaCubeHub hub={.title="Appearance",.labels=labels,.count=AP_CUBE_CATEGORIES,
     .submenus=submenus,.submenuCount=AP_CUBE_CATEGORIES,.confirmRow=-1,
-    .context=s,.description=appearanceCubeDescription,.showAllCategories=1};
+    .context=s,.description=appearanceCubeDescription};
   int selected=0;
   uiCubeHubLoop(&selected,NULL,&hub);
 }

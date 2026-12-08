@@ -11,7 +11,7 @@ static int ps1Action(const char *title, const char *subtitle, const char *status
   for (;;) {
     drawBrowserFrameSelected(lunaText(title), subtitle, lunaText(status),
         PROMPT_TWO(ICON_CROSS, lunaText("Select"), ICON_TRIANGLE, lunaText("Back")),
-        count, selected, browserFirstRow(selected), ps1ActionRow, (void *)labels, &selector);
+        count, selected, ps1ActionRow, (void *)labels, &selector);
     int input = readInput();
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) return -1;
     if (input & PAD_UP) selected = (selected + count - 1) % count;
@@ -66,7 +66,7 @@ static int ps1PickPath(int folder, const char *heading, char out[256]) {
         folder==2 ? lunaText("Choose a VCD on the game's drive.") : lunaText("Choose a raw memory card image."),
         folder==1 && active >= 0 ? PROMPT_TWO(ICON_SQUARE, lunaText("Choose folder"), ICON_TRIANGLE, lunaText("Back")) :
         PROMPT_TWO(ICON_CROSS, lunaText("Open/Select"), ICON_TRIANGLE, lunaText("Back")),
-        active < 0 ? rootCount : count, selected, browserFirstRow(selected),
+        active < 0 ? rootCount : count, selected,
         active < 0 ? rootRow : fileRow, active < 0 ? (void *)roots : (void *)entries, &selector);
     int input = readInput();
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) {

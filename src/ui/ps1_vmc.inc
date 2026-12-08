@@ -54,7 +54,7 @@ static int ps1ChooseRoot(char root[8]) {
     drawBrowserFrameSelected(lunaText("PlayStation memory cards"), lunaText("Choose a drive"),
         count ? lunaText("Choose where the card set will be stored.") : lunaText("No supported local drives found."),
         PROMPT_TWO(ICON_CROSS, lunaText("Select"), ICON_TRIANGLE, lunaText("Back")),
-        count, selected, 0, rootRow, roots, &selector);
+        count, selected, rootRow, roots, &selector);
     int input = readInput();
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) break;
     if (count && (input & PAD_UP)) selected = (selected + count - 1) % count;
@@ -189,7 +189,7 @@ static int ps1BrowseSets(Target *target,LunaPsxVmcSettings *settings) {
       drawBrowserFrameSelected(lunaText("PlayStation memory cards"),root,
           target?lunaText("Choose a shared pair. The selection saves automatically."):lunaText("Create shared cards, or open a pair to manage its saves."),
           PROMPT_TWO(ICON_CROSS,target?lunaText("Select/Create"):lunaText("Open/Create"),ICON_TRIANGLE,lunaText("Back")),
-          count+2,selected,browserFirstRow(selected),ps1SetRow,sets,&selector);
+          count+2,selected,ps1SetRow,sets,&selector);
       int input=readInput();if(input&(PAD_CIRCLE|PAD_TRIANGLE))break;
       if(input&PAD_UP)selected=(selected+count+1)%(count+2);
       else if(input&PAD_DOWN)selected=(selected+1)%(count+2);

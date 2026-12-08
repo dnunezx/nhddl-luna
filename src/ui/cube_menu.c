@@ -8,18 +8,20 @@
 #include "ui/cube_menu.h"
 #include "ui/underground.h"
 #define CUBE_PI 3.14159265359f
-#define CUBE_ITEMS 6
-#define CUBE_COUNT 7
+#define CUBE_PATH_COUNT 7
+#define CUBE_SCENE_CAPACITY (LUNA_MENU_VISIBLE_ROWS+1)
 #define CUBE_LIST_TOP 167
+#define CUBE_LIST_BOTTOM 352
 #define CUBE_SIDE 56.0f
-#define CUBE_SIZE_RATIO (CUBE_SIDE/40.0f)
+#define CUBE_CAMERA_RATIO (CUBE_SIDE/40.0f)
 typedef struct { float x,y,z; } CubeVec;
 typedef struct {
   float entry,exit,time,moveAge,rowFrom,row;
-  float scrollFrom,scroll,listStep,listLine;
-  float light[CUBE_COUNT],lightFrom[CUBE_COUNT],lightTarget[CUBE_COUNT];
-  float lightAge[CUBE_COUNT],lightDuration[CUBE_COUNT];
-  float phase[CUBE_COUNT],spinProgress[CUBE_COUNT];
+  float scrollFrom,scroll,listTop,listStep,listLine;
+  float cubeTop,cubeStep,cubeSide,contentOffsetX;
+  float light[CUBE_SCENE_CAPACITY],lightFrom[CUBE_SCENE_CAPACITY],lightTarget[CUBE_SCENE_CAPACITY];
+  float lightAge[CUBE_SCENE_CAPACITY],lightDuration[CUBE_SCENE_CAPACITY];
+  float phase[CUBE_SCENE_CAPACITY],spinProgress[CUBE_SCENE_CAPACITY];
   float motionRemainder,motionFps;
   unsigned spinning;
   CubeVec cameraTarget;
@@ -61,14 +63,15 @@ static CubeVec cubeRotation(int i,float seconds) {
   return (CubeVec){x*CUBE_PI/180,y*CUBE_PI/180,z*CUBE_PI/180};
 }
 static float cubeListY(const CubeMenu *m,float row,float scroll) {
-  return CUBE_LIST_TOP+(row-scroll)*m->listStep;
+  return m->listTop+(row-scroll)*m->listStep;
 }
 static CubeVec cubeRowPosition(const CubeMenu *m,int row,float scroll) {
-  int index=row%CUBE_COUNT;
-  CubeVec p=cubePosition(index,m->phase[index]);
+  CubeVec p=cubePosition(row%CUBE_PATH_COUNT,m->phase[row%CUBE_SCENE_CAPACITY]);
   if(m->listStep>0) {
-    float center=cubeListY(m,row,scroll)+m->listLine*.5f;
-    p.y=(240-center)*(500+p.z)/500;
+    float depthScale=(500+p.z)/500;
+    float center=m->cubeTop+(row-scroll)*m->cubeStep+m->listLine*.5f;
+    p.x-=m->contentOffsetX*depthScale;
+    p.y=(240-center)*depthScale;
   }
   return p;
 }
@@ -81,7 +84,7 @@ static void cubeMotionStep(CubeMenu *m,float milliseconds) {
   m->motionRemainder+=milliseconds;
   while(m->motionRemainder>=tick) {
     m->motionRemainder-=tick;
-    for(int i=0;i<CUBE_COUNT;i++) {
+    for(int i=0;i<CUBE_SCENE_CAPACITY;i++) {
       float boost=0;
       if(m->spinning&(1U<<i)) {
         float previous=m->spinProgress[i];
@@ -96,52 +99,53 @@ static void cubeMotionStep(CubeMenu *m,float milliseconds) {
 }
 static void cubeSpin(CubeMenu *m) {
   if(lunaAnimationInstant(LUNA_ANIM_MENU_MOVE)) {m->spinning=0;return;}
-  int index=m->selected%CUBE_COUNT;
+  int index=m->selected%CUBE_SCENE_CAPACITY;
   m->spinProgress[index]=0;
   m->spinning|=1U<<index;
 }
 static void cubeInit(CubeMenu *m,uint32_t now,int selected,float fps) {
   memset(m,0,sizeof(*m));m->lastMs=now;m->selected=selected;
-  m->itemCount=CUBE_ITEMS;
   m->motionFps=fps;
   m->row=m->rowFrom=selected;m->moveAge=1000;
-  for(int i=0;i<CUBE_COUNT;i++) {m->lightTarget[i]=i==selected%CUBE_COUNT;m->lightDuration[i]=150;}
+  for(int i=0;i<CUBE_SCENE_CAPACITY;i++) {m->lightTarget[i]=i==selected%CUBE_SCENE_CAPACITY;m->lightDuration[i]=150;}
   cubeSpin(m);
 }
-static int cubeScrollFirst(int first,int visible,int selected) {
+int uiMenuFirstRow(int first,int visible,int selected,int count) {
+  if(count<=visible)return 0;
+  if(first>count-visible)first=count-visible;
   if(selected<first)return selected;
   if(selected>=first+visible)return selected-visible+1;
   return first;
 }
-static void cubeSelect(CubeMenu *m,int selected) {
+static void cubeSelect(CubeMenu *m,int selected,int count) {
   if(m->closing)return;
-  if(m->listStep>0)m->firstRow=cubeScrollFirst(m->firstRow,m->itemCount,selected);
+  if(m->listStep>0)m->firstRow=uiMenuFirstRow(m->firstRow,m->itemCount,selected,count);
   m->selected=selected;
   m->rowFrom=m->row;m->moveAge=0;
   m->scrollFrom=m->scroll;
   cubeSpin(m);
-  for(int i=0;i<CUBE_COUNT;i++) {
-    m->lightFrom[i]=m->light[i];m->lightTarget[i]=i==selected%CUBE_COUNT;
+  for(int i=0;i<CUBE_SCENE_CAPACITY;i++) {
+    m->lightFrom[i]=m->light[i];m->lightTarget[i]=i==selected%CUBE_SCENE_CAPACITY;
     m->lightAge[i]=0;m->lightDuration[i]=m->lightTarget[i]?150:200;
   }
 }
 static void cubeMove(CubeMenu *m,int count,int dir) {
-  cubeSelect(m,(m->selected+dir+count)%count);
+  cubeSelect(m,(m->selected+dir+count)%count,count);
 }
 static void cubeScrollMove(CubeMenu *m,int count,int offset) {
   int next=m->selected+offset;
   if(next<0)next=0;
   if(next>=count)next=count-1;
   if(next==m->selected||m->closing)return;
-  cubeSelect(m,next);
+  cubeSelect(m,next,count);
 }
 static void cubeClose(CubeMenu *m,int entering) {
   m->closing=1;m->entering=entering;m->exit=0;
   CubeVec p=cubeRowPosition(m,m->selected,m->firstRow);
   /* camera.bnx: lateral offset 96, vertical -4, near destination z+260.
    * Camera/root handedness is expressed in our projection coordinates. */
-  m->cameraTarget=(CubeVec){-p.x-96*CUBE_SIZE_RATIO,p.y-4*CUBE_SIZE_RATIO,
-      500+p.z-260*CUBE_SIZE_RATIO};
+  m->cameraTarget=(CubeVec){-p.x-96*CUBE_CAMERA_RATIO,p.y-4*CUBE_CAMERA_RATIO,
+      500+p.z-260*CUBE_CAMERA_RATIO};
 }
 static void cubeStep(CubeMenu *m,uint32_t now) {
   uint32_t dt=now-m->lastMs;m->lastMs=now;
@@ -164,7 +168,7 @@ static void cubeStep(CubeMenu *m,uint32_t now) {
   float u=cubeClamp(m->moveAge/150);
   m->row=m->rowFrom+(m->selected-m->rowFrom)*u;
   m->scroll=m->scrollFrom+(m->firstRow-m->scrollFrom)*u;
-  for(int i=0;i<CUBE_COUNT;i++) {
+  for(int i=0;i<CUBE_SCENE_CAPACITY;i++) {
     m->lightAge[i]+=lunaAnimationStep(LUNA_ANIM_MENU_MOVE,dt,m->lightDuration[i]);
     float a=cubeClamp(m->lightAge[i]/m->lightDuration[i]);
     m->light[i]=m->lightFrom[i]+(m->lightTarget[i]-m->lightFrom[i])*a;
@@ -280,22 +284,27 @@ static void cubeHubClose(void) {
 
 int uiCubeHubLoop(int *selected,const char *status,const LunaCubeHub *hub) {
   static CubeMenu menu;
-  if(!hub||!hub->labels||hub->count<1||(!hub->scrollable&&hub->count>CUBE_COUNT))return -1;
+  if(!hub||!hub->labels||hub->count<1||(!hub->scrollable&&hub->count>LUNA_MENU_VISIBLE_ROWS))return -1;
   // Standalone lists use held repeats and page jumps. Category hubs keep wrapping.
   const int scrollShortcuts=hub->scrollable&&!hub->submenuCount;
   uiCubePanelGlassClose();
   int initial=*selected;
   if(initial<0||initial>=hub->count)initial=0;
   cubeInit(&menu,uiNowMs(),initial,gsGlobal->Mode==GS_MODE_PAL?50:60);
-  menu.itemCount=hub->count;*selected=initial;
+  menu.itemCount=uiMenuVisibleRows(hub->count);
+  *selected=initial;
+  menu.cubeSide=hub->roomierLayout?63.0f:CUBE_SIDE;
+  menu.contentOffsetX=hub->roomierLayout?-7.0f:0;
   if(hub->scrollable) {
-    int line=getFontLineHeight(),step=line+line/3;
-    menu.listLine=line*480.0f/gsGlobal->Height;
-    menu.listStep=step*480.0f/gsGlobal->Height;
-    int visible=(int)((352-CUBE_LIST_TOP)/menu.listStep);
-    // Leave one crystal slot free for the row entering during a scroll.
-    menu.itemCount=(int)fmaxf(1,fminf(visible,fminf(CUBE_ITEMS,hub->count)));
-    menu.firstRow=cubeScrollFirst(0,menu.itemCount,initial);
+    const int top=(int)cubeSY(CUBE_LIST_TOP);
+    const float unitsPerPixel=480.0f/gsGlobal->Height;
+    menu.listTop=top*unitsPerPixel;
+    menu.listLine=getFontLineHeight()*unitsPerPixel;
+    menu.listStep=cubeLabelStep(menu.itemCount,top)*unitsPerPixel;
+    // Share the scroll position while allowing separate crystal and label spacing.
+    menu.cubeTop=hub->roomierLayout?126.0f:menu.listTop;
+    menu.cubeStep=hub->roomierLayout?220.0f/(LUNA_MENU_VISIBLE_ROWS-1):menu.listStep;
+    menu.firstRow=uiMenuFirstRow(0,menu.itemCount,initial,hub->count);
     menu.scroll=menu.scrollFrom=menu.firstRow;
   }
   cubeMaterialInit();
@@ -376,7 +385,7 @@ int uiCubeSettingsLoop(int *selected,const char *status,
       LUNA_CUBE_EXIT,LUNA_CUBE_SHUTDOWN};
   const LunaCubeHub hub={.title="System Configuration",.labels=labels,.count=9,
     .submenus=submenus,.submenuCount=7,.confirmRow=8,.confirmText="Power off the console?",
-    .gameOptionsLogo=1,.scrollable=1};
+    .gameOptionsLogo=1,.scrollable=1,.roomierLayout=1};
   int row=uiCubeHubLoop(selected,status,&hub);
   return row<0?LUNA_CUBE_BACK:actions[row];
 }

@@ -77,11 +77,6 @@ static int openGames(GenreMenu *m,int genre) {
   }
   m->status[0]=0;return 0;
 }
-static int assignmentRows(void) {
-  int line=getFontLineHeight();
-  int rows=(gsGlobal->Height*370/480-gsGlobal->Height*127/480)/(line+line/3);
-  return rows>0?rows:1;
-}
 static void openAssignment(GenreMenu *m) {
   genreLetteringClose();
   m->assignFromGames=m->inGames;
@@ -280,7 +275,7 @@ int uiGenresLoop(TargetList *library,Target *target,TargetFilter platform,
         pressed|=directions;menu.assignRepeatAt=now+100;
       }
       int offset=pressed&PAD_UP?-1:pressed&PAD_DOWN?1:
-          pressed&PAD_LEFT?-assignmentRows():pressed&PAD_RIGHT?assignmentRows():0;
+          pressed&PAD_LEFT?-LUNA_MENU_VISIBLE_ROWS:pressed&PAD_RIGHT?LUNA_MENU_VISIBLE_ROWS:0;
       if(offset && menu.games->total) {
         menu.assignSelected=lunaNavWrap(menu.games->total,menu.assignSelected+offset);
         menu.status[0]=0;
