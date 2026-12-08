@@ -47,11 +47,15 @@ void prepareGridPageBuffer(int buffer, int pageBase, int *pageBases,
 void refreshPSBBNCovers(TargetList *titles, int selectedTitleIdx, int previousTitleIdx,
                         int useFullResolution);
 void refreshCollectionCovers(TargetList *titles, int selectedTitleIdx, int previousTitleIdx);
+// Reorder the active Collection window by artwork path after a filter toggle.
+void remapCollectionCovers(TargetList *titles, int selectedTitleIdx);
 void refreshOrbitCovers(TargetList *titles, int selectedTitleIdx, int previousTitleIdx);
 // Retain cached pixels while changing active/background artwork priority.
 void setCollectionArtForeground(int foreground);
 // Returns whether entry covers were available before scheduling fresh loads.
 int serviceCollectionEntryCovers(TargetList *titles, int selectedTitleIdx);
+// Same entry behavior with readiness based on the focused cover.
+int serviceCollectionFilterEntryCovers(TargetList *titles, int selectedTitleIdx);
 void serviceCollectionCovers(TargetList *titles, int selectedTitleIdx);
 void serviceCollectionCoversNavigating(TargetList *titles, int selectedTitleIdx,
                                       int direction, int fastScrolling, int flowOffset);
@@ -61,6 +65,7 @@ void serviceOrbitCovers(TargetList *titles, int selectedTitleIdx);
 GSTEXTURE *orbitCoverHandoff(int cacheIdx, uint32_t now, int *outgoingVisibility,
                            int *incomingVisibility);
 int collectionCoversReady(TargetList *titles, int selectedTitleIdx);
+int collectionFocusCoverReady(TargetList *titles, int selectedTitleIdx);
 int collectionCoverMissing(int cacheIdx);
 // Returns zero when no cover size can safely be bound to the texture pool.
 int prepareCollectionCoverTexture(int cacheIdx);

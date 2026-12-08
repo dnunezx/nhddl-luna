@@ -2391,6 +2391,83 @@ void refreshCollectionCovers(TargetList *titles, int selectedTitleIdx, int previ
   cancelObsoleteCollectionArtJob(&collectionFarArtJob, titles, selectedTitleIdx);
 }
 
+static void swapCollectionCoverSlots(int first, int second) {
+  // The texture object keeps its GS allocation when its slot changes.
+#define SWAP_SLOT(slots) do { \
+  __typeof__((slots)[0]) saved; \
+  memcpy(&saved, &(slots)[first], sizeof(saved)); \
+  memcpy(&(slots)[first], &(slots)[second], sizeof(saved)); \
+  memcpy(&(slots)[second], &saved, sizeof(saved)); \
+} while (0)
+  SWAP_SLOT(psbbnCoverTextures);
+  SWAP_SLOT(psbbnCoverLoaded);
+  SWAP_SLOT(psbbnCoverSourcePixels);
+  SWAP_SLOT(psbbnCoverSourceWidth);
+  SWAP_SLOT(psbbnCoverSourceHeight);
+  SWAP_SLOT(collectionCoverThumbnailPixels);
+  SWAP_SLOT(collectionCoverPreviewPixels);
+  SWAP_SLOT(collectionCoverResidentLevel);
+  SWAP_SLOT(collectionCoverKeys);
+  SWAP_SLOT(collectionCoverAttempted);
+  SWAP_SLOT(collectionCoverResolved);
+#undef SWAP_SLOT
+}
+
+void remapCollectionCovers(TargetList *titles, int selectedTitleIdx) {
+  collectionNavigationDirection = 0;
+  collectionPrefetchTitles = NULL; // The filter edits the list in place.
+  if (titles->total == 0) {
+    releasePSBBNCovers();
+    return;
+  }
+
+  releaseCollectionCornerArt();
+  planCollectionPrefetch(titles, selectedTitleIdx, 0);
+  uint8_t priority[PSBBN_COVER_CACHE_COUNT];
+  uint8_t retained[PSBBN_COVER_CACHE_COUNT] = {0};
+  char paths[PSBBN_COVER_CACHE_COUNT][COLLECTION_ART_PATH];
+  CollectionArtPixels cached[PSBBN_COVER_CACHE_COUNT] = {0};
+  collectionArtPriority(priority, 0, 0, 0);
+
+  // Match by artwork path because the same slots now refer to a different list.
+  for (int p = 0; p < PSBBN_COVER_CACHE_COUNT; p++) {
+    int slot = priority[p];
+    char *path = paths[slot];
+    if (collectionCoverPath(titles, selectedTitleIdx, slot, path, sizeof(paths[slot])) < 0) {
+      path[0] = '\0';
+      continue;
+    }
+    for (int offset = 0; offset < PSBBN_COVER_CACHE_COUNT; offset++) {
+      int candidate = (slot + offset) % PSBBN_COVER_CACHE_COUNT;
+      if (retained[candidate] || !psbbnCoverLoaded[candidate] ||
+          strcmp(collectionCoverKeys[candidate], path) != 0)
+        continue;
+      if (candidate != slot)
+        swapCollectionCoverSlots(slot, candidate);
+      retained[slot] = 1;
+      break;
+    }
+    if (!retained[slot])
+      collectionArtReuseTake(&collectionReuseCache, path, &cached[slot]);
+  }
+
+  // Take incoming history before storing outgoing pixels under the same budget.
+  for (int p = PSBBN_COVER_CACHE_COUNT - 1; p >= 0; p--) {
+    int slot = priority[p];
+    if (retained[slot])
+      continue;
+    releasePSBBNCoverCacheEntry(slot);
+    if (cached[slot].source != NULL)
+      restoreCollectionCoverPixels(slot, paths[slot], &cached[slot]);
+    else if (paths[slot][0] == '\0')
+      collectionCoverAttempted[slot] = collectionCoverResolved[slot] = 1;
+  }
+
+  // The workers own paths, so matching in-flight jobs can still be adopted.
+  cancelObsoleteCollectionArtJob(&collectionArtJob, titles, selectedTitleIdx);
+  cancelObsoleteCollectionArtJob(&collectionFarArtJob, titles, selectedTitleIdx);
+}
+
 void refreshOrbitCovers(TargetList *titles, int selectedTitleIdx, int previousTitleIdx) {
   if (previousTitleIdx >= 0 && titles->total > 0) {
     int direction = lunaNavDirection(titles->total, previousTitleIdx, selectedTitleIdx);
@@ -2552,9 +2629,23 @@ static void prioritizeCollectionVisibleArt(TargetList *titles, int selectedTitle
   }
 }
 
+typedef enum {
+  COLLECTION_ART_NAVIGATING,
+  COLLECTION_ART_VIEW_ENTRY,
+  COLLECTION_ART_FILTER_ENTRY,
+} CollectionArtMode;
+
+static int collectionEntryArtReady(TargetList *titles, int selectedTitleIdx,
+                                   CollectionArtMode mode) {
+  if (mode == COLLECTION_ART_VIEW_ENTRY)
+    return collectionCoversReady(titles, selectedTitleIdx);
+  return mode == COLLECTION_ART_FILTER_ENTRY &&
+         collectionFocusCoverReady(titles, selectedTitleIdx);
+}
+
 static int serviceCollectionCoversInternal(TargetList *titles, int selectedTitleIdx,
-                                      int direction, int fastScrolling, int flowOffset,
-                                      int entering) {
+                                           int direction, int fastScrolling, int flowOffset,
+                                           CollectionArtMode mode) {
   uint8_t nearPriority[PSBBN_COVER_CACHE_COUNT];
   static const uint8_t farPriority[PSBBN_COVER_CACHE_COUNT] = {9, 8, 7, 6, 0, 1, 5, 2, 4, 3};
   if (direction == 0) direction = collectionNavigationDirection;
@@ -2564,11 +2655,16 @@ static int serviceCollectionCoversInternal(TargetList *titles, int selectedTitle
     cancelObsoleteCollectionArtJob(&collectionFarArtJob, titles, selectedTitleIdx);
   }
   int requestCount = PSBBN_COVER_CACHE_COUNT;
-  int entryCached = entering && collectionCoversReady(titles, selectedTitleIdx);
-  if (entering)
+  int entering = mode != COLLECTION_ART_NAVIGATING;
+  int entryCached = collectionEntryArtReady(titles, selectedTitleIdx, mode);
+  if (mode == COLLECTION_ART_VIEW_ENTRY)
     requestCount = collectionArtEntryPriority(nearPriority, titles->total, selectedTitleIdx);
-  else
+  else {
     collectionArtPriority(nearPriority, direction, fastScrolling, flowOffset);
+    // Give the focused cover its first frame before waking workers for neighbors.
+    if (mode == COLLECTION_ART_FILTER_ENTRY)
+      requestCount = 1;
+  }
   if (collectionArtThreadId >= 0 && titles->total > 0) {
     // Restoring ownership costs no allocation, decode, or pixel copy.
     for (int p = 0; p < PSBBN_COVER_CACHE_COUNT; p++) {
@@ -2583,7 +2679,7 @@ static int serviceCollectionCoversInternal(TargetList *titles, int selectedTitle
       restoreCollectionCoverPixels(i, path, &pixels);
     }
     if (entering)
-      entryCached = collectionCoversReady(titles, selectedTitleIdx);
+      entryCached = collectionEntryArtReady(titles, selectedTitleIdx, mode);
     if (collectionArtForeground) prioritizeCollectionVisibleArt(titles, selectedTitleIdx);
     startCollectionFarArtWorker();
     // Drain a retiring far job before waking the hidden preload worker again.
@@ -2603,8 +2699,7 @@ static int serviceCollectionCoversInternal(TargetList *titles, int selectedTitle
                               collectionArtForeground, requestCount);
     serviceCollectionForwardPrefetch(titles, selectedTitleIdx, entering);
   } else if (titles->total > 0) {
-    // Preserve the seven-game entry gate if worker creation failed. Attempt
-    // one cover per service call, then yield to the splash or library loop.
+    // If worker creation failed, yield to the drawing loop after one load.
     for (int p = 0; p < requestCount; p++) {
       int i = nearPriority[p];
       if (collectionCoverResolved[i]) continue;
@@ -2624,11 +2719,16 @@ void serviceCollectionCovers(TargetList *titles, int selectedTitleIdx) {
 
 void serviceCollectionCoversNavigating(TargetList *titles, int selectedTitleIdx,
                                       int direction, int fastScrolling, int flowOffset) {
-  serviceCollectionCoversInternal(titles, selectedTitleIdx, direction, fastScrolling, flowOffset, 0);
+  serviceCollectionCoversInternal(titles, selectedTitleIdx, direction, fastScrolling, flowOffset,
+                                  COLLECTION_ART_NAVIGATING);
 }
 
 int serviceCollectionEntryCovers(TargetList *titles, int selectedTitleIdx) {
-  return serviceCollectionCoversInternal(titles, selectedTitleIdx, 0, 0, 0, 1);
+  return serviceCollectionCoversInternal(titles, selectedTitleIdx, 0, 0, 0, COLLECTION_ART_VIEW_ENTRY);
+}
+
+int serviceCollectionFilterEntryCovers(TargetList *titles, int selectedTitleIdx) {
+  return serviceCollectionCoversInternal(titles, selectedTitleIdx, 0, 0, 0, COLLECTION_ART_FILTER_ENTRY);
 }
 
 void serviceOrbitCovers(TargetList *titles, int selectedTitleIdx) {
@@ -2674,6 +2774,13 @@ int collectionCoversReady(TargetList *titles, int selectedTitleIdx) {
       resolvedMask |= 1U << i;
   }
   return collectionArtEntryReady(titles->total, selectedTitleIdx, resolvedMask);
+}
+
+int collectionFocusCoverReady(TargetList *titles, int selectedTitleIdx) {
+  char path[COLLECTION_ART_PATH];
+  return collectionCoverResolved[PSBBN_COVER_CACHE_FOCUS] ||
+         collectionCoverPath(titles, selectedTitleIdx, PSBBN_COVER_CACHE_FOCUS,
+                             path, sizeof(path)) < 0;
 }
 
 int collectionCoverMissing(int cacheIdx) {

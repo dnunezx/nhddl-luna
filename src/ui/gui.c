@@ -415,6 +415,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
   UILibraryView view = UI_VIEW_CLASSIC;
   int entryView = -1;
   int entryPending = 0;
+  int collectionFavoritesEntry = 0;
   int collectionEntryFade = -1;
 #ifdef LUNA_CAMERA_ANIMATIONS
   int collectionFromList = 0;
@@ -776,7 +777,9 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
                                   psbbnAnimationDuration, now, flowStartVelocity);
       if (lunaNavIsCollection(view)) {
         if (entryPending) {
-          int entryCached = serviceCollectionEntryCovers(flowTitles, flowSelectedTitleIdx);
+          int entryCached = collectionFavoritesEntry
+              ? serviceCollectionFilterEntryCovers(flowTitles, flowSelectedTitleIdx)
+              : serviceCollectionEntryCovers(flowTitles, flowSelectedTitleIdx);
           // Decide once so fresh completions do not interrupt a cold-entry fade.
           if (collectionEntryFade < 0)
             collectionEntryFade = !entryCached;
@@ -790,7 +793,9 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
       now = uiNowMs();
       if (entryPending &&
           (view == UI_VIEW_ORBIT ||
-           (lunaNavIsCollection(view) && collectionCoversReady(flowTitles, flowSelectedTitleIdx)))) {
+           (lunaNavIsCollection(view) && (collectionFavoritesEntry
+               ? collectionFocusCoverReady(flowTitles, flowSelectedTitleIdx)
+               : collectionCoversReady(flowTitles, flowSelectedTitleIdx))))) {
         entryStartMs = now;
         entryPending = 0;
       }
@@ -1229,6 +1234,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
 
 #endif
     int libraryListChanged = 0;
+    int collectionFavoritesChanged = 0;
     if (quickAction == QUICK_GENRES) {
       Target *previousTarget=curTarget;
       if(!genresLoaded) {
@@ -1294,6 +1300,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
       curTarget = titles->total > 0 ? getTargetByIdx(titles, selectedTitleIdx)
                                    : getTargetByIdx(allTitles, originalIndex);
       libraryListChanged = 1;
+      collectionFavoritesChanged = lunaNavIsCollection(view);
       goto restart_library_view;
     } else if ((input & PAD_CROSS) && titles->total > 0) {
       // Preserve the library if cheat preflight fails before handing off.
@@ -1333,9 +1340,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
 #endif
       setCollectionArtForeground(lunaNavIsCollection(view));
       collectionPreloadIdleSinceMs = uiNowMs();
-      // PSBBN and Orbit release their cache in the view cleanup below.
-      // Releasing it here as well tears down the same texture window twice
-      // when switching Collection between All and Favorites.
+      // Collections and Orbit handle the shared cache in the view cleanup below.
       if (libraryListChanged && !lunaNavIsCollection(previousView) &&
           previousView != UI_VIEW_ORBIT)
         releasePSBBNCovers();
@@ -1343,6 +1348,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
       entryDurationMs = previousView == UI_VIEW_3D && view != previousView
           ? CASE_VIEW_HANDOFF_MS : LIBRARY_VIEW_ENTRY_MS;
       entryPending = view != UI_VIEW_CLASSIC && titles->total > 0;
+      collectionFavoritesEntry = collectionFavoritesChanged;
       collectionEntryFade = -1;
 #ifdef LUNA_CAMERA_ANIMATIONS
       /* List uses the edge-on artwork turn, without another entry reveal. */
@@ -1379,6 +1385,8 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
         isDiscUninitialized = 1;
         classicDisplayedCoverAvailable = 0;
         classicDisplayedDiscAvailable = 0;
+      } else if (collectionFavoritesChanged) {
+        remapCollectionCovers(titles, selectedTitleIdx);
       } else if (lunaNavIsCollection(previousView) || previousView == UI_VIEW_ORBIT) {
         if (lunaNavIsCollection(previousView) && lunaNavIsCollection(view) && !libraryListChanged) {
           // The two renderers share decoded artwork and GPU residency.
@@ -1404,9 +1412,12 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
           previousView != UI_VIEW_ORBIT)
         releasePSBBNCovers();
 
-      if ((previousView == UI_VIEW_ORBIT && !lunaNavIsCollection(view)) ||
-          (view == UI_VIEW_ORBIT && !lunaNavIsCollection(previousView)) ||
-          (wasCollectionFavorites && !lunaNavIsCollection(view) && view != UI_VIEW_ORBIT) || libraryListChanged)
+      if (collectionFavoritesChanged)
+        psbbnCoverBaseIdx = titles->total > 0 ? selectedTitleIdx : -1;
+      else if ((previousView == UI_VIEW_ORBIT && !lunaNavIsCollection(view)) ||
+               (view == UI_VIEW_ORBIT && !lunaNavIsCollection(previousView)) ||
+               (wasCollectionFavorites && !lunaNavIsCollection(view) && view != UI_VIEW_ORBIT) ||
+               libraryListChanged)
         psbbnCoverBaseIdx = -1;
       psbbnAnimationTargetIdx = -1;
       collectionVisualTitleIdx = -1;
