@@ -3,7 +3,7 @@
 
 #define CINEMATIC_PROFILE {{4,4,4,4,4,4,4,4,4,4,4},2,2,1}
 #define INSTANT_PROFILE {{1,1,1,1,1,1,LUNA_ANIMATION_ORIGINAL,1, \
-                          LUNA_ANIMATION_ORIGINAL,1,LUNA_ANIMATION_ORIGINAL},2,3,1}
+                          LUNA_ANIMATION_ORIGINAL,1,LUNA_ANIMATION_ORIGINAL},2,2,1}
 static const LunaAnimations defaults = {LUNA_ANIMATION_INSTANT,{CINEMATIC_PROFILE,INSTANT_PROFILE}};
 static LunaAnimations active = {LUNA_ANIMATION_INSTANT,{CINEMATIC_PROFILE,INSTANT_PROFILE}};
 static const unsigned percentages[] = {0,25,50,75,100,150,200};
@@ -15,10 +15,13 @@ void lunaAnimationResetProfile(LunaAnimations *settings,unsigned profile) {
 }
 static const LunaAnimationProfile *profile(void) { return &active.profiles[active.mode]; }
 unsigned lunaAnimationPercent(LunaAnimation animation) {
-  // Older Appearance records still contain overrides for these timings.
+  // Appearance still reads saved overrides for animations with fixed timing.
   if ((unsigned)animation >= LUNA_ANIM_COUNT || animation == LUNA_ANIM_LIBRARY_MOVE ||
-      animation == LUNA_ANIM_ARTWORK || animation == LUNA_ANIM_STARTUP)
+      animation == LUNA_ANIM_ARTWORK || animation == LUNA_ANIM_STARTUP ||
+      animation == LUNA_ANIM_MENU_MOVE || animation == LUNA_ANIM_DIALOG)
     return 100;
+  if (animation == LUNA_ANIM_MENU_ENTRY || animation == LUNA_ANIM_MENU_EXIT)
+    return percentages[defaults.profiles[LUNA_ANIMATION_INSTANT].timing[animation]];
   return percentages[profile()->timing[animation]];
 }
 int lunaAnimationInstant(LunaAnimation animation) { return !lunaAnimationPercent(animation); }
@@ -59,7 +62,8 @@ uint32_t lunaAnimationNow(LunaAnimationClock clock,uint32_t now) {
   return clocks[clock].visual;
 }
 float lunaAnimationEffects(void) { return profile()->effects==3?.25f:profile()->effects==2?1:profile()->effects==1?.35f:0; }
-int lunaAnimationBlink(void) { return profile()->blink!=0; }
+// The saved blink fields remain readable for Appearance format compatibility.
+int lunaAnimationBlink(void) { return 1; }
 void lunaAnimationApply(const LunaAnimations *settings,uint32_t now) {
   if(!settings||settings->mode>=LUNA_ANIMATION_PROFILE_COUNT)return;
   for(unsigned p=0;p<LUNA_ANIMATION_PROFILE_COUNT;p++) {
