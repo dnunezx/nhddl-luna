@@ -301,7 +301,6 @@ void setGridCaseArtwork(int enabled) {
     startGridArtWorker();
 }
 
-static const char scrollArtPath[] = "/ART/SCROLL";
 static char artPathBuffer[255];
 
 int artCacheInit(void) {
@@ -1306,7 +1305,7 @@ void releaseOrbsArt(void) {
   }
 }
 
-static int orbsLogoPath(Target *target, char *path, size_t capacity) {
+static int gameTitleLogoPath(Target *target, char *path, size_t capacity) {
   struct DeviceMapEntry *device;
   if (target == NULL || target->device == NULL || target->id == NULL)
     return -1;
@@ -1314,7 +1313,7 @@ static int orbsLogoPath(Target *target, char *path, size_t capacity) {
   if (device->mountpoint == NULL)
     return -1;
   int length = snprintf(path, capacity, "%s%s/%s_LGO.png",
-                        device->mountpoint, scrollArtPath, target->id);
+                        device->mountpoint, artPath, target->id);
   return length >= 0 && length < (int)capacity ? 0 : -1;
 }
 
@@ -1353,7 +1352,7 @@ static int trimGameTitleLogo(GSTEXTURE *texture) {
 
 void loadGameTitleLogoArt(Target *target, GSTEXTURE *texture) {
   char path[255];
-  if (orbsLogoPath(target, path, sizeof(path)) || decodePNGTextureRGBA(gsGlobal, texture, path) ||
+  if (gameTitleLogoPath(target, path, sizeof(path)) || decodePNGTextureRGBA(gsGlobal, texture, path) ||
       !texture->Mem || texture->PSM != GS_PSM_CT32 || !texture->Width || !texture->Height) {
     releaseGridTexture(texture);
     return;
@@ -1381,7 +1380,7 @@ void loadGameTitleLogoArt(Target *target, GSTEXTURE *texture) {
 static int queueScrollArt(Target *target, int targetIdx) {
   if (scrollArtJob.state != 0)
     return 0;
-  if (orbsLogoPath(target, scrollArtJob.path, sizeof(scrollArtJob.path)) < 0)
+  if (gameTitleLogoPath(target, scrollArtJob.path, sizeof(scrollArtJob.path)) < 0)
     return -1;
   scrollArtJob.targetIdx = targetIdx;
   scrollArtJob.kind = SCROLL_JOB_LOGO;
@@ -1525,15 +1524,11 @@ void refreshScrollCarouselCovers(TargetList *titles, int selectedTitleIdx, int f
 
 static void loadOrbsLogo(TargetList *titles, int targetIdx, int cacheIdx) {
   Target *target = getTargetByIdx(titles, targetIdx);
-  struct DeviceMapEntry *device = target->device;
   GSTEXTURE *texture = orbsLogoTextures[cacheIdx];
 
-  if (device->metadev)
-    device = device->metadev;
   releaseGridTexture(texture);
-  snprintf(artPathBuffer, sizeof(artPathBuffer), "%s%s/%s_LGO.png",
-           device->mountpoint, scrollArtPath, target->id);
   orbsLogoLoaded[cacheIdx] =
+      gameTitleLogoPath(target, artPathBuffer, sizeof(artPathBuffer)) == 0 &&
       loadPNGTextureRGBA(gsGlobal, texture, artPathBuffer) == 0;
   if (orbsLogoLoaded[cacheIdx])
     texture->Filter = GS_FILTER_LINEAR;
