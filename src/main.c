@@ -11,6 +11,7 @@
 #include "neutrino.h"
 #include "options.h"
 #include "quick_play.h"
+#include "rocket_favorites.h"
 #include "target.h"
 #include "storage.h"
 #include "ui/ui.h"
@@ -18,6 +19,7 @@
 #include "ui/ambient.h"
 #include "ui/art_cache.h"
 #include "ui/file_manager.h"
+#include "ui/pad.h"
 #include "ui/view_state.h"
 #include <ctype.h>
 #include <debug.h>
@@ -70,9 +72,14 @@ ModeType parseFilename(const char *path);
 int parseIPConfig(void);
 
 int main(int argc, char *argv[]) {
-
+  const char *favoriteSelection = NULL;
+  if (argc > 1 && argv[0][0] != '-' &&
+      !strncmp(argv[1], ROCKET_FAVORITE_ARG, sizeof(ROCKET_FAVORITE_ARG) - 1))
+    favoriteSelection = argv[1] + sizeof(ROCKET_FAVORITE_ARG) - 1;
+  int commandLineBoot = !favoriteSelection &&
+      ((argc > 0 && argv[0][0] == '-') || (argc > 1 && argv[1][0] == '-'));
   // Parse arguments
-  if ((argc > 0 && argv[0][0] == '-') || (argc > 1 && argv[1][0] == '-'))
+  if (commandLineBoot)
     parseArgv(argc, argv);
 
   int res;
@@ -97,7 +104,7 @@ int main(int argc, char *argv[]) {
   }
 
   TargetList *titles;
-  if ((argc > 0 && argv[0][0] == '-') || (argc > 1 && argv[1][0] == '-'))
+  if (commandLineBoot)
     // If argv contains arguments, use them for init
     res = argInit(argv[0][0] == '-' ? NULL : argv[0]);
   else {
@@ -125,7 +132,16 @@ int main(int argc, char *argv[]) {
     goto fail;
 
   int splashStopped = 0;
-  if (quickPlayIsBoot()) {
+  if (favoriteSelection) {
+    Target *target = rocketFindFavorite(titles, favoriteSelection);
+    if (target) {
+      stopUISplashThread();
+      splashStopped = 1;
+      initPad();
+      if (uiLaunchTitleWithCheats(target, NULL, NULL) < 0) goto fail;
+      closePad();
+    }
+  } else if (quickPlayIsBoot()) {
     Target *target = quickPlayFindTarget(titles);
     if (target) {
       ArgumentList *arguments = loadLaunchArgumentLists(target);
@@ -257,6 +273,7 @@ int argInit(const char *bootPath) {
   lunaLanguageConfigure(cwdPath);
   lunaDisplayConfigure(cwdPath);
   quickPlayConfigure(cwdPath, NULL);
+  rocketFavoritesConfigure(cwdPath);
   ambientConfigure(bootPath, cwdPath);
   lunaIgrConfigure(cwdPath, commandLineIgrPath);
 
@@ -310,6 +327,7 @@ int init(char *elfPath) {
   lunaLanguageConfigure(elfPath);
   lunaDisplayConfigure(elfPath);
   quickPlayConfigure(elfPath, bootPath);
+  rocketFavoritesConfigure(elfPath);
   lunaIgrConfigure(elfPath, commandLineIgrPath);
 
   // Search for neutrino.elf

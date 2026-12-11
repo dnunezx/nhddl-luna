@@ -3,6 +3,7 @@
 #include "ui/handoff.h"
 #include "ui/graphics.h"
 #include "ui/view_internal.h"
+#include "rocket_favorites.h"
 
 #define LAUNCH_LIBRARY_FADE_MS 200
 #define LAUNCH_BACKGROUND_IN_MS 180
@@ -37,7 +38,12 @@ static void presentBlack(int waitForVSync) {
 }
 
 void uiPlayLaunchTransition(void) {
-  if(lunaAnimationInstant(LUNA_ANIM_STARTUP)) {presentBlack(1);presentBlack(1);return;}
+  rocketFavoritesPause();
+  if(lunaAnimationInstant(LUNA_ANIM_STARTUP)) {
+    presentBlack(1);presentBlack(1);
+    rocketFavoritesStop();
+    return;
+  }
   uint32_t start = uiNowMs();
   uint32_t elapsed;
   int bufferFade[2] = {0, 0};
@@ -102,6 +108,7 @@ void uiPlayLaunchTransition(void) {
   // Fill both display buffers before the loader takes control.
   presentBlack(1);
   presentBlack(1);
+  rocketFavoritesStop();
 }
 
 void uiLaunchHandoffProgress(LaunchStage stage, void *userdata) {

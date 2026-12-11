@@ -184,12 +184,8 @@ static void resampleCover(uint8_t *output, const GSTEXTURE *source) {
 }
 
 static uint8_t *readCover(const Target *target) {
-  const struct DeviceMapEntry *device = target->device->metadev ?
-      target->device->metadev : target->device;
-  if (!device->mountpoint) return NULL;
   char path[PATH_MAX + 1];
-  int length = snprintf(path, sizeof(path), "%s/ART/%s_COV.png", device->mountpoint, target->id);
-  if (length < 0 || (size_t)length >= sizeof(path)) return NULL;
+  if (buildCoverArtPath(path, sizeof(path), target->device, target->id)) return NULL;
   GSTEXTURE texture = {.Delayed = 1};
   if (decodePNGTextureForQuickPlay(&texture, path)) return NULL;
   uint8_t *payload = malloc(ROCKET_QUICK_PLAY_PIXELS);

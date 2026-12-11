@@ -3,6 +3,7 @@
 #include "ui/display_menu.h"
 #include "ui/language.h"
 #include "favorites.h"
+#include "rocket_favorites.h"
 #include "genres.h"
 #include "ui/genres_menu.h"
 #include "neutrino.h"
@@ -521,6 +522,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
     res = -ENOMEM;
     goto exit;
   }
+  rocketFavoritesQueue(favoriteTitles);
   platformTitles = createTargetView(allTitles);
   if (!platformTitles || filterTargetView(platformTitles, allTitles,
                                           libraryPlatformFilter, NULL)) {
@@ -564,6 +566,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
   int quickMenuProgress = 0;
   uint32_t quickMenuFrameMs = uiNowMs();
   uint32_t collectionPreloadIdleSinceMs = quickMenuFrameMs;
+  uint32_t rocketCacheIdleSinceMs = quickMenuFrameMs;
   const char *quickMenuMessage = NULL;
   uint32_t quickMenuMessageUntil = 0;
 #ifdef LUNA_ENABLE_PSXCORE
@@ -974,6 +977,13 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
     // it through the restored Collection reveal, then wait for neutral input.
     int libraryEntryReady = !entryPending &&
         libraryViewEntryProgress(entryView, view, entryStartMs, entryDurationMs, uiNowMs()) == 1000;
+    const uint32_t inputTime = uiNowMs();
+    if (input || !libraryEntryReady || quickMenu.captured || caseViewSwitchPending) {
+      rocketCacheIdleSinceMs = inputTime;
+      rocketFavoritesPause();
+    } else if (inputTime - rocketCacheIdleSinceMs >= 350) {
+      rocketFavoritesService(inputTime);
+    }
     if (lunaNavEntryInputBlocked(&startupInputPending, libraryEntryReady, input != 0)) {
       circleButtonHeld = (input & PAD_CIRCLE) != 0;
       quickPreviousInput = input;
@@ -1457,6 +1467,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
         quickMenuMessage = lunaText("Could not save favorites");
         quickMenuMessageUntil = uiNowMs() + 2500;
       } else {
+        rocketFavoritesQueue(favoriteTitles);
         if (favoritesOnly) {
           filterTargetView(platformTitles, allTitles, libraryPlatformFilter, allFavoriteFlags);
           titles = platformTitles;
@@ -1524,6 +1535,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
       LunaOptionsScene optionsScene={.drawLibrary=drawOptionsLibraryScene,.context=&optionsLibrary};
       if ((res = uiTitleOptionsLoop(curTarget,&optionsScene)) < 0) {
         // Something went wrong, main loop must exit immediately
+        rocketFavoritesStop();
         ambientStop();
         freeTargetList(favoriteTitles);
         freeTargetList(platformTitles);
@@ -1583,6 +1595,7 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
   }
 
 exit:
+  rocketFavoritesStop();
   uiCubePanelGlassClose();
 #ifdef LUNA_CAMERA_ANIMATIONS
   lunaCameraMenuReturnCancel();

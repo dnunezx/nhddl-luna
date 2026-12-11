@@ -3,6 +3,7 @@
 
 #include "common.h"
 #include "target.h"
+#include <stddef.h>
 
 #define MAX_DEVICES 20
 
@@ -28,6 +29,10 @@ struct DeviceMapEntry {
 // Contains all available devices.
 // Device must be ignored if mode is MODE_ALL or MODE_NONE
 extern struct DeviceMapEntry deviceModeMap[];
+
+// Covers live on the title's metadata volume when the device supplies one.
+int buildCoverArtPath(char *path, size_t size, const struct DeviceMapEntry *device,
+                      const char *titleId);
 
 // Reads a BDM mount's driver mode and device number.
 int getBDMDeviceDriver(char *mountpoint, struct DeviceMapEntry *entry);

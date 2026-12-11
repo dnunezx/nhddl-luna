@@ -44,6 +44,15 @@ static ModeType discoveryFailures;
 
 ModeType deviceDiscoveryFailures(void) { return discoveryFailures; }
 
+int buildCoverArtPath(char *path, size_t size, const struct DeviceMapEntry *device,
+                      const char *titleId) {
+  if (!device || !titleId) return -EINVAL;
+  if (device->metadev) device = device->metadev;
+  if (!device->mountpoint) return -EINVAL;
+  int length = snprintf(path, size, "%s/ART/%s_COV.png", device->mountpoint, titleId);
+  return length >= 0 && (size_t)length < size ? 0 : -ENAMETOOLONG;
+}
+
 void syncDeviceMap(void) {
   int pfs = 0;
   for (int i = 0; i < MAX_DEVICES; i++) {

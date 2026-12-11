@@ -40,6 +40,8 @@ set(SOURCES
     src/apps.c
     src/igr_return.c
     src/quick_play.c
+    src/rocket_favorites.c
+    src/rocket_cover_cache.c
     src/runtime_locks.c
     src/options.c
     src/display.c
