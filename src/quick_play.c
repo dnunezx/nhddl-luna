@@ -17,7 +17,6 @@
 static char recordPath[PATH_MAX + 1];
 static char tempPath[PATH_MAX + 1];
 static int slot = -1;
-static int quickBoot;
 
 static int readAll(int fd, void *buffer, size_t length) {
   uint8_t *bytes = buffer;
@@ -40,10 +39,9 @@ static int writeFile(const char *path, const void *header, size_t headerBytes,
   return failed ? -1 : 0;
 }
 
-void quickPlayConfigure(const char *directory, const char *bootPath) {
+void quickPlayConfigure(const char *directory) {
   recordPath[0] = tempPath[0] = '\0';
   slot = -1;
-  quickBoot = 0;
   if (!directory || !directory[0]) return;
   const char *separator = directory[strlen(directory) - 1] == '/' ? "" : "/";
   int length = snprintf(recordPath, sizeof(recordPath), "%s%sQUICKPLAY.DAT", directory, separator);
@@ -53,16 +51,9 @@ void quickPlayConfigure(const char *directory, const char *bootPath) {
   }
   snprintf(tempPath, sizeof(tempPath), "%s%sQUICKPLAY.TMP", directory, separator);
   if (!strncmp(directory, "mc", 2) && (directory[2] == '0' || directory[2] == '1') &&
-      directory[3] == ':' && directory[4] == '/') {
+      directory[3] == ':' && directory[4] == '/')
     slot = directory[2] - '0';
-    // Only ROCKET's Replay shortcut on the boot card can auto-launch.
-    quickBoot = bootPath && !strncmp(bootPath, directory, 3) &&
-                (!strcmp(bootPath + 3, ":/APP_LUNA/luna-quickstart.elf") ||
-                 !strcmp(bootPath + 3, ":/APP_LUNA_EXPERIMENTAL/luna-quickstart.elf"));
-  }
 }
-
-int quickPlayIsBoot(void) { return quickBoot; }
 
 static int removeRecord(void) {
   if (!remove(recordPath) || errno == ENOENT || configFileMissing(recordPath)) return 0;
@@ -199,7 +190,7 @@ int quickPlayExport(Target *target) {
 
 Target *quickPlayFindTarget(TargetList *titles) {
   RocketQuickPlay header;
-  if (!recordPath[0] || !titles || readRecord(recordPath, &header)) return NULL;
+  if (slot < 0 || !titles || readRecord(recordPath, &header)) return NULL;
   Target *match = NULL;
   for (Target *target = titles->first; target; target = target->next) {
     if (target->platform != TARGET_PS2 || !target->id || !target->fullPath ||

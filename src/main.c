@@ -12,6 +12,7 @@
 #include "options.h"
 #include "quick_play.h"
 #include "rocket_favorites.h"
+#include "rocket_quick_play.h"
 #include "target.h"
 #include "storage.h"
 #include "ui/ui.h"
@@ -73,10 +74,13 @@ int parseIPConfig(void);
 
 int main(int argc, char *argv[]) {
   const char *favoriteSelection = NULL;
-  if (argc > 1 && argv[0][0] != '-' &&
-      !strncmp(argv[1], ROCKET_FAVORITE_ARG, sizeof(ROCKET_FAVORITE_ARG) - 1))
-    favoriteSelection = argv[1] + sizeof(ROCKET_FAVORITE_ARG) - 1;
-  int commandLineBoot = !favoriteSelection &&
+  int replayBoot = 0;
+  if (argc > 1 && argv[0][0] != '-') {
+    replayBoot = !strcmp(argv[1], ROCKET_REPLAY_ARG);
+    if (!strncmp(argv[1], ROCKET_FAVORITE_ARG, sizeof(ROCKET_FAVORITE_ARG) - 1))
+      favoriteSelection = argv[1] + sizeof(ROCKET_FAVORITE_ARG) - 1;
+  }
+  int commandLineBoot = !favoriteSelection && !replayBoot &&
       ((argc > 0 && argv[0][0] == '-') || (argc > 1 && argv[1][0] == '-'));
   // Parse arguments
   if (commandLineBoot)
@@ -141,7 +145,7 @@ int main(int argc, char *argv[]) {
       if (uiLaunchTitleWithCheats(target, NULL, NULL) < 0) goto fail;
       closePad();
     }
-  } else if (quickPlayIsBoot()) {
+  } else if (replayBoot) {
     Target *target = quickPlayFindTarget(titles);
     if (target) {
       ArgumentList *arguments = loadLaunchArgumentLists(target);
@@ -272,7 +276,7 @@ int argInit(const char *bootPath) {
   lunaAppsConfigure(cwdPath);
   lunaLanguageConfigure(cwdPath);
   lunaDisplayConfigure(cwdPath);
-  quickPlayConfigure(cwdPath, NULL);
+  quickPlayConfigure(cwdPath);
   rocketFavoritesConfigure(cwdPath);
   ambientConfigure(bootPath, cwdPath);
   lunaIgrConfigure(cwdPath, commandLineIgrPath);
@@ -290,7 +294,6 @@ int argInit(const char *bootPath) {
 
 // Initializes modules, NHDDL configuraton, Neutrino path and device map
 int init(char *elfPath) {
-  const char *bootPath = elfPath;
   int initialModules = 0;
   if (elfPath) {
     // Guess root device
@@ -326,7 +329,7 @@ int init(char *elfPath) {
   lunaAppsConfigure(elfPath);
   lunaLanguageConfigure(elfPath);
   lunaDisplayConfigure(elfPath);
-  quickPlayConfigure(elfPath, bootPath);
+  quickPlayConfigure(elfPath);
   rocketFavoritesConfigure(elfPath);
   lunaIgrConfigure(elfPath, commandLineIgrPath);
 

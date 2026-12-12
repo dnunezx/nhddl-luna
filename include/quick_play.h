@@ -3,8 +3,7 @@
 
 #include "target.h"
 
-void quickPlayConfigure(const char *directory, const char *bootPath);
-int quickPlayIsBoot(void);
+void quickPlayConfigure(const char *directory);
 int quickPlayExport(Target *target);
 Target *quickPlayFindTarget(TargetList *titles);
 
