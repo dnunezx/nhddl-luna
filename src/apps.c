@@ -23,23 +23,38 @@ void lunaAppsConfigure(const char *directory) {
   size_t length=strlen(appDirectory);
   while(length>1 && appDirectory[length-1]=='/')appDirectory[--length]=0;
 }
+int lunaAppsLauncherOnMmce(void) {
+  return !strncmp(appDirectory,"mmce0:",6) || !strncmp(appDirectory,"mmce1:",6);
+}
+static int appWildcard(const char *path,const char **device,const char **tail) {
+  int units;
+  if(!strncmp(path,"mass:",5)){*device="mass";*tail=path+5;units=10;}
+  else if(!strncmp(path,"mass?:",6)){*device="mass";*tail=path+6;units=10;}
+  else if(!strncmp(path,"mc:",3)){*device="mc";*tail=path+3;units=2;}
+  else if(!strncmp(path,"mc?:",4)){*device="mc";*tail=path+4;units=2;}
+  else return 0;
+  if(**tail=='/')++*tail;
+  return units;
+}
+static int findAppUnit(const char *device,const char *tail,int units,char *result,size_t size,
+                       const LunaAppDiscovery *discovery) {
+  for(int i=0;i<units;i++) {
+    if(discovery && discovery->cancelled)return -ECANCELED;
+    int length=snprintf(result,size,"%s%d:/%s",device,i,tail);
+    if(length<0 || (size_t)length>=size)return -ENAMETOOLONG;
+    FILE *file=fopen(result,"rb");
+    if(file && !fclose(file))return i;
+  }
+  if(size)result[0]=0;
+  return -ENOENT;
+}
 int lunaAppsResolve(const char *path,char *result,size_t size) {
   if(!path || !*path)return -EINVAL;
-  const char *tail=NULL,*device=NULL;int units=0;
-  if(!strncmp(path,"mass:",5)){device="mass";tail=path+5;units=10;}
-  else if(!strncmp(path,"mass?:",6)){device="mass";tail=path+6;units=10;}
-  else if(!strncmp(path,"mc:",3)){device="mc";tail=path+3;units=2;}
-  else if(!strncmp(path,"mc?:",4)){device="mc";tail=path+4;units=2;}
-  if(device) {
-    if(*tail=='/')tail++;
-    for(int i=0;i<units;i++) {
-      int length=snprintf(result,size,"%s%d:/%s",device,i,tail);
-      if(length<0 || (size_t)length>=size)return -ENAMETOOLONG;
-      FILE *file=fopen(result,"rb");
-      if(file){int error=fclose(file);if(!error)return 0;}
-    }
-    if(size)result[0]=0;
-    return -ENOENT;
+  const char *device,*tail;
+  int units=appWildcard(path,&device,&tail);
+  if(units) {
+    int unit=findAppUnit(device,tail,units,result,size,NULL);
+    return unit<0?unit:0;
   }
   const char *colon=strchr(path,':');
   int length=colon?snprintf(result,size,"%.*s:%s%s",(int)(colon-path),path,
@@ -60,20 +75,39 @@ static int configPath(char *path,size_t size,int temporary) {
   return length<0 || (size_t)length>=size?-ENAMETOOLONG:0;
 }
 static int appRecordMissing(const char *path) {
-  if(configFileMissing(path))return 1;
-  // Confirm absence on BDM when its error code is ambiguous. An unreadable
-  // drive or an existing, unreadable record must not become an empty list.
-  if(strncmp(path,"mass",4))return 0;
-  const char *name=strrchr(path,'/');
-  if(!name || !name[1] || name-path>=PATH_MAX)return 0;
-  char parent[PATH_MAX];size_t length=(size_t)(name-path);
-  memcpy(parent,path,length);parent[length]=0;
-  int directory=fileXioDopen(parent);if(directory<0)return 0;
-  iox_dirent_t entry;int result;
-  while((result=fileXioDread(directory,&entry))>0)
-    if(!strcasecmp(entry.name,name+1))break;
-  int closed=fileXioDclose(directory);
-  return closed>=0 && result==0;
+  // libc can hide the driver error, and FatFs directory EOF can hide a read
+  // failure. Only the raw metadata lookup can confirm absence on these drives.
+  iox_stat_t info;
+  int result=fileXioGetStat(path,&info);
+  if(!strncmp(path,"mass",4) && path[4]>='0' && path[4]<='9' && path[5]==':')
+    return result==-4 || result==-5; // FatFs FR_NO_FILE and FR_NO_PATH.
+  return result==-ENOENT;
+}
+static int mmceAppRecordsMissing(const char *path,const char *stage) {
+  iox_stat_t info;
+  int primary=path?fileXioGetStat(path,&info):-ENOENT;
+  if(primary!=-ENOENT && primary!=-1)return 0;
+  int temporary=fileXioGetStat(stage,&info);
+  if(temporary!=-ENOENT && temporary!=-1)return 0;
+  if(primary==-ENOENT && temporary==-ENOENT)return 1;
+
+  // MMCE uses -1 for both absence and I/O errors. Confirm the failed opens
+  // in one complete directory listing before writing.
+  const char *directory=appDirectory;
+  char root[]="mmce0:/";
+  if(!appDirectory[6]) {
+    root[4]=appDirectory[4];
+    directory=root;
+  }
+  int fd=fileXioDopen(directory);
+  if(fd<0)return 0;
+  iox_dirent_t entry;
+  int result;
+  while((result=fileXioDread(fd,&entry))>0) {
+    if((path && !strcasecmp(entry.name,"apps.cfg")) || !strcasecmp(entry.name,"apps.cfg.tmp"))
+      break;
+  }
+  return fileXioDclose(fd)>=0 && result==0;
 }
 static int appLine(FILE *file,char *line,size_t size) {
   if(!fgets(line,size,file))return 0;
@@ -83,9 +117,10 @@ static int appLine(FILE *file,char *line,size_t size) {
   if(length && line[length-1]=='\r')line[--length]=0;
   return 1;
 }
-static int readApps(const char *path,LunaApps *apps) {
+static int readApps(const char *path,LunaApps *apps,const LunaAppDiscovery *discovery) {
+  if(discovery->cancelled)return -ECANCELED;
   FILE *file=fopen(path,"rb");
-  if(!file)return appRecordMissing(path)?-ENOENT:-EIO;
+  if(!file)return -ENOENT; // The write path verifies this failed open.
   const size_t capacity=PATH_MAX+LUNA_APP_NAME+LUNA_APP_ARGUMENT+12;
   char *line=malloc(capacity);
   if(!line){fclose(file);return -ENOMEM;}
@@ -93,9 +128,11 @@ static int readApps(const char *path,LunaApps *apps) {
   if(appLine(file,line,capacity)!=1)goto done;
   const int version=!strcmp(line,"LUNA_APPS_2")?2:!strcmp(line,"LUNA_APPS_1")?1:0;
   if(!version)goto done;
-  while(appLine(file,line,capacity)==1) {
+  while(!discovery->cancelled && appLine(file,line,capacity)==1) {
     if(!strcmp(line,"END")) {
-      if(fgetc(file)==EOF && !ferror(file)){apps->count=count;apps->hasConfig=1;error=0;}
+      if(!discovery->cancelled && fgetc(file)==EOF && !ferror(file)) {
+        apps->count=count;apps->hasConfig=1;error=0;
+      }
       break;
     }
     if(!line[0] || count>=LUNA_APP_LIMIT)break;
@@ -111,21 +148,32 @@ static int readApps(const char *path,LunaApps *apps) {
     if(argument)strcpy(app->argument,argument);
   }
 done:
-  free(line);if(fclose(file) && !error)error=-EIO;
-  return error;
+  if(ferror(file))error=-EIO;
+  free(line);if(fclose(file))error=-EIO;
+  return discovery->cancelled?-ECANCELED:error;
 }
-int lunaAppsLoad(LunaApps *apps) {
+int lunaAppsLoad(LunaApps *apps,const LunaAppDiscovery *discovery) {
   memset(apps,0,sizeof(*apps));
   char path[PATH_MAX+16];int error=configPath(path,sizeof(path),1);
   if(error)return error;
-  int temporary=readApps(path,apps);
+  int temporary=readApps(path,apps,discovery);
   if(!temporary)return 0;
-  memset(apps,0,sizeof(*apps));configPath(path,sizeof(path),0);
-  error=readApps(path,apps);
-  if(error){memset(apps,0,sizeof(*apps));if(error==-ENOENT && temporary==-ENOENT)return 0;}
+  memset(apps,0,sizeof(*apps));
+  if(temporary==-ECANCELED)return temporary;
+  configPath(path,sizeof(path),0);
+  error=readApps(path,apps,discovery);
+  if(!error) {
+    // A primary can be used while the recovery file is inaccessible.
+    apps->checkStage=temporary!=-EINVAL;
+    return 0;
+  }
+  memset(apps,0,sizeof(*apps));
+  if(error==-ECANCELED)return error;
+  if(error==-ENOMEM || temporary==-ENOMEM)return -ENOMEM;
+  if(error==-ENOENT)return temporary==-ENOENT?0:temporary;
   return error;
 }
-int lunaAppsSave(const LunaApps *apps) {
+int lunaAppsSave(LunaApps *apps) {
   // OPL discovery may be used after an unreadable saved list. Allow browsing
   // and launching, but never overwrite that list with the fallback results.
   if(apps->saveError)return apps->saveError;
@@ -138,6 +186,12 @@ int lunaAppsSave(const LunaApps *apps) {
   char path[PATH_MAX+16],stage[PATH_MAX+16];
   int error=configPath(path,sizeof(path),0);if(error)return error;
   error=configPath(stage,sizeof(stage),1);if(error)return error;
+  if(!apps->hasConfig || apps->checkStage) {
+    const char *primary=apps->hasConfig?NULL:path;
+    int missing=lunaAppsLauncherOnMmce()?mmceAppRecordsMissing(primary,stage):
+        (!primary || appRecordMissing(primary)) && appRecordMissing(stage);
+    if(!missing)return -EIO;
+  }
   FILE *file=fopen(stage,"wb");if(!file)return -EIO;
   int failed=fputs("LUNA_APPS_2\n",file)<0;
   for(int i=0;i<apps->count && !failed;i++) {
@@ -147,7 +201,12 @@ int lunaAppsSave(const LunaApps *apps) {
   if(!failed)failed=fputs("END\n",file)<0;
   if(fclose(file))failed=1;
   if(failed){remove(stage);return -EIO;}
-  return commitConfigFile(stage,path);
+  error=commitConfigFile(stage,path);
+  if(!error) {
+    apps->hasConfig=1;
+    apps->checkStage=0;
+  }
+  return error;
 }
 static char *appTrim(char *text) {
   while(isspace((unsigned char)*text))text++;
@@ -155,16 +214,17 @@ static char *appTrim(char *text) {
   while(length && isspace((unsigned char)text[length-1]))text[--length]=0;
   return text;
 }
-int lunaAppsImportOPL(LunaApps *apps,const char *path) {
+int lunaAppsImportOPL(LunaApps *apps,const char *path,const LunaAppDiscovery *discovery) {
+  if(discovery->cancelled)return -ECANCELED;
   FILE *file=fopen(path,"rb");if(!file)return 0;
   const size_t capacity=PATH_MAX+LUNA_APP_NAME+16;
   char *line=malloc(capacity);LunaApp *candidate=malloc(sizeof(*candidate));
   if(!line || !candidate){free(line);free(candidate);fclose(file);return -ENOMEM;}
   int initial=apps->count,first=1;
-  while(apps->count<LUNA_APP_LIMIT && fgets(line,capacity,file)) {
+  while(!discovery->cancelled && apps->count<LUNA_APP_LIMIT && fgets(line,capacity,file)) {
     size_t length=strlen(line);
     if(length && line[length-1]!='\n' && !feof(file)) {
-      int c;while((c=fgetc(file))!=EOF && c!='\n'){}continue;
+      int c;while(!discovery->cancelled && (c=fgetc(file))!=EOF && c!='\n'){}continue;
     }
     char *name=line;
     if(first && length>=3 && !memcmp(name,"\xef\xbb\xbf",3))name+=3;
@@ -186,16 +246,17 @@ int lunaAppsImportOPL(LunaApps *apps,const char *path) {
   }
   int error=ferror(file);if(fclose(file))error=1;
   free(line);free(candidate);
+  if(discovery->cancelled){apps->count=initial;return -ECANCELED;}
   if(error){apps->count=initial;return 0;}
   return 1;
 }
-static int readAppTitle(const char *directory,LunaApp *app) {
+static int readAppTitle(const char *directory,LunaApp *app,const LunaAppDiscovery *discovery) {
   char path[PATH_MAX+1],line[PATH_MAX+LUNA_APP_NAME+16],boot[PATH_MAX+1]="";
   int length=snprintf(path,sizeof(path),"%s/title.cfg",directory);
   if(length<0 || (size_t)length>=sizeof(path))return 0;
   FILE *file=fopen(path,"rb");if(!file)return 0;
   memset(app,0,sizeof(*app));int valid=1,first=1;
-  while(fgets(line,sizeof(line),file)) {
+  while(!discovery->cancelled && fgets(line,sizeof(line),file)) {
     size_t bytes=strlen(line);
     if(!bytes || (line[bytes-1]!='\n' && !feof(file))){valid=0;break;}
     char *key=line;
@@ -216,7 +277,7 @@ static int readAppTitle(const char *directory,LunaApp *app) {
   if(ferror(file))valid=0;
   if(fclose(file))valid=0;
   // OPL boot paths are relative to their app folder. Do not escape it.
-  if(!valid || !app->name[0] || !boot[0] || strchr(boot,':') ||
+  if(discovery->cancelled || !valid || !app->name[0] || !boot[0] || strchr(boot,':') ||
       boot[0]=='/' || strchr(boot,'\\'))return 0;
   for(const char *part=boot;part && *part;) {
     const char *slash=strchr(part,'/');size_t n=slash?(size_t)(slash-part):strlen(part);
@@ -229,31 +290,55 @@ static int readAppTitle(const char *directory,LunaApp *app) {
       lunaAppsStorePath(path,app->elf,sizeof(app->elf)))return 0;
   return 1;
 }
-int lunaAppsScan(LunaApps *apps,const char *directory,int memoryCard) {
+static int discoveredPathMatches(const char *stored,const char *candidatePath,
+                                 signed char *cachedUnit,const LunaAppDiscovery *discovery) {
+  char resolved[PATH_MAX+1];
+  const char *device,*tail;
+  int units=appWildcard(stored,&device,&tail);
+  if(!units)return !lunaAppsResolve(stored,resolved,sizeof(resolved)) &&
+      !strcasecmp(resolved,candidatePath);
+
+  // An unrelated wildcard can never be a duplicate. Resolve matching paths
+  // at most once, retaining the launcher's lowest-unit precedence.
+  size_t deviceLength=strlen(device);
+  if(strncasecmp(candidatePath,device,deviceLength))return 0;
+  int candidateUnit=candidatePath[deviceLength]-'0';
+  if(candidateUnit<0 || candidateUnit>=units || candidatePath[deviceLength+1]!=':' ||
+     candidatePath[deviceLength+2]!='/' || strcasecmp(candidatePath+deviceLength+3,tail))return 0;
+  if(!*cachedUnit) {
+    int found=findAppUnit(device,tail,units,resolved,sizeof(resolved),discovery);
+    *cachedUnit=found<0?-1:found+1;
+  }
+  return *cachedUnit==candidateUnit+1;
+}
+int lunaAppsScan(LunaApps *apps,const char *directory,int memoryCard,LunaAppDiscovery *discovery) {
+  if(discovery->cancelled)return -ECANCELED;
   if(!directory || !*directory || apps->hasConfig || apps->count>=LUNA_APP_LIMIT)return 0;
   DIR *scan=opendir(directory);if(!scan)return 0;
   LunaApp *candidate=malloc(sizeof(*candidate));
   if(!candidate){closedir(scan);return -ENOMEM;}
   struct dirent *entry;int added=0;
-  while(apps->count<LUNA_APP_LIMIT && (entry=readdir(scan))) {
+  while(!discovery->cancelled && apps->count<LUNA_APP_LIMIT && (entry=readdir(scan))) {
     if(!strcmp(entry->d_name,".") || !strcmp(entry->d_name,"..") ||
         (memoryCard && !strchr(entry->d_name,'_')))continue;
     char path[PATH_MAX+1];
     int length=snprintf(path,sizeof(path),"%s%s%s",directory,
         directory[strlen(directory)-1]=='/'?"":"/",entry->d_name);
-    if(length<0 || (size_t)length>=sizeof(path) || !readAppTitle(path,candidate))continue;
+    if(length<0 || (size_t)length>=sizeof(path) || !readAppTitle(path,candidate,discovery))continue;
     int duplicate=0;char candidatePath[PATH_MAX+1];
     int resolvedCandidate=!lunaAppsResolve(candidate->elf,candidatePath,sizeof(candidatePath));
     for(int i=0;i<apps->count;i++) {
-      char resolved[PATH_MAX+1];
       if(strcmp(apps->items[i].argument,candidate->argument))continue;
       if(!strcasecmp(apps->items[i].elf,candidate->elf) ||
-          (resolvedCandidate && !lunaAppsResolve(apps->items[i].elf,resolved,sizeof(resolved)) &&
-           !strcasecmp(resolved,candidatePath)))duplicate=1;
+          (resolvedCandidate && discoveredPathMatches(apps->items[i].elf,candidatePath,
+                                &discovery->wildcardUnits[i],discovery))) {
+        duplicate=1;
+        break;
+      }
     }
-    if(!duplicate){apps->items[apps->count++]=*candidate;added++;}
+    if(!duplicate && !discovery->cancelled){apps->items[apps->count++]=*candidate;added++;}
   }
-  free(candidate);closedir(scan);return added;
+  free(candidate);closedir(scan);return discovery->cancelled?-ECANCELED:added;
 }
 void lunaAppSuggestName(const char *path,char *name,size_t size) {
   const char *base=strrchr(path,'/');base=base?base+1:path;

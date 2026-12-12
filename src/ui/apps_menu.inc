@@ -2,7 +2,6 @@
 typedef struct {
   LunaApps *apps;
   int selected,action,loadError;
-  int checked,available;
   char status[160];
 } AppsMenu;
 
@@ -10,46 +9,104 @@ static const char *appSaveError(int error) {
   return error==-EEXIST?"This app is already in Apps.":error==-ENOSPC?"The Apps list is full.":
       "Could not save Apps. Check the launcher drive.";
 }
-static int loadAppShortcuts(LunaApps *apps) {
-  int error=lunaAppsLoad(apps);
-  if(error==-ENOMEM || apps->hasConfig)return error;
+static int loadAppShortcuts(LunaApps *apps,LunaAppDiscovery *discovery) {
+  int error=lunaAppsLoad(apps,discovery);
+  if(discovery->cancelled)return -ECANCELED;
+  // Keep first-run discovery off the Apps entry path when booted from MMCE.
+  // The empty menu still lets the user choose and save an ELF.
+  if(error==-ENOMEM || apps->hasConfig || lunaAppsLauncherOnMmce())return error;
   // A saved LUNA list preserves names, ordering and intentional removals.
   // OPL's definitions remain usable when that optional list cannot be read.
   apps->saveError=error;error=0;
   BrowserRoot *roots=calloc(BROWSER_MAX_ROOTS,sizeof(*roots));if(!roots)return -ENOMEM;
-  int count=collectRoots(roots);
+  // MMCE devices remain available in the explicit ELF picker.
+  int count=collectDeviceRoots(roots,discovery);
   int imported=0;
   // Match OPL's precedence: memory-card OPL folder, then device prefixes.
   for(int i=0;i<count && !imported;i++) {
     char path[PATH_MAX+1];
     if(!strncmp(roots[i].path,"mc",2) && joinPath(path,sizeof(path),roots[i].path,"OPL/conf_apps.cfg"))
-      imported=lunaAppsImportOPL(apps,path);
+      imported=lunaAppsImportOPL(apps,path,discovery);
   }
   for(int i=count-1;i>=0 && !imported;i--) {
     char path[PATH_MAX+1];
     if(strncmp(roots[i].path,"mc",2) && joinPath(path,sizeof(path),roots[i].path,"conf_apps.cfg"))
-      imported=lunaAppsImportOPL(apps,path);
+      imported=lunaAppsImportOPL(apps,path,discovery);
   }
   if(imported<0){free(roots);return imported;}
-  for(int i=0;i<count;i++) {
+  for(int i=0;i<count && !discovery->cancelled;i++) {
     char path[PATH_MAX+1];
-    if(joinPath(path,sizeof(path),roots[i].path,"APPS") && lunaAppsScan(apps,path,0)<0){error=-ENOMEM;break;}
-    if(!strncmp(roots[i].path,"mc",2) && lunaAppsScan(apps,roots[i].path,1)<0){error=-ENOMEM;break;}
+    int result=0;
+    if(joinPath(path,sizeof(path),roots[i].path,"APPS"))
+      result=lunaAppsScan(apps,path,0,discovery);
+    if(result>=0 && !strncmp(roots[i].path,"mc",2))
+      result=lunaAppsScan(apps,roots[i].path,1,discovery);
+    if(result<0){error=result;break;}
   }
   free(roots);
+  if(discovery->cancelled)return -ECANCELED;
   if(error)memset(apps,0,sizeof(*apps));
   return error;
 }
+
+typedef struct {
+  LunaApps *apps;
+  LunaAppDiscovery discovery;
+  int done,error;
+} AppsLoadJob;
+
+static unsigned char appsLoadStack[32*1024] __attribute__((aligned(16)));
+
+static void appLoadWorker(void *context) {
+  AppsLoadJob *job=context;
+  job->error=loadAppShortcuts(job->apps,&job->discovery);
+  SignalSema(job->done);
+  ExitThread();
+}
+
+static int loadAppsWithProgress(LunaApps *apps) {
+  ee_sema_t semaphore={.init_count=0,.max_count=1};
+  AppsLoadJob job={.apps=apps,.done=CreateSema(&semaphore)};
+  if(job.done<0)return -ENOMEM;
+  extern void *_gp;
+  ee_thread_t thread={.func=appLoadWorker,.stack=appsLoadStack,.stack_size=sizeof(appsLoadStack),
+                      .gp_reg=&_gp,.initial_priority=0x28};
+  int worker=CreateThread(&thread);
+  if(worker<0 || StartThread(worker,&job)<0) {
+    if(worker>=0)DeleteThread(worker);
+    DeleteSema(job.done);
+    return -ENOMEM;
+  }
+  int previous=pollInput();
+  while(PollSema(job.done)<0) {
+    int held=pollInput();
+    if((held&~previous)&(PAD_CIRCLE|PAD_TRIANGLE))job.discovery.cancelled=1;
+    previous=held;
+    PromptBar prompts=job.discovery.cancelled?(PromptBar){0}:PROMPT_ONE(ICON_CIRCLE,lunaText("Cancel"));
+    drawFileManagerList(lunaText("Apps"),"",lunaText("Please wait until the operation finishes."),
+                        0,0,NULL,NULL,NULL,prompts);
+  }
+  // fileXio may still own an in-flight RPC when cancellation is requested.
+  deleteFinishedWorker(worker);
+  DeleteSema(job.done);
+  return job.discovery.cancelled?-ECANCELED:job.error;
+}
+
+static void editAndAddApp(LunaApps *apps,const char *path,char *status,size_t size) {
+  char name[LUNA_APP_NAME+1];lunaAppSuggestName(path,name,sizeof(name));
+  if(editFileName(lunaText("App name"),name,sizeof(name),LUNA_APP_NAME)) {
+    int error=lunaAppsAdd(apps,path,name);
+    snprintf(status,size,"%s",lunaText(error?appSaveError(error):"Added to Apps."));
+  }
+}
+
 static void addAppShortcut(const char *path,char *status,size_t size) {
   LunaApps *apps=calloc(1,sizeof(*apps));
   if(!apps){snprintf(status,size,"%s",lunaText("Not enough memory."));return;}
-  int error=loadAppShortcuts(apps);
-  if(error){snprintf(status,size,"%s",lunaText("Could not read Apps. Check the launcher drive."));free(apps);return;}
-  char name[LUNA_APP_NAME+1];lunaAppSuggestName(path,name,sizeof(name));
-  if(editFileName(lunaText("App name"),name,sizeof(name),LUNA_APP_NAME)) {
-    error=lunaAppsAdd(apps,path,name);
-    snprintf(status,size,"%s",lunaText(error?appSaveError(error):"Added to Apps."));
-  }
+  int error=loadAppsWithProgress(apps);
+  if(!error)editAndAddApp(apps,path,status,size);
+  else if(error!=-ECANCELED)
+    snprintf(status,size,"%s",lunaText("Could not read Apps. Check the launcher drive."));
   free(apps);
 }
 static int appPickerRow(int index,char *name,size_t size,char *detail,size_t detailSize,void *context) {
@@ -178,12 +235,7 @@ static const char *appHubDescription(void *context,int row) {
   AppsMenu *menu=context;
   if(menu->status[0])return menu->status;
   if(!menu->apps->count)return "No apps yet. Press Square to add an ELF.";
-  if(menu->checked!=row) {
-    char path[PATH_MAX+1];
-    menu->available=!lunaAppsResolve(menu->apps->items[row].elf,path,sizeof(path)) && !access(path,F_OK);
-    menu->checked=row;
-  }
-  return menu->available?menu->apps->items[row].elf:"App unavailable. Use Locate ELF in Options.";
+  return menu->apps->items[row].elf;
 }
 static void appHubFooter(void *context,float opacity) {
   AppsMenu *menu=context;
@@ -207,7 +259,8 @@ static int appHubInput(void *context,int input) {
 static void uiAppsLoop(void) {
   AppsMenu *menu=calloc(1,sizeof(*menu));if(!menu)return;
   menu->apps=calloc(1,sizeof(*menu->apps));if(!menu->apps){free(menu);return;}
-  menu->checked=-1;menu->loadError=loadAppShortcuts(menu->apps);
+  menu->loadError=loadAppsWithProgress(menu->apps);
+  if(menu->loadError==-ECANCELED){uiCubePanelGlassClose();free(menu->apps);free(menu);return;}
   if(menu->loadError)snprintf(menu->status,sizeof(menu->status),"%s",lunaText("Could not read Apps. Check the launcher drive."));
   for(;;) {
     const char *labels[LUNA_APP_LIMIT];
@@ -223,26 +276,25 @@ static void uiAppsLoop(void) {
       char path[PATH_MAX+1];
       if(!menu->loadError && appPickFile(path,sizeof(path))) {
         int priorCount=menu->apps->count;
-        addAppShortcut(path,menu->status,sizeof(menu->status));
-        menu->loadError=loadAppShortcuts(menu->apps);
+        editAndAddApp(menu->apps,path,menu->status,sizeof(menu->status));
         if(menu->apps->count>priorCount)menu->selected=menu->apps->count-1;
       }
     } else if(menu->action==APP_ACTION_OPTIONS)appOptions(menu);
     else {
-      char path[PATH_MAX+1];
-      if(!lunaAppsResolve(menu->apps->items[row].elf,path,sizeof(path))) {
-        drawFileManagerList(lunaText("Launch ELF"),menu->apps->items[row].name,
-            lunaText("Launch this application and leave LUNA?"),0,0,NULL,NULL,NULL,
-            PROMPT_TWO(ICON_CROSS,lunaText("Launch"),ICON_CIRCLE,lunaText("Cancel")));
-        if(waitForInput(PAD_CROSS|PAD_CIRCLE)&PAD_CROSS) {
+      LunaApp *app=&menu->apps->items[row];
+      drawFileManagerList(lunaText("Launch ELF"),app->name,
+          lunaText("Launch this application and leave LUNA?"),0,0,NULL,NULL,NULL,
+          PROMPT_TWO(ICON_CROSS,lunaText("Launch"),ICON_CIRCLE,lunaText("Cancel")));
+      if(waitForInput(PAD_CROSS|PAD_CIRCLE)&PAD_CROSS) {
+        char path[PATH_MAX+1];
+        if(!lunaAppsResolve(app->elf,path,sizeof(path))) {
           FileOpenProgress progress={.path=path,.application=1};
-          const char *error=lunaHomebrewPrepareWithArgument(path,menu->apps->items[row].argument,drawFileOpenProgress,&progress);
+          const char *error=lunaHomebrewPrepareWithArgument(path,app->argument,drawFileOpenProgress,&progress);
           if(error)snprintf(menu->status,sizeof(menu->status),"%s",lunaText(error));
           else {uiCubePanelGlassClose();free(menu->apps);free(menu);lunaHomebrewExecute();}
-        }
-      } else snprintf(menu->status,sizeof(menu->status),"%s",lunaText("App unavailable. Use Locate ELF in Options."));
+        } else snprintf(menu->status,sizeof(menu->status),"%s",lunaText("App unavailable. Use Locate ELF in Options."));
+      }
     }
-    menu->checked=-1;
   }
   uiCubePanelGlassClose();free(menu->apps);free(menu);
 }

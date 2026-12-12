@@ -14,13 +14,9 @@
 #include <string.h>
 #include <unistd.h>
 
-#define QUICK_PLAY_FOLDER ":/APP_LUNA_EXPERIMENTAL/"
 static char recordPath[PATH_MAX + 1];
 static char tempPath[PATH_MAX + 1];
-static char settingsPath[PATH_MAX + 1];
-static const char enabledSetting[] = "On\n";
 static int slot = -1;
-static int enabled;
 static int quickBoot;
 
 static int readAll(int fd, void *buffer, size_t length) {
@@ -44,60 +40,35 @@ static int writeFile(const char *path, const void *header, size_t headerBytes,
   return failed ? -1 : 0;
 }
 
-static int readEnabled(void) {
-  int fd = open(settingsPath, O_RDONLY);
-  if (fd < 0) return 0;
-  char value[sizeof(enabledSetting)];
-  int count = read(fd, value, sizeof(value));
-  close(fd);
-  return count == sizeof(enabledSetting) - 1 && !memcmp(value, enabledSetting, count);
-}
-
 void quickPlayConfigure(const char *directory, const char *bootPath) {
-  settingsPath[0] = recordPath[0] = tempPath[0] = '\0';
+  recordPath[0] = tempPath[0] = '\0';
   slot = -1;
-  enabled = quickBoot = 0;
+  quickBoot = 0;
   if (!directory || !directory[0]) return;
   const char *separator = directory[strlen(directory) - 1] == '/' ? "" : "/";
-  int length = snprintf(settingsPath, sizeof(settingsPath), "%s%sQUICKPLAY.CFG", directory, separator);
-  if (length < 0 || (size_t)length >= sizeof(settingsPath)) {
-    settingsPath[0] = '\0';
+  int length = snprintf(recordPath, sizeof(recordPath), "%s%sQUICKPLAY.DAT", directory, separator);
+  if (length < 0 || (size_t)length >= sizeof(recordPath)) {
+    recordPath[0] = '\0';
     return;
   }
-  snprintf(recordPath, sizeof(recordPath), "%s%sQUICKPLAY.DAT", directory, separator);
   snprintf(tempPath, sizeof(tempPath), "%s%sQUICKPLAY.TMP", directory, separator);
   if (!strncmp(directory, "mc", 2) && (directory[2] == '0' || directory[2] == '1') &&
       directory[3] == ':' && directory[4] == '/') {
     slot = directory[2] - '0';
-    // Auto-launch is reserved for the existing ROCKET shortcut on its test card.
+    // Only ROCKET's Replay shortcut on the boot card can auto-launch.
     quickBoot = bootPath && !strncmp(bootPath, directory, 3) &&
-                !strcmp(bootPath + 3, QUICK_PLAY_FOLDER "luna-quickstart.elf");
+                (!strcmp(bootPath + 3, ":/APP_LUNA/luna-quickstart.elf") ||
+                 !strcmp(bootPath + 3, ":/APP_LUNA_EXPERIMENTAL/luna-quickstart.elf"));
   }
-  enabled = readEnabled();
 }
 
-int quickPlayEnabled(void) { return enabled; }
-int quickPlayIsBoot(void) { return quickBoot && enabled; }
+int quickPlayIsBoot(void) { return quickBoot; }
 
 static int removeRecord(void) {
   if (!remove(recordPath) || errno == ENOENT || configFileMissing(recordPath)) return 0;
   // If deletion fails, opening an existing file with truncation invalidates it.
   int fd = open(recordPath, O_WRONLY | O_TRUNC);
   return fd < 0 ? -1 : close(fd);
-}
-
-int quickPlaySetEnabled(int value) {
-  if (!settingsPath[0]) return -1;
-  if (value) {
-    if (writeFile(settingsPath, enabledSetting, sizeof(enabledSetting) - 1, NULL, 0) ||
-        !readEnabled()) return -1;
-    enabled = 1;
-    return 0;
-  }
-  if (remove(settingsPath) && errno != ENOENT && !configFileMissing(settingsPath)) return -1;
-  enabled = 0;
-  remove(tempPath);
-  return removeRecord() ? -2 : 0;
 }
 
 static int readRecord(const char *path, RocketQuickPlay *header) {
@@ -195,7 +166,7 @@ static uint8_t *readCover(const Target *target) {
 }
 
 int quickPlayExport(Target *target) {
-  if (!enabled || !target || target->platform != TARGET_PS2) return 0;
+  if (!recordPath[0] || !target || target->platform != TARGET_PS2) return 0;
   RocketQuickPlay header = {
     .magic = ROCKET_QUICK_PLAY_MAGIC, .version = 1, .headerBytes = sizeof(header),
     .flags = ROCKET_QUICK_PLAY_GAME, .width = ROCKET_QUICK_PLAY_WIDTH,
@@ -228,7 +199,7 @@ int quickPlayExport(Target *target) {
 
 Target *quickPlayFindTarget(TargetList *titles) {
   RocketQuickPlay header;
-  if (!enabled || !titles || readRecord(recordPath, &header)) return NULL;
+  if (!recordPath[0] || !titles || readRecord(recordPath, &header)) return NULL;
   Target *match = NULL;
   for (Target *target = titles->first; target; target = target->next) {
     if (target->platform != TARGET_PS2 || !target->id || !target->fullPath ||

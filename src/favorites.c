@@ -14,6 +14,9 @@ static const char favoritesPath[] = "/favorites.txt";
 static const char favoritesTempPath[] = "/favorites.txt.tmp";
 static const char favoritesComplete[] = "# LUNA_FAVORITES_COMPLETE\n";
 #define FAVORITE_SET_PATH_BYTES 64
+#define FAVORITE_LINE_BYTES (PATH_MAX + 2)
+
+enum { FavoriteEnd, FavoriteEntry, FavoriteComplete };
 
 typedef struct {
   const char *path;
@@ -119,6 +122,22 @@ static int deviceWasVisited(TargetList *titles, Target *stop, struct DeviceMapEn
   return 0;
 }
 
+static int readFavoriteEntry(FILE *file, char favorite[FAVORITE_LINE_BYTES]) {
+  if (!fgets(favorite, FAVORITE_LINE_BYTES, file))
+    return ferror(file) ? -EIO : FavoriteEnd;
+  if (!strcmp(favorite, favoritesComplete)) {
+    if (fgetc(file) != EOF)
+      return -EINVAL;
+    return ferror(file) ? -EIO : FavoriteComplete;
+  }
+  size_t length = strcspn(favorite, "\r\n");
+  if (length == FAVORITE_LINE_BYTES - 1 ||
+      (!strchr(favorite, '\n') && !feof(file)))
+    return -EINVAL;
+  favorite[length] = '\0';
+  return FavoriteEntry;
+}
+
 // Only a complete staged record may override the primary file. A save interrupted
 // while writing its list must not hide the previous selection with a valid prefix.
 static int readFavoriteFile(const char *path, int staged, FavoriteLookup *lookup,
@@ -127,33 +146,16 @@ static int readFavoriteFile(const char *path, int staged, FavoriteLookup *lookup
   FILE *file = fopen(path, "r");
   if (!file)
     return configFileMissing(path) ? -ENOENT : -EIO;
-  char favorite[PATH_MAX + 2];
-  int complete = 0, result = 0;
-  while (fgets(favorite, sizeof(favorite), file)) {
-    if (!strcmp(favorite, favoritesComplete)) {
-      complete = 1;
-      if (fgetc(file) != EOF)
-        result = -EINVAL;
-      break;
-    }
-    size_t length = strcspn(favorite, "\r\n");
-    if (length == sizeof(favorite) - 1 ||
-        (!strchr(favorite, '\n') && !feof(file))) {
-      result = -EINVAL;
-      break;
-    }
-    favorite[length] = '\0';
-    if (!length || !lookup || !flags)
-      continue;
-    matchFavorite(lookup, device, favorite, flags, flagCount);
-  }
-  if (ferror(file))
-    result = -EIO;
+  char favorite[FAVORITE_LINE_BYTES];
+  int result;
+  while ((result = readFavoriteEntry(file, favorite)) == FavoriteEntry)
+    if (favorite[0] && lookup && flags)
+      matchFavorite(lookup, device, favorite, flags, flagCount);
   if (fclose(file))
-    result = -EIO;
-  if (!result && staged && !complete)
-    result = -EINVAL;
-  return result;
+    return -EIO;
+  if (result < 0)
+    return result;
+  return staged && result != FavoriteComplete ? -EINVAL : 0;
 }
 
 int loadFavoriteFlags(TargetList *titles, uint8_t *flags, size_t flagCount) {
@@ -195,10 +197,40 @@ int loadFavoriteFlags(TargetList *titles, uint8_t *flags, size_t flagCount) {
   return loaded;
 }
 
+static int copyFavoriteEntries(const char *path, FILE *destination,
+                               const char *selected, int enabled) {
+  FILE *source = fopen(path, "r");
+  if (!source && !configFileMissing(path))
+    return -EIO;
+
+  if (source) {
+    char favorite[FAVORITE_LINE_BYTES];
+    int result;
+    while ((result = readFavoriteEntry(source, favorite)) == FavoriteEntry) {
+      if (!favorite[0])
+        continue;
+      if (!strcmp(favorite, selected)) {
+        if (!enabled)
+          continue;
+        enabled = 0;
+      }
+      if (fprintf(destination, "%s\n", favorite) < 0) {
+        result = -EIO;
+        break;
+      }
+    }
+    if (fclose(source))
+      return -EIO;
+    if (result < 0)
+      return result;
+  }
+
+  return enabled && fprintf(destination, "%s\n", selected) < 0 ? -EIO : 0;
+}
+
 int saveFavoriteFlags(TargetList *titles, const uint8_t *flags, size_t flagCount,
                       Target *selectedTitle) {
   struct DeviceMapEntry *device;
-  Target *target;
   char directory[PATH_MAX];
   char path[PATH_MAX];
   char tempPath[PATH_MAX];
@@ -206,7 +238,7 @@ int saveFavoriteFlags(TargetList *titles, const uint8_t *flags, size_t flagCount
   struct stat st;
 
   if (titles == NULL || flags == NULL || selectedTitle == NULL ||
-      flagCount < (size_t)titles->total)
+      flagCount < (size_t)titles->total || selectedTitle->idx >= flagCount)
     return -EINVAL;
   device = favoriteDevice(selectedTitle);
   if (buildConfigFilePath(directory, sizeof(directory), device->mountpoint, NULL) ||
@@ -228,18 +260,15 @@ int saveFavoriteFlags(TargetList *titles, const uint8_t *flags, size_t flagCount
   }
 
   char setPath[FAVORITE_SET_PATH_BYTES];
-  for (target = titles->first; target != NULL; target = target->next) {
-    if (target->idx < flagCount && flags[target->idx] && favoriteDevice(target) == device &&
-        fprintf(file, "%s\n", relativeTargetPath(target, setPath)) < 0) {
-      fclose(file);
-      remove(tempPath);
-      return -EIO;
-    }
-  }
-  int completeResult = fputs(favoritesComplete, file);
-  if (fclose(file) || completeResult == EOF) {
+  const char *selected = relativeTargetPath(selectedTitle, setPath);
+  int result = copyFavoriteEntries(path, file, selected, flags[selectedTitle->idx]);
+  if (!result && fputs(favoritesComplete, file) == EOF)
+    result = -EIO;
+  if (fclose(file))
+    result = -EIO;
+  if (result) {
     remove(tempPath);
-    return -EIO;
+    return result;
   }
 
   if (commitConfigFile(tempPath, path)) {

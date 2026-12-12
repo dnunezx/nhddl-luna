@@ -7,6 +7,7 @@
 #include "ui/appearance.h"
 #include "ui/file_browser.h"
 #include "ui/file_operations.h"
+#include "ui/worker_lifecycle.h"
 #include "ui/text_file.h"
 #include "homebrew_launch.h"
 #include "igr_return.h"
@@ -21,7 +22,6 @@
 #include "devices/devices.h"
 #include "devices/init.h"
 #include "storage.h"
-#include "quick_play.h"
 #include "ui/graphics.h"
 #include "ui/language.h"
 #include "ui/pad.h"
@@ -31,6 +31,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <hdd-ioctl.h>
+#include <kernel.h>
 #include <libpad.h>
 #include <libmc.h>
 #include <stdint.h>
@@ -427,15 +428,17 @@ static int addRoot(BrowserRoot *roots, int count, const char *path,
   return count + 1;
 }
 
-static int collectRoots(BrowserRoot *roots) {
+static int collectDeviceRoots(BrowserRoot *roots,const LunaAppDiscovery *discovery) {
   int count = 0;
   for (int index = 0; index < MAX_DEVICES; index++) {
     struct DeviceMapEntry *device = &deviceModeMap[index];
     const char *kind;
     char label[64];
+    if (discovery && discovery->cancelled)
+      return count;
     if (device->mode == MODE_NONE || device->mountpoint == NULL)
       break;
-    if (!(STORAGE_SETTINGS.enabled & device->mode))
+    if (!(STORAGE_SETTINGS.enabled & device->mode) || (discovery && device->mode == MODE_MMCE))
       continue;
     if (device->mode == MODE_HDL) {
       // hdd0: lists APA partitions, not ordinary files. The mounted PFS
@@ -457,12 +460,19 @@ static int collectRoots(BrowserRoot *roots) {
     snprintf(label, sizeof(label), "%s", kind);
     count = addRoot(roots, count, device->mountpoint, label);
   }
-  count = addRoot(roots, count, "mc0:/", lunaText("Memory card 1"));
-  count = addRoot(roots, count, "mc1:/", lunaText("Memory card 2"));
+  if (!discovery || !discovery->cancelled)
+    count = addRoot(roots, count, "mc0:/", lunaText("Memory card 1"));
+  if (!discovery || !discovery->cancelled)
+    count = addRoot(roots, count, "mc1:/", lunaText("Memory card 2"));
 #ifdef LUNA_EMULATOR_BUILD
-  count = addRoot(roots, count, "host:/", lunaText("Emulator host"));
+  if (!discovery || !discovery->cancelled)
+    count = addRoot(roots, count, "host:/", lunaText("Emulator host"));
 #endif
   return count;
+}
+
+static int collectRoots(BrowserRoot *roots) {
+  return collectDeviceRoots(roots,NULL);
 }
 
 static void clearEntries(BrowserEntry *entries, int count) {
@@ -2807,56 +2817,6 @@ static void waitMenuButtonRelease(void) {
 
 typedef struct {
   LunaCubePageFocus focus;
-  const char *status;
-} QuickPlayEditor;
-
-static const char *quickPlayRowLabel(void *context, int row) {
-  (void)context;
-  (void)row;
-  return "Remember last PS2 game";
-}
-
-static const char *quickPlayRowValue(void *context, int row) {
-  (void)context;
-  (void)row;
-  return quickPlayEnabled() ? "On" : "Off";
-}
-
-static void quickPlaySubmenuBegin(void *context) {
-  QuickPlayEditor *editor = context;
-  editor->focus = (LunaCubePageFocus){.selected = -1};
-  editor->status = "ROCKET Quick Play uses the last PS2 game you launch.";
-}
-
-static void quickPlaySubmenuDraw(void *context, float opacity) {
-  QuickPlayEditor *editor = context;
-  const LunaCubePage page = {.title = "ROCKET Quick Play", .count = 1,
-    .label = quickPlayRowLabel, .value = quickPlayRowValue, .status = editor->status,
-    .libraryFooter = 1};
-  uiCubeSubmenuPageDraw(&page, 0, &editor->focus, opacity);
-  PromptBar footer = PROMPT_TWO(ICON_CROSS, lunaText("Change"), ICON_CIRCLE, lunaText("Back"));
-  uiCubeSubmenuFooterDraw(&footer, opacity);
-}
-
-static int quickPlaySubmenuInput(void *context, int input) {
-  QuickPlayEditor *editor = context;
-  if (input & (PAD_CIRCLE | PAD_TRIANGLE | PAD_START))
-    return LUNA_CUBE_SUBMENU_BACK;
-  if (input & PAD_CROSS) {
-    int result = quickPlaySetEnabled(!quickPlayEnabled());
-    if (result == -1)
-      editor->status = "Could not save the Quick Play setting.";
-    else if (result == -2)
-      editor->status = "Quick Play is off. Could not clear the last game record.";
-    else
-      editor->status = quickPlayEnabled() ? "Quick Play will remember the next PS2 game you launch." :
-                                          "Quick Play is off.";
-  }
-  return LUNA_CUBE_SUBMENU_STAY;
-}
-
-typedef struct {
-  LunaCubePageFocus focus;
   int selected;
   const char *status;
   const char *path;
@@ -2911,9 +2871,8 @@ static int uiSystemSettingsLoop(int hasLibrary, Target *target) {
   StorageEditor storage = {0};
   VmcEditor vmc = {0};
   LanguageEditor language = {0};
-  QuickPlayEditor quickPlay = {0};
   IgrReturnEditor igrReturn = {0};
-  const LunaCubeSubmenu submenus[7] = {
+  const LunaCubeSubmenu submenus[6] = {
     {.context=&vmc,.begin=vmcSubmenuBegin,.draw=vmcSubmenuDraw,
      .input=vmcSubmenuInput,.end=vmcSubmenuEnd},
     {.context=&storage,.begin=storageSubmenuBegin,.draw=storageSubmenuDraw,
@@ -2922,8 +2881,6 @@ static int uiSystemSettingsLoop(int hasLibrary, Target *target) {
      .input=languageSubmenuInput},
     uiDisplaySubmenu(),
     uiDefaultsSubmenu(target),
-    {.context=&quickPlay,.begin=quickPlaySubmenuBegin,.draw=quickPlaySubmenuDraw,
-     .input=quickPlaySubmenuInput},
     {.context=&igrReturn,.begin=igrReturnSubmenuBegin,.draw=igrReturnSubmenuDraw,
      .input=igrReturnSubmenuInput}
   };
