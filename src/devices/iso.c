@@ -30,6 +30,7 @@ typedef struct {
 
 typedef struct TitleIDCache {
   int total;           // Total number of elements in cache
+  int next;            // Next discovery-order entry, or -1 after sorting
   CacheEntry *entries; // Pointer to cache entry array
 } TitleIDCache;
 
@@ -228,28 +229,27 @@ int processTitleID(TargetList *result, struct DeviceMapEntry *device, int comple
   if (result->total == 0)
     return 0;
 
-  // Load title cache
-  TitleIDCache *cache = calloc(1, sizeof(TitleIDCache));
-  if (!cache) return -ENOMEM;
+  // PS1 images and playlists do not use the ISO title cache.
+  TitleIDCache *cache = NULL;
   int ps2Count = 0;
-  for (Target *t=result->first;t;t=t->next)
-    if (t->device==device && t->platform==TARGET_PS2) ++ps2Count;
-  int isCacheUpdateNeeded = 0;
-  int cacheResult = loadTitleIDCache(cache, device);
-  if (cacheResult == -ENOMEM) { freeTitleCache(cache); return cacheResult; }
-  if (cacheResult) {
-    free(cache);
-    cache = NULL;
-  } else if (cache->total != ps2Count) {
-    // Set flag if number of entries is different
-    isCacheUpdateNeeded = 1;
+  for (Target *t = result->first; t; t = t->next)
+    if (t->device == device && t->platform == TARGET_PS2) ++ps2Count;
+  if (ps2Count) {
+    cache = malloc(sizeof(*cache));
+    if (!cache) return -ENOMEM;
+    int cacheResult = loadTitleIDCache(cache, device);
+    if (cacheResult) {
+      free(cache);
+      if (cacheResult == -ENOMEM) return cacheResult;
+      cache = NULL;
+    }
   }
+  int isCacheUpdateNeeded = cache && cache->total != ps2Count;
 
   // For every entry in target list, try to get title ID from cache
   // If cache doesn't have title ID for the path,
   // get it from ISO
   int cacheMisses = 0, scanResult = 0;
-  char *titleID = NULL;
   Target *curTarget = result->first;
   while (curTarget != NULL) {
     // Ignore targets not belonging to the current device
@@ -276,9 +276,7 @@ int processTitleID(TargetList *result, struct DeviceMapEntry *device, int comple
 #endif
 
     // Try to get title ID from cache
-    if (cache != NULL) {
-      titleID = getCachedTitleID(curTarget->fullPath, cache);
-    }
+    char *titleID = cache ? getCachedTitleID(curTarget->fullPath, cache) : NULL;
 
     if (titleID != NULL) {
       curTarget->id = strdup(titleID);
@@ -443,7 +441,6 @@ int storeTitleIDCache(TargetList *list, struct DeviceMapEntry *device) {
   return 0;
 }
 
-// Loads title ID cache from storage into cache
 static int compareCachePaths(const void *left, const void *right) {
   const CacheEntry *a = left, *b = right;
   return strcmp(a->fullPath, b->fullPath);
@@ -451,6 +448,7 @@ static int compareCachePaths(const void *left, const void *right) {
 
 int loadTitleIDCache(TitleIDCache *cache, struct DeviceMapEntry *device) {
   cache->total = 0;
+  cache->next = 0;
   cache->entries = NULL;
   // Make sure path exists
   if (device->mode == MODE_NONE || device->mountpoint == NULL)
@@ -558,9 +556,6 @@ int loadTitleIDCache(TitleIDCache *cache, struct DeviceMapEntry *device) {
 
   cache->entries = entries;
   cache->total = readIndex;
-  // Directory discovery order may differ from both old and new cache files.
-  if (cache->total > 1)
-    qsort(cache->entries, (size_t)cache->total, sizeof(*cache->entries), compareCachePaths);
   return 0;
 fail:
   if (file)
@@ -578,10 +573,20 @@ char *getCachedTitleID(char *fullPath, TitleIDCache *cache) {
     return NULL;
   }
 
+  // New caches are written in discovery order. On unchanged drives this is
+  // one comparison per ISO. Fall back once for older or reordered libraries.
+  const char *path = fullPath + mountpointLen;
+  if (cache->next >= 0) {
+    if (cache->next < cache->total && !strcmp(cache->entries[cache->next].fullPath, path))
+      return cache->entries[cache->next++].titleID;
+    if (cache->total > 1)
+      qsort(cache->entries, (size_t)cache->total, sizeof(*cache->entries), compareCachePaths);
+    cache->next = -1;
+  }
   int low = 0, high = cache->total;
   while (low < high) {
     int middle = low + (high - low) / 2;
-    int difference = strcmp(cache->entries[middle].fullPath, fullPath + mountpointLen);
+    int difference = strcmp(cache->entries[middle].fullPath, path);
     if (!difference) return cache->entries[middle].titleID;
     if (difference < 0) low = middle + 1;
     else high = middle;

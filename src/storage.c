@@ -90,7 +90,9 @@ int storageValidSettings(const StorageSettings *settings) {
   return !(settings->enabled & ~STORAGE_SUPPORTED) &&
       !((settings->enabled & MODE_MX4SIO) && (settings->enabled & MODE_MMCE)) &&
       storageValidIP(settings->ip) &&
-      (settings->mmceGameID == 0 || settings->mmceGameID == 1) &&
+      settings->mmceMode <= MMCE_PER_GAME &&
+      settings->mmceCard <= MMCE_MAX_CARD &&
+      (settings->mmceMode != MMCE_SHARED || (settings->mmceCard && settings->mmceChannel)) &&
       settings->ps1CardDefault <= LUNA_PS1_SLOT1_MMCE && settings->ps2VirtualCards <= 1;
 }
 
@@ -99,10 +101,30 @@ int storageRequiredConflict(const StorageSettings *settings) {
          ((settings->enabled & MODE_MMCE) && (requiredModes & MODE_MX4SIO));
 }
 
+static unsigned cardNumber(const char *s, unsigned max) {
+  unsigned n = 0;
+  for (; *s; ++s) {
+    if (*s < '0' || *s > '9') return 0;
+    n = n * 10 + (*s - '0');
+    if (n > max) return 0;
+  }
+  return n;
+}
+
+static void copyCardSettings(const StorageSettings *from) {
+  STORAGE_SETTINGS.mmceMode = from->mmceMode;
+  STORAGE_SETTINGS.mmceCard = from->mmceCard;
+  STORAGE_SETTINGS.mmceChannel = from->mmceChannel;
+  STORAGE_SETTINGS.ps1CardDefault = from->ps1CardDefault;
+  STORAGE_SETTINGS.ps2VirtualCards = from->ps2VirtualCards;
+}
+
 static int readSettings(const char *path, StorageSettings *saved, int useSavedSources) {
   FILE *file = fopen(path, "rb");
   if (!file) return 0;
   memset(saved, 0, sizeof(*saved));
+  saved->mmceCard = saved->mmceChannel = 1;
+  int explicitMode = 0, legacy = 0, badCard = 0, seenCard = 0, seenChannel = 0;
   char line[96];
   unsigned mask;
   int version = 0, haveMask = 0, invalid = 0;
@@ -114,8 +136,19 @@ static int readSettings(const char *path, StorageSettings *saved, int useSavedSo
       haveMask = 1;
     } else if (!strncmp(line, "mmce_gameid=", 12)) {
       if (!strcmp(line + 12, "0") || !strcmp(line + 12, "1"))
-        saved->mmceGameID = line[12] == '1';
+        legacy = line[12] == '1';
       else invalid = 1;
+    } else if (!strncmp(line, "mmce_mode=", 10)) {
+      if (explicitMode++) badCard = 1;
+      if (!strcmp(line + 10, "shared")) saved->mmceMode = MMCE_SHARED;
+      else if (!strcmp(line + 10, "per_game")) saved->mmceMode = MMCE_PER_GAME;
+      else if (strcmp(line + 10, "disabled")) badCard = 1;
+    } else if (!strncmp(line, "mmce_card=", 10)) {
+      saved->mmceCard = cardNumber(line + 10, MMCE_MAX_CARD);
+      if (!saved->mmceCard || seenCard++) badCard = 1;
+    } else if (!strncmp(line, "mmce_channel=", 13)) {
+      saved->mmceChannel = cardNumber(line + 13, MMCE_MAX_CHANNEL);
+      if (!saved->mmceChannel || seenChannel++) badCard = 1;
     } else if (!strncmp(line, "ps1_card=", 9)) {
       const char *value = line + 9;
       if (!strcmp(value, "physical")) saved->ps1CardDefault = LUNA_PS1_SLOT1_PHYSICAL;
@@ -134,16 +167,24 @@ static int readSettings(const char *path, StorageSettings *saved, int useSavedSo
   }
   int bad = ferror(file);
   fclose(file);
-  return !bad && !invalid && version && haveMask && storageValidSettings(saved) &&
-         (!useSavedSources || !storageRequiredConflict(saved));
+  if (!explicitMode && legacy) saved->mmceMode = MMCE_PER_GAME;
+  // An invalid shared address must never turn into a physical Boot Card launch.
+  int valid = !bad && !invalid && version && haveMask && storageValidSettings(saved) &&
+              (!useSavedSources || !storageRequiredConflict(saved));
+  if (badCard || (!valid && saved->mmceMode == MMCE_SHARED)) return -1;
+  return valid;
 }
 
 static int writeSettings(const char *path, const StorageSettings *settings) {
   FILE *file = fopen(path, "wb");
   if (!file) return -EIO;
   static const char *const ps1Cards[] = {"virtual", "physical", "mmce"};
-  int bad = fprintf(file, "LUNA_STORAGE_1\nenabled=%u\nip=%s\nmmce_gameid=%d\nps1_card=%s\nps2_card=%s\n",
-                    (unsigned)settings->enabled, settings->ip, settings->mmceGameID,
+  int bad = fprintf(file, "LUNA_STORAGE_1\nenabled=%u\nip=%s\nmmce_gameid=%d\nmmce_mode=%s\nmmce_card=%u\nmmce_channel=%u\nps1_card=%s\nps2_card=%s\n",
+                    (unsigned)settings->enabled, settings->ip, settings->mmceMode == MMCE_PER_GAME,
+                    settings->mmceMode == MMCE_SHARED ? "shared" :
+                    settings->mmceMode == MMCE_PER_GAME ? "per_game" : "disabled",
+                    settings->mmceCard ? (unsigned)settings->mmceCard : 1u,
+                    settings->mmceChannel ? (unsigned)settings->mmceChannel : 1u,
                     ps1Cards[settings->ps1CardDefault], settings->ps2VirtualCards ? "virtual" : "physical") < 0;
   if (fflush(file)) bad = 1;
   if (fclose(file)) bad = 1;
@@ -153,7 +194,8 @@ static int writeSettings(const char *path, const StorageSettings *settings) {
 void storageConfigure(const char *directory, ModeType defaults, ModeType required,
                       int useSavedSources) {
   requiredModes = required;
-  STORAGE_SETTINGS.mmceGameID = 0; // Old preference files also default to Off.
+  STORAGE_SETTINGS.mmceMode = MMCE_DISABLED;
+  STORAGE_SETTINGS.mmceCard = STORAGE_SETTINGS.mmceChannel = 1;
   STORAGE_SETTINGS.ps1CardDefault = LUNA_PS1_SLOT1_VIRTUAL;
   STORAGE_SETTINGS.ps2VirtualCards = 0;
   STORAGE_SETTINGS.enabled = defaults & STORAGE_SUPPORTED;
@@ -172,15 +214,15 @@ void storageConfigure(const char *directory, ModeType defaults, ModeType require
   StorageSettings saved = {0};
   char backup[PATH_MAX + 8];
   snprintf(backup, sizeof(backup), "%s.bak", settingsPath);
-  if (readSettings(settingsPath, &saved, useSavedSources) ||
-      readSettings(backup, &saved, useSavedSources)) {
+  int loaded = readSettings(settingsPath, &saved, useSavedSources);
+  if (!loaded) loaded = readSettings(backup, &saved, useSavedSources);
+  if (loaded < 0) {
+    STORAGE_SETTINGS.mmceMode = MMCE_SHARED;
+    STORAGE_SETTINGS.mmceCard = 0; // Block PS2 launches until corrected in Storage.
+  } else if (loaded) {
     // Command-line storage overrides leave the independent card preference in effect.
     if (useSavedSources) STORAGE_SETTINGS = saved;
-    else {
-      STORAGE_SETTINGS.mmceGameID = saved.mmceGameID;
-      STORAGE_SETTINGS.ps1CardDefault = saved.ps1CardDefault;
-      STORAGE_SETTINGS.ps2VirtualCards = saved.ps2VirtualCards;
-    }
+    else copyCardSettings(&saved);
   }
   snprintf(LAUNCHER_OPTIONS.udpfsIp, sizeof(LAUNCHER_OPTIONS.udpfsIp), "%s", STORAGE_SETTINGS.ip);
 }
@@ -200,9 +242,7 @@ int storageSave(const StorageSettings *settings) {
   if (result) return result; // Keep the backup for missing or partial primaries.
   remove(backup);
   // A failed library refresh must not undo a successfully saved card preference.
-  STORAGE_SETTINGS.mmceGameID = settings->mmceGameID;
-  STORAGE_SETTINGS.ps1CardDefault = settings->ps1CardDefault;
-  STORAGE_SETTINGS.ps2VirtualCards = settings->ps2VirtualCards;
+  copyCardSettings(settings);
   return 0;
 }
 
@@ -262,7 +302,6 @@ static int hasScannedTarget(const TargetList *list, const Target *old) {
 }
 
 TargetList *storageRefresh(TargetList *previous) {
-  resetAppearanceCache();
   TargetList *next = calloc(1, sizeof(*next));
   if (!next) return NULL;
   int refreshError = -ENOMEM;
@@ -282,6 +321,8 @@ TargetList *storageRefresh(TargetList *previous) {
   memcpy(previousStatus, STORAGE_STATUS, sizeof(previousStatus));
   ModeType failed = MODE_NONE;
   if (!reuseInitialMap) {
+    // Only the first scan with unchanged mounts can reuse the splash settings.
+    resetAppearanceCache();
     syncDeviceMap();
     memcpy(oldMap, deviceModeMap, sizeof(oldMap));
     // The old map owns its allocations until the replacement is ready.

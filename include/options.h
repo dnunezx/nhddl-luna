@@ -82,7 +82,7 @@ Argument *insertArgument(ArgumentList *target, const char *argumentName, char *v
 
 // Creates new Argument with passed argName and value.
 // Copies both argName and value
-Argument *newArgument(const char *argName, char *value);
+Argument *newArgument(const char *argName, const char *value);
 
 // Appends arg to the end of target
 void appendArgument(ArgumentList *target, Argument *arg);

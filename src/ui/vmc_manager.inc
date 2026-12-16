@@ -53,6 +53,8 @@ static int vmcStorageDirectory(int platform,const char *root,char path[256]) {
 }
 const char *uiVmcCheckPs2(Target *target,ArgumentList *arguments) {
   if(!target || !arguments)return "Cannot read game settings.";
+  const char *sharedProblem = sharedLaunchProblem(target, arguments);
+  if (sharedProblem) return sharedProblem;
   char paths[2][LUNA_VMC_PATH]={{0}};
   int shared[2]={0};
   for(int i=0;i<2;++i) {

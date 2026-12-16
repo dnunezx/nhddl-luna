@@ -169,13 +169,24 @@ int initHDL(int deviceIdx) {
   mountedPFSPartition[0] = '\0';
   deviceModeMap[deviceIdx].mode = MODE_NONE;
 
-  // Wait for IOP to initialize device driver
+  // BDM runs first. A FAT volume on ata0 means the internal drive is
+  // already online. Still try hdd0: once, but don't wait for it to spin up.
+  // USB, another ATA unit, and an unidentified disk say nothing about hdd0:.
+  int ataReady = 0;
+  for (int i = 0; i < deviceIdx; ++i) {
+    const struct DeviceMapEntry *device = &deviceModeMap[i];
+    if (device->mode == MODE_ATA && device->index == 0 && device->mountpoint) {
+      ataReady = 1;
+      break;
+    }
+  }
   for (int attempts = 0; attempts < 10; attempts++) {
     directory = opendir(mountpoint);
     if (directory != NULL) {
       closedir(directory);
       break;
     }
+    if (ataReady) return -ENODEV;
     sleep(1);
   }
   if (directory == NULL) {

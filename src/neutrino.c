@@ -4,6 +4,7 @@
 #include "devices/init.h"
 #include "neutrino.h"
 #include "opl_ata.h"
+#include "ui/game_options.h"
 #include "opl_devices.h"
 #include "quick_play.h"
 #include "igr_return.h"
@@ -53,6 +54,35 @@ static char igrArgument[] = "igr";
 int launchELF(int argc, char *argv[]);
 #define LAUNCH_ARGS_BYTES (12 * 1024)
 
+static int useOpl(Target *target, ArgumentList *arguments) {
+  Argument *core = getArgument(arguments, "luna_core");
+  return core && !core->isDisabled && core->value && !strcmp(core->value, "opl") &&
+         lunaOplDevice(target->device->mode) != NULL;
+}
+
+const char *sharedLaunchProblem(Target *target, ArgumentList *arguments) {
+  if (STORAGE_SETTINGS.mmceMode != MMCE_SHARED) return NULL;
+  if (!STORAGE_SETTINGS.mmceCard || !STORAGE_SETTINGS.mmceChannel)
+    return "Check Shared Card Number and Channel in Storage.";
+  if ((LAUNCHER_OPTIONS.mode | target->device->mode) & MODE_MX4SIO)
+    return "Disable MX4SIO before using MMCE Shared.";
+  for (Argument *a = arguments->first; a; a = a->next) {
+    if (a->isDisabled) continue;
+    if ((!strcmp(a->arg, "mc0") || !strcmp(a->arg, "mc1")) &&
+        a->value && *a->value && strcmp(a->value, "no"))
+      return "MMCE Shared requires physical PS2 cards. Disable file VMCs.";
+  }
+  if (useOpl(target, arguments)) {
+    if (lunaGetOplCompatMask(arguments) & OPL_COMPAT_DISABLE_IGR)
+      return "Enable OPL in-game reset to use MMCE Shared.";
+  } else {
+    Argument *off = getArgument(arguments, "luna_neutrino_disable_igr");
+    if ((off && !off->isDisabled) || !*lunaIgrReturnPath())
+      return "Enable Neutrino IGR and a return path for MMCE Shared.";
+  }
+  return NULL;
+}
+
 int launchTitleArgumentsFit(Target *target, ArgumentList *arguments, const char *payload) {
   // Reserve space for bsd, bsdfs, dvd, pfs, qb, igr and udpfs_ip added at launch.
   size_t returnBytes = strlen(LAUNCHER_OPTIONS.returnPath);
@@ -72,9 +102,21 @@ int assembleArgv(ArgumentList *arguments, char **argv[]) {
   int argCount = 1; // argv[0] is always neutrino.elf
   int argSize = 0;
 
-  *argv[0] = NEUTRINO_ELF_PATH;
+  (*argv)[0] = NEUTRINO_ELF_PATH;
+  if (STORAGE_SETTINGS.mmceMode == MMCE_SHARED) {
+    // Keep the required option before any custom end-of-options marker.
+    char *shared = malloc(32);
+    if (!shared) mmceLaunchError("Could not prepare MMCE arguments.");
+    snprintf(shared, 32, "-mmce-shared=%u,%u", (unsigned)STORAGE_SETTINGS.mmceCard,
+             (unsigned)STORAGE_SETTINGS.mmceChannel);
+    (*argv)[argCount++] = shared;
+  }
   while (curArg != NULL) {
     if (!curArg->isDisabled &&
+        strcmp(curArg->arg, "mmce-shared") != 0 &&
+        !(STORAGE_SETTINGS.mmceMode == MMCE_SHARED &&
+          (!strcmp(curArg->arg, "mmce-gameid") ||
+           !strcmp(curArg->arg, "mc0") || !strcmp(curArg->arg, "mc1"))) &&
         strcmp(curArg->arg, "luna_core") != 0 &&
         strcmp(curArg->arg, "luna_ps1_code_validation") != 0 &&
         strcmp(curArg->arg, "luna_ps1_hdtv_fix") != 0 &&
@@ -84,7 +126,8 @@ int assembleArgv(ArgumentList *arguments, char **argv[]) {
         strcmp(curArg->arg, "luna_opl_field_flip") != 0 &&
         strcmp(curArg->arg, "luna_neutrino_disable_igr") != 0) {
       argSize = strlen(curArg->arg) + (curArg->value ? strlen(curArg->value) : 0) + 3; // + \0, = and -
-      char *value = calloc(sizeof(char), argSize);
+      char *value = malloc(argSize);
+      if (!value) return -1;
 
       if (!curArg->value || !strlen(curArg->value))
         snprintf(value, argSize, "-%s", curArg->arg);
@@ -96,10 +139,6 @@ int assembleArgv(ArgumentList *arguments, char **argv[]) {
     }
     curArg = curArg->next;
   }
-
-  // Free unused memory
-  if (argCount != arguments->total)
-    *argv = realloc(*argv, argCount * sizeof(char *));
 
   return argCount;
 }
@@ -125,13 +164,12 @@ void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
   }
   // LUNA metadata is not a Neutrino command-line option. A missing or disabled
   // setting keeps the existing Neutrino default.
-  Argument *core = getArgument(arguments, "luna_core");
-  if (core != NULL) {
-    if (lunaOplDevice(target->device->mode) != NULL &&
-        !core->isDisabled && core->value != NULL &&
-        strcmp(core->value, "opl") == 0) {
-      int result = launchOplTitle(target, arguments, payload, progress, userdata);
-    }
+  const char *problem = sharedLaunchProblem(target, arguments);
+  if (problem) mmceLaunchError(problem);
+  if (useOpl(target, arguments)) {
+    launchOplTitle(target, arguments, payload, progress, userdata);
+    if (STORAGE_SETTINGS.mmceMode == MMCE_SHARED)
+      mmceLaunchError("OPL could not prepare this game. Card unchanged.");
   }
   // Append arguments
   char *bsdValue;
@@ -191,7 +229,7 @@ void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
   // Append bsd and ISO path
   appendArgument(arguments, newArgument(bsdArgument, bsdValue));
   appendArgument(arguments, newArgument(isoArgument, target->fullPath));
-  if (STORAGE_SETTINGS.mmceGameID)
+  if (STORAGE_SETTINGS.mmceMode == MMCE_PER_GAME)
     appendArgument(arguments, newArgument("mmce-gameid", ""));
   if (target->device->mode == MODE_UDPFS && LAUNCHER_OPTIONS.udpfsIp[0])
     appendArgument(arguments, newArgument("udpfs_ip", LAUNCHER_OPTIONS.udpfsIp));
@@ -206,7 +244,12 @@ void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
 
   // Assemble argv
   char **argv = malloc(((arguments->total) + 2) * sizeof(char *));
-  int argCount = assembleArgv(arguments, &argv);
+  int argCount = argv ? assembleArgv(arguments, &argv) : -1;
+  if (argCount < 0) {
+    if (STORAGE_SETTINGS.mmceMode == MMCE_SHARED)
+      mmceLaunchError("Cannot prepare game arguments. Card unchanged.");
+    return;
+  }
   if (payload != NULL) {
     char **expanded = realloc(argv, (argCount + 1) * sizeof(char *));
     if (!expanded) return;
@@ -227,7 +270,8 @@ void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
   if (progress != NULL)
     progress(LAUNCH_STAGE_STARTING, userdata);
 
-  (void)quickPlayExport(target);
+  if (quickPlayExport(target) && STORAGE_SETTINGS.mmceMode == MMCE_SHARED)
+    mmceLaunchError("Could not write RePlay to the Boot Card.");
   // The launcher is about to replace its own memory with Neutrino.
   ambientStop();
   launchELF(argCount, argv);

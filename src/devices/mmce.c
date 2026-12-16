@@ -16,6 +16,18 @@
 #include <fileXio_rpc.h>
 #include <io_common.h>
 
+static void mmce_wait_ms(unsigned ms) { usleep(ms * 1000); }
+
+// Compile the same verified slot-1 transaction as the paired Neutrino loader.
+#include "../../../neutrino/common/include/mmce_shared.h"
+
+void mmceLaunchError(const char *reason) { shared_abort(reason); }
+
+void mmceMountShared(void) {
+  const char *error = shared_switch(STORAGE_SETTINGS.mmceCard, STORAGE_SETTINGS.mmceChannel);
+  if (error) shared_abort(error);
+}
+
 static char mmceMountpoint[] = "mmceX:";
 
 // Initializes map entries for MMCE devices
@@ -47,7 +59,7 @@ int initMMCEDevices(int newDeviceIdx) {
 unsigned int mmceMountVMC(char *titleID, int switchLauncherCard) {
   // MMCE storage scanning is independent of a card used for physical saves.
   // Its SIO2 driver cannot coexist with the active MX4SIO driver.
-  if (!STORAGE_SETTINGS.mmceGameID || (LAUNCHER_OPTIONS.mode & MODE_MX4SIO) ||
+  if (STORAGE_SETTINGS.mmceMode != MMCE_PER_GAME || (LAUNCHER_OPTIONS.mode & MODE_MX4SIO) ||
       !titleID || !titleID[0] || strlen(titleID) > 249)
     return 0;
   unsigned int switched = 0;

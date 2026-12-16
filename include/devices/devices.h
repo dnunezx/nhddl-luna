@@ -45,6 +45,8 @@ void freeDeviceMapEntries(struct DeviceMapEntry *entries);
 void syncDeviceMap(void);
 
 // Switch enabled physical MMCE cards and return the slots requiring IGR restore.
+void mmceMountShared(void);
+void mmceLaunchError(const char *reason) __attribute__((noreturn));
 unsigned int mmceMountVMC(char *titleID, int switchLauncherCard);
 
 // Name of the APA/PFS metadata partition currently mounted at pfs0:.

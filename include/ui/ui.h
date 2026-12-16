@@ -4,12 +4,13 @@
 #include "target.h"
 #include "options.h"
 #include "cheats.h"
+#include "ui/navigation.h"
 #include <gsKit.h>
 #include <stdint.h>
 
 int uiInit();
 uint32_t uiNowMs(void);
-int uiLoop(TargetList *titles, int preparedCollectionIdx);
+int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int preparedCollectionIdx);
 // Returns 0 after a recoverable preflight error, -1 if execution returned.
 int uiLaunchTitleWithCheats(Target *target, ArgumentList *arguments,
                            const LunaCheatSettings *cheats);

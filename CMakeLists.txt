@@ -171,6 +171,18 @@ if(LUNA_ENABLE_PSXCORE)
   target_link_options(${EE_BIN} PRIVATE -Wl,--defsym=luna_psxcore_heap_limit=1)
 endif()
 
+# Favor size for storage and setup. Keep speed optimizations for the UI,
+# artwork, and low-level handoffs. Only select LUNA's own C sources.
+get_target_property(LUNA_SIZE_SOURCES ${EE_BIN} SOURCES)
+list(FILTER LUNA_SIZE_SOURCES INCLUDE REGEX "^src/(devices/)?[^/]+[.]c$")
+list(REMOVE_ITEM LUNA_SIZE_SOURCES
+    src/neutrino.c src/homebrew_launch.c src/psxcore_launch.c src/psxcore_transfer.c
+    src/rocket_cover_cache.c src/target.c)
+set_property(SOURCE ${LUNA_SIZE_SOURCES}
+    src/ui/file_operations.c src/ui/text_file.c src/ui/view_state.c
+    src/ui/appearance.c src/ui/game_options.c
+    APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
+
 # Include directories
 target_include_directories(${EE_BIN}
     PRIVATE

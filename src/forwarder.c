@@ -7,6 +7,7 @@
 #include "devices/title_id.h"
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // Quickly forwards the image to Neutrino without loading the UI
 int forwardBoot() {
@@ -20,7 +21,8 @@ int forwardBoot() {
     return res;
   }
 
-  storageConfigure(NULL, LAUNCHER_OPTIONS.mode & STORAGE_SUPPORTED, MODE_NONE, 0);
+  char cwd[PATH_MAX + 1];
+  storageConfigure(getcwd(cwd, sizeof(cwd)), LAUNCHER_OPTIONS.mode & STORAGE_SUPPORTED, MODE_NONE, 0);
 
   int deviceCount = initDeviceMap();
   if (deviceCount <= 0) {

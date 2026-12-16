@@ -11,6 +11,7 @@
 #include "ui/text_file.h"
 #include "homebrew_launch.h"
 #include "igr_return.h"
+#include "neutrino.h"
 #include "apps.h"
 #include "ui/animation.h"
 #include "vmc_create.h"
@@ -2579,24 +2580,55 @@ static void uiFileManagerLoop(void) {
 #include "vmc_manager.inc"
 
 enum {
-  STORAGE_MMCE_GAMEID_ROW = 5, // Immediately below MMCE; library sources stay independent.
-  STORAGE_IP_ROW = 8,
+  STORAGE_MMCE_MODE_ROW = 5,
+  STORAGE_MMCE_CARD_ROW,
+  STORAGE_MMCE_CHANNEL_ROW,
+  STORAGE_IP_ROW = STORAGE_SOURCE_COUNT + 3,
   STORAGE_APPLY_ROW,
   STORAGE_RESCAN_ROW,
   STORAGE_MENU_ROWS
 };
+// Menu order is independent of the stored mode values.
+static const struct {
+  unsigned char mode;
+  const char *label;
+} storageMmceChoices[] = {
+  {MMCE_DISABLED, "Disabled"},
+  {MMCE_PER_GAME, "Per Game"},
+  {MMCE_SHARED, "Shared"}
+};
+enum { STORAGE_MMCE_CHOICES = sizeof(storageMmceChoices) / sizeof(storageMmceChoices[0]) };
+static int storageMmceChoice(unsigned char mode) {
+  for (int i = 0; i < STORAGE_MMCE_CHOICES; ++i)
+    if (storageMmceChoices[i].mode == mode) return i;
+  return 0;
+}
+static int storageRowCount(const StorageSettings *settings) {
+  return STORAGE_MENU_ROWS - (settings->mmceMode == MMCE_SHARED ? 0 : 2);
+}
+static int storageRowId(const StorageSettings *settings, int index) {
+  return index + (index > STORAGE_MMCE_MODE_ROW && settings->mmceMode != MMCE_SHARED ? 2 : 0);
+}
 static int storageSourceForRow(int row) {
-  if (row == STORAGE_MMCE_GAMEID_ROW) return -1;
-  int source = row - (row > STORAGE_MMCE_GAMEID_ROW);
+  if (row >= STORAGE_MMCE_MODE_ROW && row <= STORAGE_MMCE_CHANNEL_ROW) return -1;
+  int source = row - (row > STORAGE_MMCE_CHANNEL_ROW ? 3 : 0);
   return source >= 0 && source < STORAGE_SOURCE_COUNT ? source : -1;
 }
 static int storageRow(int index, char *name, size_t nameSize,
                       char *detail, size_t detailSize, void *context) {
   StorageSettings *settings = context;
+  index = storageRowId(settings, index);
   int source = storageSourceForRow(index);
-  if (index == STORAGE_MMCE_GAMEID_ROW) {
-    snprintf(name, nameSize, "%s", lunaText("MMCE Game ID switching"));
-    snprintf(detail, detailSize, "%s", lunaText(settings->mmceGameID ? "On" : "Off"));
+  if (index == STORAGE_MMCE_MODE_ROW) {
+    int choice = storageMmceChoice(settings->mmceMode);
+    snprintf(name, nameSize, "%s", lunaText("MMCE Memory Card Switching"));
+    snprintf(detail, detailSize, "%s", lunaText(storageMmceChoices[choice].label));
+  } else if (index == STORAGE_MMCE_CARD_ROW || index == STORAGE_MMCE_CHANNEL_ROW) {
+    int card = index == STORAGE_MMCE_CARD_ROW;
+    snprintf(name, nameSize, "%s", lunaText(card ? "Shared Card Number" : "Shared Card Channel"));
+    unsigned value = card ? settings->mmceCard : settings->mmceChannel;
+    if (value) snprintf(detail, detailSize, "%u", value);
+    else snprintf(detail, detailSize, "%s", lunaText("Invalid"));
   } else if (source >= 0) {
     ModeType mode = storageSourceMode(source);
     snprintf(name, nameSize, "%s", storageSourceName(source));
@@ -2646,7 +2678,8 @@ static void storageSubmenuDraw(void *context, float opacity) {
   int line = getFontLineHeight(), step = line + line / 3;
   int top = storageY(127), bottom = storageY(370);
   int visible = uiMenuVisibleRows(1 + (bottom - top - line) / step);
-  int first = uiMenuFirstRow(editor->selector.first, visible, editor->selected, STORAGE_MENU_ROWS);
+  int rows = storageRowCount(&editor->settings);
+  int first = uiMenuFirstRow(editor->selector.first, visible, editor->selected, rows);
   uint64_t ink = storageInk(HeaderTextColor, opacity);
   uint64_t bright = storageInk(GS_SETREG_RGBA(0xF0, 0xFA, 0xFF, 0x80), opacity);
   drawTextWindow(left, storageY(22), right, storageY(22) + line, 6, ink,
@@ -2663,7 +2696,7 @@ static void storageSubmenuDraw(void *context, float opacity) {
                                 top + (editor->selected - first) * step);
   uiCubeSubmenuFocusDraw(left-4,focusY-1,right-10,focusY+line+2,opacity);
   int detailWidth=0,maxLabel=0;
-  for(int index=first;index<STORAGE_MENU_ROWS&&index<first+visible;index++) {
+  for(int index=first;index<rows&&index<first+visible;index++) {
     char name[PATH_MAX+3],detail[32];
     storageRow(index,name,sizeof(name),detail,sizeof(detail),&editor->settings);
     int width=(int)ceilf(getLineDrawWidth(name));if(width>maxLabel)maxLabel=width;
@@ -2673,7 +2706,7 @@ static void storageSubmenuDraw(void *context, float opacity) {
   int maximum=content-maxLabel-16;if(maximum<content/2)maximum=content/2;
   if(detailWidth>maximum)detailWidth=maximum;
   int detailLeft=right-12-detailWidth;
-  for (int index = first; index < STORAGE_MENU_ROWS && index < first + visible; index++) {
+  for (int index = first; index < rows && index < first + visible; index++) {
     char name[PATH_MAX + 3], detail[32];
     storageRow(index, name, sizeof(name), detail, sizeof(detail), &editor->settings);
     int nameRight = detailWidth ? detailLeft-16 : right-12;
@@ -2684,9 +2717,16 @@ static void storageSubmenuDraw(void *context, float opacity) {
   }
   if (opacity >= .999f)
     drawListScrollbar(right - 6, top, top + (visible - 1) * step + line,
-                       STORAGE_MENU_ROWS, first, visible, 7);
-  uiCubeMenuHelpDraw(left,storageX(608),ink,editor->selected == STORAGE_MMCE_GAMEID_ROW ?
-      lunaText("Switch cards per game and restore the boot card on IGR.") : editor->status);
+                       rows, first, visible, 7);
+  int row = storageRowId(&editor->settings, editor->selected);
+  const char *help = editor->status;
+  if (row == STORAGE_MMCE_MODE_ROW)
+    help = editor->settings.mmceMode == MMCE_PER_GAME ?
+        lunaText("Switch cards per game and restore the boot card on IGR.") :
+        lunaText("Shared uses slot 1 for PS2 saves and requires IGR.");
+  else if (row == STORAGE_MMCE_CARD_ROW || row == STORAGE_MMCE_CHANNEL_ROW)
+    help = lunaText("Left / Right to change. Use an existing PS2 card.");
+  uiCubeMenuHelpDraw(left, storageX(608), ink, help);
   const ButtonPrompt prompts[] = {{ICON_CROSS, lunaText("Select")},
       {ICON_SQUARE, lunaText("Rescan")}, {ICON_CIRCLE, lunaText("Back")}};
   uiCubeSubmenuFooterDraw(&(PromptBar){NULL,prompts,3},opacity);
@@ -2697,67 +2737,86 @@ static int storageSubmenuInput(void *context, int input) {
   StorageSettings *settings = &editor->settings;
   char *status = editor->status;
   int selected = editor->selected;
-  int source = storageSourceForRow(selected);
-    if (input & PAD_CIRCLE) return LUNA_CUBE_SUBMENU_BACK; // Discard pending edits.
-    if (input & PAD_UP) selected = (selected + STORAGE_MENU_ROWS - 1) % STORAGE_MENU_ROWS;
-    else if (input & PAD_DOWN) selected = (selected + 1) % STORAGE_MENU_ROWS;
-    else if ((input & PAD_CROSS) && selected == STORAGE_MMCE_GAMEID_ROW) {
-      settings->mmceGameID ^= 1;
-      snprintf(status, sizeof(editor->status), lunaText("Choose Apply changes & scan to save your selection."));
-    } else if ((input & PAD_CROSS) && source >= 0) {
-      StorageSettings before = *settings;
-      ModeType mode = storageSourceMode(source);
-      settings->enabled ^= mode;
-      if ((settings->enabled & MODE_MX4SIO) && (settings->enabled & MODE_MMCE)) {
-        settings->enabled &= ~(mode == MODE_MX4SIO ? MODE_MMCE : MODE_MX4SIO);
-        snprintf(status, sizeof(editor->status), lunaText("MX4SIO and MMCE cannot be enabled together."));
-      } else snprintf(status, sizeof(editor->status), lunaText("Choose Apply changes & scan to save your selection."));
-      if (storageRequiredConflict(settings)) {
-        *settings = before;
-        snprintf(status, sizeof(editor->status), lunaText("This conflicts with the device LUNA was started from."));
-      }
-    } else if ((input & PAD_CROSS) && selected == STORAGE_IP_ROW) {
-      char ip[16];
-      snprintf(ip, sizeof(ip), "%s", settings->ip);
-      // The shared keyboard supports digits and dots; an empty value uses IPCONFIG.
-      if (editFileName(lunaText("UDPFS console IP (empty uses IPCONFIG.DAT)"), ip, sizeof(ip), 15)) {
-        if (storageValidIP(ip)) {
-          strcpy(settings->ip, ip);
-          snprintf(status, sizeof(editor->status), lunaText("Apply changes to use this address for scanning and games."));
-        } else snprintf(status, sizeof(editor->status), lunaText("Enter a valid unicast IPv4 address, such as 192.168.1.10."));
-      }
-    } else if ((input & PAD_CROSS) && selected == STORAGE_APPLY_ROW) {
-      if (storageRequiredConflict(settings) || !storageValidSettings(settings)) {
-        snprintf(status, sizeof(editor->status), lunaText("These device settings conflict with the startup device."));
-        return LUNA_CUBE_SUBMENU_STAY;
-      }
-      if (storageNeedsRestart(settings)) {
-        BrowserSelector confirmSelector = {.selected = -1};
-        drawBrowserFrameSelected(lunaText("Restart storage drivers"), lunaText("Apply changes"),
-                         lunaText("LUNA will reopen the library after restarting its drivers."),
-                         PROMPT_TWO(ICON_CROSS, lunaText("Apply"), ICON_CIRCLE, lunaText("Cancel")),
-                         STORAGE_MENU_ROWS, selected, storageRow, settings, &confirmSelector);
-        if (!(waitForInput(PAD_CROSS | PAD_CIRCLE) & PAD_CROSS)) return LUNA_CUBE_SUBMENU_STAY;
-      }
-      if (storageSave(settings)) {
-        snprintf(status, sizeof(editor->status), lunaText("Could not save storage.cfg beside LUNA. Changes were not applied."));
-        return LUNA_CUBE_SUBMENU_STAY;
-      }
-      if (!storageRequest(settings, settings->enabled)) return LUNA_CUBE_SUBMENU_DONE;
-    } else if (((input & PAD_CROSS) && selected == STORAGE_RESCAN_ROW) ||
-               ((input & PAD_SQUARE) && source >= 0)) {
-      if (settings->enabled != STORAGE_SETTINGS.enabled || strcmp(settings->ip, STORAGE_SETTINGS.ip) ||
-          settings->mmceGameID != STORAGE_SETTINGS.mmceGameID) {
-        snprintf(status, sizeof(editor->status), lunaText("Apply changes before rescanning, or go Back to discard them."));
-        return LUNA_CUBE_SUBMENU_STAY;
-      }
-      ModeType scan = selected == STORAGE_RESCAN_ROW ? settings->enabled : storageSourceMode(source);
-      if (!(scan & settings->enabled)) {
-        snprintf(status, sizeof(editor->status), lunaText("Enable this source and apply changes before scanning it."));
-        return LUNA_CUBE_SUBMENU_STAY;
-      }
-      if (!storageRequest(settings, scan)) return LUNA_CUBE_SUBMENU_DONE;
+  int rows = storageRowCount(settings);
+  int row = storageRowId(settings, selected);
+  int source = storageSourceForRow(row);
+  if (input & PAD_CIRCLE) return LUNA_CUBE_SUBMENU_BACK; // Discard pending edits.
+  if (input & PAD_UP) selected = (selected + rows - 1) % rows;
+  else if (input & PAD_DOWN) selected = (selected + 1) % rows;
+  else if ((input & (PAD_CROSS | PAD_LEFT | PAD_RIGHT)) &&
+           row >= STORAGE_MMCE_MODE_ROW && row <= STORAGE_MMCE_CHANNEL_ROW) {
+    int delta = (input & PAD_LEFT) ? -1 : 1;
+    if (row == STORAGE_MMCE_MODE_ROW) {
+      int choice = storageMmceChoice(settings->mmceMode);
+      choice = (choice + STORAGE_MMCE_CHOICES + delta) % STORAGE_MMCE_CHOICES;
+      settings->mmceMode = storageMmceChoices[choice].mode;
+      if (!settings->mmceCard) settings->mmceCard = 1;
+    } else {
+      int card = row == STORAGE_MMCE_CARD_ROW;
+      int limit = card ? MMCE_MAX_CARD : MMCE_MAX_CHANNEL;
+      int value = (card ? settings->mmceCard : settings->mmceChannel) + delta;
+      if (value > limit) value = 1;
+      if (value < 1) value = limit;
+      if (card) settings->mmceCard = value;
+      else settings->mmceChannel = value;
     }
+    snprintf(status, sizeof(editor->status), lunaText("Choose Apply changes & scan to save your selection."));
+  } else if ((input & PAD_CROSS) && source >= 0) {
+    StorageSettings before = *settings;
+    ModeType mode = storageSourceMode(source);
+    settings->enabled ^= mode;
+    if ((settings->enabled & MODE_MX4SIO) && (settings->enabled & MODE_MMCE)) {
+      settings->enabled &= ~(mode == MODE_MX4SIO ? MODE_MMCE : MODE_MX4SIO);
+      snprintf(status, sizeof(editor->status), lunaText("MX4SIO and MMCE cannot be enabled together."));
+    } else snprintf(status, sizeof(editor->status), lunaText("Choose Apply changes & scan to save your selection."));
+    if (storageRequiredConflict(settings)) {
+      *settings = before;
+      snprintf(status, sizeof(editor->status), lunaText("This conflicts with the device LUNA was started from."));
+    }
+  } else if ((input & PAD_CROSS) && row == STORAGE_IP_ROW) {
+    char ip[16];
+    snprintf(ip, sizeof(ip), "%s", settings->ip);
+    // The shared keyboard supports digits and dots; an empty value uses IPCONFIG.
+    if (editFileName(lunaText("UDPFS console IP (empty uses IPCONFIG.DAT)"), ip, sizeof(ip), 15)) {
+      if (storageValidIP(ip)) {
+        strcpy(settings->ip, ip);
+        snprintf(status, sizeof(editor->status), lunaText("Apply changes to use this address for scanning and games."));
+      } else snprintf(status, sizeof(editor->status), lunaText("Enter a valid unicast IPv4 address, such as 192.168.1.10."));
+    }
+  } else if ((input & PAD_CROSS) && row == STORAGE_APPLY_ROW) {
+    if (storageRequiredConflict(settings) || !storageValidSettings(settings)) {
+      snprintf(status, sizeof(editor->status), lunaText("These device settings conflict with the startup device."));
+      return LUNA_CUBE_SUBMENU_STAY;
+    }
+    if (storageNeedsRestart(settings)) {
+      BrowserSelector confirmSelector = {.selected = -1};
+      drawBrowserFrameSelected(lunaText("Restart storage drivers"), lunaText("Apply changes"),
+                       lunaText("LUNA will reopen the library after restarting its drivers."),
+                       PROMPT_TWO(ICON_CROSS, lunaText("Apply"), ICON_CIRCLE, lunaText("Cancel")),
+                       rows, selected, storageRow, settings, &confirmSelector);
+      if (!(waitForInput(PAD_CROSS | PAD_CIRCLE) & PAD_CROSS)) return LUNA_CUBE_SUBMENU_STAY;
+    }
+    if (storageSave(settings)) {
+      snprintf(status, sizeof(editor->status), lunaText("Could not save storage.cfg beside LUNA. Changes were not applied."));
+      return LUNA_CUBE_SUBMENU_STAY;
+    }
+    if (!storageRequest(settings, settings->enabled)) return LUNA_CUBE_SUBMENU_DONE;
+  } else if (((input & PAD_CROSS) && row == STORAGE_RESCAN_ROW) ||
+             ((input & PAD_SQUARE) && source >= 0)) {
+    if (settings->enabled != STORAGE_SETTINGS.enabled || strcmp(settings->ip, STORAGE_SETTINGS.ip) ||
+        settings->mmceMode != STORAGE_SETTINGS.mmceMode ||
+        settings->mmceCard != STORAGE_SETTINGS.mmceCard ||
+        settings->mmceChannel != STORAGE_SETTINGS.mmceChannel) {
+      snprintf(status, sizeof(editor->status), lunaText("Apply changes before rescanning, or go Back to discard them."));
+      return LUNA_CUBE_SUBMENU_STAY;
+    }
+    ModeType scan = row == STORAGE_RESCAN_ROW ? settings->enabled : storageSourceMode(source);
+    if (!(scan & settings->enabled)) {
+      snprintf(status, sizeof(editor->status), lunaText("Enable this source and apply changes before scanning it."));
+      return LUNA_CUBE_SUBMENU_STAY;
+    }
+    if (!storageRequest(settings, scan)) return LUNA_CUBE_SUBMENU_DONE;
+  }
   editor->selected = selected;
   return LUNA_CUBE_SUBMENU_STAY;
 }

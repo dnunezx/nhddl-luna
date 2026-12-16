@@ -8,6 +8,7 @@
 #include "opl_logo.h"
 #include "opl_vmc.h"
 #include "common.h"
+#include "storage.h"
 #include "devices/devices.h"
 #include "ui/ambient.h"
 #include "ui/game_options.h"
@@ -45,7 +46,6 @@ _off64_t lseek64(int fd, _off64_t offset, int whence);
 #define OPL_COMPAT_SKIP_VIDEOS 0x0002
 #define OPL_COMPAT_DVD_DL 0x0004
 #define OPL_COMPAT_ACCURATE_READS 0x0008
-#define OPL_COMPAT_DISABLE_IGR 0x0020
 #define OPL_COMPAT_ENABLE_POFF 0x0100
 #define OPL_COMPAT_IOP_POFF 0x80000000u
 #define OPL_COMPAT_MMCE_SHIFT 29 // Match COMPAT_LUNA_MMCE_* in OPL ee_core.h.
@@ -376,8 +376,7 @@ static int validateCore(void) {
 }
 
 // These two kernel patterns and replacements are from OPL src/system.c.
-static int patchKernel(void *entry, void *storageEnd, void **eeloadCopy,
-                       void **initUserMemory) {
+static int locateKernelPatches(void **eeloadCopy, void **initUserMemory) {
   static const uint32_t eeloadPattern[] = {
       0x8FA30010, 0x0240302D, 0x8FA50014, 0x8C67000C, 0x18E00009};
   uint32_t *eeload = NULL, *memory = NULL;
@@ -390,18 +389,23 @@ static int patchKernel(void *entry, void *storageEnd, void **eeloadCopy,
         (p[1] & 0xfc000000) == 0x0c000000 && p[2] == 0x34842000)
       memory = p;
   }
-  if (eeload && memory) {
-    eeload[1] = 0x3C120000 | ((uint32_t)entry >> 16);
-    eeload[2] = 0x36520000 | ((uint32_t)entry & 0xffff);
-    eeload[3] = 0x24070000;
-    memory[0] = 0x3c040000 | ((uint32_t)storageEnd >> 16);
-    memory[2] = 0x34840000 | ((uint32_t)storageEnd & 0xffff);
-  }
   ee_kmode_exit();
   EI();
   *eeloadCopy = eeload;
   *initUserMemory = memory;
   return eeload && memory ? 0 : -ENOTSUP;
+}
+
+static void patchKernel(void *entry, void *storageEnd, uint32_t *eeload, uint32_t *memory) {
+  DI();
+  ee_kmode_enter();
+  eeload[1] = 0x3C120000 | ((uint32_t)entry >> 16);
+  eeload[2] = 0x36520000 | ((uint32_t)entry & 0xffff);
+  eeload[3] = 0x24070000;
+  memory[0] = 0x3c040000 | ((uint32_t)storageEnd >> 16);
+  memory[2] = 0x34840000 | ((uint32_t)storageEnd & 0xffff);
+  ee_kmode_exit();
+  EI();
 }
 
 static void prepareOplGsm(ArgumentList *arguments, OplEeCoreConfig *config) {
@@ -594,8 +598,7 @@ int launchOplTitle(Target *target, ArgumentList *arguments, const char *cheatPay
   GetOsdConfigParam(&config->CustomOSDConfigParam);
   prepareOplGsm(arguments, config);
 
-  result = patchKernel((void *)elf->entry, storageEnd,
-                       &config->eeloadCopy, &config->initUserMemory);
+  result = locateKernelPatches(&config->eeloadCopy, &config->initUserMemory);
   if (result) {
     free(ioprp);
     freePayloads();
@@ -604,10 +607,19 @@ int launchOplTitle(Target *target, ArgumentList *arguments, const char *cheatPay
 
   // Commit the handoff only after all checks that can fall back to Neutrino.
   // Preserve LUNA's libkernel region above OPL_CLEAR_END during installation.
-  (void)quickPlayExport(target);
+  int replayError = quickPlayExport(target);
   ambientStop();
-  // All runtime files are in RAM, including those read from the boot card.
-  config->_CompatMask |= mmceMountVMC(target->id, !(compat & OPL_COMPAT_DISABLE_IGR)) << OPL_COMPAT_MMCE_SHIFT;
+  // All runtime files are in RAM. Never fall through to Neutrino after an
+  // attempted switch, and leave the kernel untouched until it succeeds.
+  if (STORAGE_SETTINGS.mmceMode == MMCE_SHARED) {
+    if (replayError) mmceLaunchError("Could not write RePlay to the Boot Card.");
+    if (compat & OPL_COMPAT_DISABLE_IGR) mmceLaunchError("Shared requires IGR.");
+    mmceMountShared();
+    config->_CompatMask |= 1u << OPL_COMPAT_MMCE_SHIFT;
+  } else {
+    config->_CompatMask |= mmceMountVMC(target->id, !(compat & OPL_COMPAT_DISABLE_IGR)) << OPL_COMPAT_MMCE_SHIFT;
+  }
+  patchKernel((void *)elf->entry, storageEnd, config->eeloadCopy, config->initUserMemory);
   memset((void *)OPL_CORE_START, 0, OPL_CLEAR_END - OPL_CORE_START);
   for (int i = 0; i < moduleCount; i++) {
     memcpy((void *)moduleAddresses[i], data[i], sizes[i]);

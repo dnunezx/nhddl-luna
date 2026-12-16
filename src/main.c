@@ -24,7 +24,6 @@
 #include "ui/view_state.h"
 #include <ctype.h>
 #include <debug.h>
-#include <fcntl.h>
 #include <kernel.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +70,19 @@ void parseArgv(int argc, char *argv[]);
 ModeType parseFilename(const char *path);
 // Tries to load IPCONFIG.DAT from memory card
 int parseIPConfig(void);
+
+// Resolve once per library entry so the soundtrack, covers and selection agree.
+static Target *startupTarget(TargetList *titles) {
+  char path[PATH_MAX + 1];
+  if (titles->first && !getLastLaunchedTitle(path, sizeof(path))) {
+    for (Target *t = titles->first; t; t = t->next) {
+      int offset = getRelativePathIdx(t->fullPath);
+      if (!strcmp(path, t->fullPath + (offset < 0 ? 0 : offset)))
+        return t;
+    }
+  }
+  return titles->first;
+}
 
 int main(int argc, char *argv[]) {
   const char *favoriteSelection = NULL;
@@ -149,7 +161,13 @@ int main(int argc, char *argv[]) {
     Target *target = quickPlayFindTarget(titles);
     if (target) {
       ArgumentList *arguments = loadLaunchArgumentLists(target);
-      if (arguments && !uiVmcCheckPs2(target, arguments)) {
+      if (arguments && STORAGE_SETTINGS.mmceMode == MMCE_SHARED) {
+        stopUISplashThread();
+        splashStopped = 1;
+        initPad();
+        if (uiLaunchTitleWithCheats(target, arguments, NULL) < 0) goto fail;
+        closePad();
+      } else if (arguments && !uiVmcCheckPs2(target, arguments)) {
         stopUISplashThread();
         splashStopped = 1;
         launchTitle(target, arguments);
@@ -162,66 +180,60 @@ int main(int argc, char *argv[]) {
   (void)ChangeThreadPriority(GetThreadId(), 0x20);
 
   int preparedCollectionIdx = -1;
+  Target *initial = startupTarget(titles);
+  UILibraryView startupView = UI_VIEW_CLASSIC;
   // Start the soundtrack as soon as the library drive is ready, while the
   // splash is still visible. Use the restored title for its audio preference.
-  if (titles->total > 0) {
-    Target *audioTarget = titles->first;
-    char lastAudioTitle[PATH_MAX + 1];
-    if (!getLastLaunchedTitle(lastAudioTitle, sizeof(lastAudioTitle))) {
-      for (Target *candidate = titles->first; candidate != NULL;
-           candidate = candidate->next) {
-        int relative = getRelativePathIdx(candidate->fullPath);
-        if (relative < 0)
-          relative = 0;
-        if (!strcmp(lastAudioTitle, candidate->fullPath + relative)) {
-          audioTarget = candidate;
-          break;
-        }
-      }
-    }
+  if (initial) {
     LunaAppearance startupAppearance;
-    loadAppearance(audioTarget,&startupAppearance);
-    lunaAnimationApply(&startupAppearance.animations,uiNowMs());
-    ambientStart(loadAmbientSoundEnabled(audioTarget));
+    loadAppearance(initial, &startupAppearance);
+    lunaAnimationApply(&startupAppearance.animations, uiNowMs());
+    ambientStart(startupAppearance.ambientSound);
 
-    UILibraryView startupView = loadStartupLibraryView(audioTarget);
-    uint32_t enabledViews = loadEnabledLibraryViews(audioTarget);
+    startupView = loadStartupLibraryView(initial);
+    uint32_t enabledViews = startupAppearance.enabledViews;
     if (!(enabledViews & (1U << startupView)))
       startupView = lunaNavNextView(startupView, enabledViews);
     if (!splashStopped && lunaNavIsCollection(startupView) &&
-        loadLastGameMode(audioTarget) == TARGET_ALL) {
+        loadLastGameMode(initial) == TARGET_ALL) {
       // Prepare the current cover and six upcoming games behind the splash.
       setCollectionArtForeground(1);
-      preparedCollectionIdx = audioTarget->idx;
+      preparedCollectionIdx = initial->idx;
       refreshCollectionCovers(titles, preparedCollectionIdx, -1);
-      while (!collectionCoversReady(titles, preparedCollectionIdx)) {
+      for (;;) {
         serviceCollectionEntryCovers(titles, preparedCollectionIdx);
-        usleep(16000);
+        if (collectionCoversReady(titles, preparedCollectionIdx)) break;
+        // The splash has its own frame clock. Yield while the higher-priority
+        // workers read artwork without adding a frame of sleep to each batch.
+        usleep(1000);
       }
     }
   }
 
   if (!splashStopped) stopUISplashThread();
   for (;;) {
-    res = uiLoop(titles, preparedCollectionIdx);
+    res = uiLoop(titles, initial, startupView, preparedCollectionIdx);
     if (res == LUNA_DISPLAY_UI_REFRESH) {
       if (uiDisplayApplyRequest()) { res = -1; break; }
-      preparedCollectionIdx = -1;
-      continue;
+    } else if (res == STORAGE_UI_REFRESH) {
+      // uiLoop retained the display, stopped audio/art workers and closed input.
+      if ((res = startSplashScreen()) < 0) {
+        init_scr();
+        logString("ERROR: Could not start storage scan screen: %d\n", res);
+        goto fail;
+      }
+      TargetList *updated = storageRefresh(titles);
+      if (updated) titles = updated;
+      else uiSplashError(lunaText("Scan could not finish. Previous library kept.\n"));
+      stopUISplashThread();
+      if (titles->total) ambientStart(loadAmbientSoundEnabled(titles->first));
+    } else {
+      break;
     }
-    if (res != STORAGE_UI_REFRESH) break;
-    // uiLoop retained the display, stopped audio/art workers and closed input.
-    if ((res = startSplashScreen()) < 0) {
-      init_scr();
-      logString("ERROR: Could not start storage scan screen: %d\n", res);
-      goto fail;
-    }
-    TargetList *updated = storageRefresh(titles);
-    if (updated) titles = updated;
-    else uiSplashError(lunaText("Scan could not finish. Previous library kept.\n"));
-    stopUISplashThread();
+    // A rescan can replace the entire list, including the previous selection.
+    initial = startupTarget(titles);
+    startupView = initial ? loadStartupLibraryView(initial) : UI_VIEW_CLASSIC;
     preparedCollectionIdx = -1;
-    if (titles->total) ambientStart(loadAmbientSoundEnabled(titles->first));
   }
   if (res) {
     init_scr();
@@ -251,8 +263,6 @@ int initDevices() {
   if ((res < 0)) {
     uiSplashError(lunaText("Failed to initialize devices\n"));
     return -EIO;
-  }
-  if (!res) {
   }
   return 0;
 }
@@ -442,37 +452,29 @@ void parseArgv(int argc, char *argv[]) {
 // Loads NHDDL options from optionsFile
 int loadOptions(char *cwdPath) {
   char lineBuffer[PATH_MAX + sizeof(legacyRootFallbackPath) + 1];
-  if (cwdPath[0] != '\0') {
-    // If path is valid, try it
-    strcpy(lineBuffer, cwdPath);
-    strcat(lineBuffer, optionsFile);
-    if (tryFile(lineBuffer)) {
-      strcpy(lineBuffer, cwdPath);
-      strcat(lineBuffer, legacyOptionsFile);
-    }
-    if (tryFile(lineBuffer)) {
-      char *mountpoint = strchr(lineBuffer, '/');
-      if (mountpoint) {
-        *mountpoint = '\0';
-        strcat(lineBuffer, rootFallbackPath);
-        if (tryFile(lineBuffer)) {
-          *strchr(lineBuffer, '/') = '\0';
-          strcat(lineBuffer, legacyRootFallbackPath);
-          if (tryFile(lineBuffer))
-            return -ENOENT;
-        }
-      } else
-        return -ENOENT;
-    }
-  } else
-    return -ENOENT;
-
-  // Load NHDDL options file into ArgumentList
+  if (!cwdPath || !*cwdPath) return -ENOENT;
   ArgumentList *options = calloc(1, sizeof(ArgumentList));
-  if (loadArgumentList(options, NULL, lineBuffer)) {
-    // Else, fail
+  if (!options) return -ENOMEM;
+
+  // Open each candidate only once. A parse failure must not select an older file.
+  const char *files[] = {optionsFile, legacyOptionsFile, rootFallbackPath, legacyRootFallbackPath};
+  const char *slash = strchr(cwdPath, '/');
+  int result = -ENOENT;
+  for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+    if (i >= 2 && !slash) break;
+    size_t prefix = i < 2 ? strlen(cwdPath) : (size_t)(slash - cwdPath);
+    if (prefix >= sizeof(lineBuffer) - strlen(files[i])) {
+      result = -ENAMETOOLONG;
+      break;
+    }
+    memcpy(lineBuffer, cwdPath, prefix);
+    strcpy(lineBuffer + prefix, files[i]);
+    result = loadArgumentList(options, NULL, lineBuffer);
+    if (result != -ENOENT) break;
+  }
+  if (result) {
     freeArgumentList(options);
-    return -ENOENT;
+    return result;
   }
 
   // Parse the list into Options
@@ -521,18 +523,11 @@ ModeType guessDeviceType(const char *path) {
   return MODE_NONE;
 }
 
-int probePath(char *filePath, int probeAttempts) {
-  // Wait for IOP to initialize device driver
-  int res = 0;
-  for (int attempts = 0; attempts < probeAttempts; attempts++) {
-    res = open(filePath, O_RDONLY);
-    if (res >= 0) {
-      close(res);
-      return 0;
-    }
-    sleep(1);
+static void probePath(char *filePath, int probeAttempts) {
+  for (int i = 0; i < probeAttempts; ++i) {
+    if (i) sleep(1);
+    if (!tryFile(filePath)) return;
   }
-  return res;
 }
 
 // Attempts to detect root device and load device drivers required for accessing CWD
@@ -597,10 +592,15 @@ char *resolveRootDevice(char *argv0) {
         // Keep MX4SIO boot support as a separate, clean-driver fallback.
         initStorageModules(MODE_MX4SIO, 1);
       }
-      for (int i = 0; i < 10; i++) {
-        result[4] = '0' + (originalIndex - '0' + i) % 10;
-        if (!probePath(result, 2)) {
-          return result;
+      // Give the supplied volume its original retry before considering copies
+      // elsewhere. Renumbered volumes share the wait between probe rounds.
+      result[4] = originalIndex;
+      if (!tryFile(result)) return result;
+      for (int round = 0; round < 2; ++round) {
+        sleep(1);
+        for (int i = 0; i < 10; ++i) {
+          result[4] = '0' + (originalIndex - '0' + i) % 10;
+          if (!tryFile(result)) return result;
         }
       }
     }

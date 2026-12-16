@@ -8,10 +8,15 @@
 #define STORAGE_SUPPORTED (MODE_ATA | MODE_HDL | MODE_USB | MODE_MX4SIO | MODE_MMCE | MODE_ILINK | MODE_UDPFS)
 #define STORAGE_UI_REFRESH 2
 enum { LUNA_PS1_SLOT1_VIRTUAL, LUNA_PS1_SLOT1_PHYSICAL, LUNA_PS1_SLOT1_MMCE, LUNA_PS1_SLOT1_DEFAULT };
+enum { MMCE_DISABLED, MMCE_SHARED, MMCE_PER_GAME };
+#define MMCE_MAX_CARD 65534
+#define MMCE_MAX_CHANNEL 255
 typedef struct {
   ModeType enabled;
   char ip[16];
-  int mmceGameID;
+  unsigned short mmceCard;
+  unsigned char mmceChannel;
+  unsigned char mmceMode;
   unsigned ps1CardDefault;
   unsigned ps2VirtualCards;
 } StorageSettings;

@@ -172,7 +172,12 @@ int quickPlayExport(Target *target) {
     strcpy(header.relativePath, target->fullPath + relative);
     snprintf(header.title, sizeof(header.title), "%s",
              target->name && target->name[0] ? target->name : target->id);
-    uint8_t *payload = readCover(target);
+    const struct DeviceMapEntry *artDevice = target->device->metadev ?
+        target->device->metadev : target->device;
+    if (slot >= 0 && artDevice->mode == MODE_ATA &&
+        artDevice->index < ROCKET_QUICK_PLAY_ATA_DRIVE_COUNT)
+      header.coverAtaDrive = artDevice->index + 1;
+    uint8_t *payload = header.coverAtaDrive ? NULL : readCover(target);
     if (payload) {
       header.flags |= ROCKET_QUICK_PLAY_COVER;
       header.payloadBytes = ROCKET_QUICK_PLAY_PIXELS;

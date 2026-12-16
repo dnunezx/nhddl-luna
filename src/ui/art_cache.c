@@ -725,29 +725,22 @@ static void featherPSBBNCoverEdges(GSTEXTURE *texture) {
   if (pixels == NULL || featherWidth < 2)
     return;
 
-  for (int y = 0; y < texture->Height; y++) {
-    int edgeY = y;
-    if (texture->Height - 1 - y < edgeY)
-      edgeY = texture->Height - 1 - y;
-
-    for (int x = 0; x < texture->Width; x++) {
-      int edgeDistance = x;
-      int inverseAlpha;
-      int progress;
-      int feather;
-
-      if (texture->Width - 1 - x < edgeDistance)
-        edgeDistance = texture->Width - 1 - x;
-      if (edgeY < edgeDistance)
-        edgeDistance = edgeY;
-      if (edgeDistance >= featherWidth)
-        continue;
-
-      // Smoothstep avoids a visible straight threshold at the inside edge.
-      progress = edgeDistance * 1000 / featherWidth;
-      feather = (int)(((int64_t)progress * progress * (3000 - 2 * progress)) / 1000000LL);
-      inverseAlpha = pixels[y * texture->Width + x].a;
-      pixels[y * texture->Width + x].a = 128 - (((128 - inverseAlpha) * feather) / 1000);
+  // Each inset rectangle has one smoothstep weight. Visit each edge pixel
+  // once, skipping both the opaque interior and the already processed corners.
+  int width = texture->Width, height = texture->Height;
+  for (int d = 0; d < featherWidth; ++d) {
+    int progress = d * 1000 / featherWidth;
+    int feather = progress * progress * (3000 - 2 * progress) / 1000000;
+    PSBBNPixel *top = pixels + d * width;
+    PSBBNPixel *bottom = pixels + (height - 1 - d) * width;
+    for (int x = d; x < width - d; ++x) {
+      top[x].a = 128 - (128 - top[x].a) * feather / 1000;
+      bottom[x].a = 128 - (128 - bottom[x].a) * feather / 1000;
+    }
+    for (PSBBNPixel *row = top + width; row < bottom; row += width) {
+      int right = width - 1 - d;
+      row[d].a = 128 - (128 - row[d].a) * feather / 1000;
+      row[right].a = 128 - (128 - row[right].a) * feather / 1000;
     }
   }
 }
@@ -848,7 +841,28 @@ static int fitScrollArtToVram(GSTEXTURE *texture, int kind) {
 
 static PSBBNPixel *createPSBBNThumbnail(const PSBBNPixel *source, int width, int height,
                                       int size) {
-  return createArtThumbnail(source, width, height, size, size);
+  if (width != size * 2 || height != size * 2)
+    return createArtThumbnail(source, width, height, size, size);
+
+  // The common 256 -> 128 -> 64 chain always has four samples per pixel.
+  // Keep the same integer truncation as the general area filter.
+  size_t bytes = gsKit_texture_size(size, size, GS_PSM_CT32);
+  PSBBNPixel *thumbnail = memalign(128, bytes);
+  if (!thumbnail) return NULL;
+  size_t used = (size_t)size * size * sizeof(*thumbnail);
+  if (bytes > used) memset((uint8_t *)thumbnail + used, 0, bytes - used);
+  for (int y = 0; y < size; ++y) {
+    const PSBBNPixel *a = source + 2 * y * width;
+    const PSBBNPixel *b = a + width;
+    PSBBNPixel *out = thumbnail + y * size;
+    for (int x = 0; x < size; ++x, a += 2, b += 2) {
+      out[x].r = (a[0].r + a[1].r + b[0].r + b[1].r) >> 2;
+      out[x].g = (a[0].g + a[1].g + b[0].g + b[1].g) >> 2;
+      out[x].b = (a[0].b + a[1].b + b[0].b + b[1].b) >> 2;
+      out[x].a = (a[0].a + a[1].a + b[0].a + b[1].a) >> 2;
+    }
+  }
+  return thumbnail;
 }
 
 // Keep the source aspect in every cached case thumbnail. Style changes then

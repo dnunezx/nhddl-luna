@@ -63,7 +63,6 @@
 #define COLLECTION_PRELOAD_IDLE_MS 250
 
 void closeUI();
-int uiLoop(TargetList *titles, int preparedCollectionIdx);
 void uiSplashThread();
 
 GSGLOBAL *gsGlobal;
@@ -341,7 +340,7 @@ void closeUI() {
 // Main UI loop. Displays the target list.
 #include "options_library.inc"
 
-int uiLoop(TargetList *titles, int preparedCollectionIdx) {
+int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int preparedCollectionIdx) {
   int res = 0;
   uint8_t *favoriteFlags = NULL;
   uint8_t *allFavoriteFlags = NULL;
@@ -413,7 +412,6 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
   uint32_t classicArtDueMs = 0;
   LunaNavRepeatState classicRepeat = {0};
   LunaScrollFast scrollFast = {0};
-  UILibraryView view = UI_VIEW_CLASSIC;
   int entryView = -1;
   int entryPending = 0;
   int collectionFavoritesEntry = 0;
@@ -424,37 +422,10 @@ int uiLoop(TargetList *titles, int preparedCollectionIdx) {
   uint32_t entryStartMs = 0;
   uint32_t entryDurationMs = LIBRARY_VIEW_ENTRY_MS;
   int caseViewSwitchPending = 0;
-  Target *curTarget = titles->first;
-
-  // Get last launched title and find it in the target list
-  char *lastTitle = calloc(sizeof(char), PATH_MAX + 1);
-  if (!getLastLaunchedTitle(lastTitle, PATH_MAX + 1)) {
-    int mountpointLen;
-    while (curTarget != NULL) {
-      // Compare paths without the mountpoint
-      mountpointLen = getRelativePathIdx(curTarget->fullPath);
-      if (mountpointLen == -1)
-        mountpointLen = 0;
-
-      if (!strcmp(lastTitle, &curTarget->fullPath[mountpointLen])) {
-        selectedTitleIdx = curTarget->idx;
-        break;
-      }
-      curTarget = curTarget->next;
-    }
-    // Reinitialize target if last launched title couldn't be loaded
-    if (curTarget == NULL) {
-      curTarget = titles->first;
-    }
-  }
-  free(lastTitle);
-  view = loadStartupLibraryView(curTarget);
   int restoredView = view;
   int restoredIdx = storageRestoreSelection(titles, &restoredView);
-  if (restoredIdx >= 0) {
-    selectedTitleIdx = restoredIdx;
+  if (restoredIdx >= 0)
     curTarget = getTargetByIdx(titles, restoredIdx);
-  }
   view = (UILibraryView)restoredView;
 #ifdef LUNA_ENABLE_PSXCORE
   if (!libraryPlatformFilterLoaded) {

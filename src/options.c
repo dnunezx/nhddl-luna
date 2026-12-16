@@ -859,7 +859,7 @@ void replaceArgument(Argument *dst, Argument *src) {
 
 // Creates new Argument with passed argName and value.
 // Copies both argName and value
-Argument *newArgument(const char *argName, char *value) {
+Argument *newArgument(const char *argName, const char *value) {
   Argument *arg = malloc(sizeof(Argument));
   arg->isDisabled = 0;
   arg->isGlobal = 0;

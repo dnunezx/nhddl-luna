@@ -128,10 +128,13 @@ int initBDMDevices(int deviceIdx) {
     deviceIdx++;
     deviceCount++;
 
-    // A PS2 has one internal ATA drive. In ATA-only mode there cannot be a
-    // second HDD library device, so do not spend two seconds probing mass1:.
-    if ((LAUNCHER_OPTIONS.mode & MODE_BDM) == MODE_ATA && deviceModeMap[deviceIdx - 1].mode == MODE_ATA)
-      break;
+    // HDL shares the internal ATA drive and is discovered separately on hdd0:.
+    // Check for additional mounted volumes without waiting for another drive.
+    if (deviceModeMap[deviceIdx - 1].mode == MODE_ATA) {
+      ModeType modes = LAUNCHER_OPTIONS.mode & MODE_BDM;
+      if (modes == MODE_ATA) break;
+      if (modes == (MODE_ATA | MODE_HDL)) delayAttempts = 0;
+    }
   }
 
   return deviceCount;

@@ -10,6 +10,7 @@
 #define ROCKET_QUICK_PLAY_GAME 1u
 #define ROCKET_QUICK_PLAY_COVER 2u
 #define ROCKET_QUICK_PLAY_SAMPLE_RECORD 4u
+#define ROCKET_QUICK_PLAY_ATA_DRIVE_COUNT 2u
 typedef struct {
   uint32_t magic;
   uint16_t version,headerBytes;
@@ -17,7 +18,8 @@ typedef struct {
   uint16_t width,height;
   uint32_t headerHash;
   char titleId[16],title[96],relativePath[256];
-  uint8_t reserved[112];
+  uint8_t coverAtaDrive; // 0 for no disk artwork, otherwise the ATA drive number plus 1
+  uint8_t reserved[111];
 } RocketQuickPlay;
 typedef char RocketQuickPlaySizeCheck[sizeof(RocketQuickPlay)==512?1:-1];
 static inline uint32_t rocketQuickPlayHash(const void *data,size_t size) {

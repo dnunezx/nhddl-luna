@@ -28,6 +28,7 @@ void launchTitleWithProgress(Target *target, ArgumentList *arguments,
 void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
                                   const char *payload,
                                   LaunchProgressCallback progress, void *userdata);
+const char *sharedLaunchProblem(Target *target, ArgumentList *arguments);
 int launchTitleArgumentsFit(Target *target, ArgumentList *arguments, const char *payload);
 // Mutually exclusive launchers share the resident argument buffer.
 void *lunaElfLaunchWorkspace(size_t bytes);
