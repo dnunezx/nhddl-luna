@@ -68,8 +68,7 @@ const char *sharedLaunchProblem(Target *target, ArgumentList *arguments) {
     return "Disable MX4SIO before using MMCE Shared.";
   for (Argument *a = arguments->first; a; a = a->next) {
     if (a->isDisabled) continue;
-    if ((!strcmp(a->arg, "mc0") || !strcmp(a->arg, "mc1")) &&
-        a->value && *a->value && strcmp(a->value, "no"))
+    if (isPS2FileCard(a))
       return "MMCE Shared requires physical PS2 cards. Disable file VMCs.";
   }
   if (useOpl(target, arguments)) {

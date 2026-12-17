@@ -32,6 +32,7 @@ ModeType storageSourceMode(int index);
 const char *storageSourceName(int index);
 int storageValidIP(const char *ip);
 int storageValidSettings(const StorageSettings *settings);
+int storageCardConflict(const StorageSettings *settings);
 void storageConfigure(const char *directory, ModeType defaults, ModeType required,
                       int useSavedSources);
 int storageSave(const StorageSettings *settings);

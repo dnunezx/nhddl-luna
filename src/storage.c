@@ -227,8 +227,14 @@ void storageConfigure(const char *directory, ModeType defaults, ModeType require
   snprintf(LAUNCHER_OPTIONS.udpfsIp, sizeof(LAUNCHER_OPTIONS.udpfsIp), "%s", STORAGE_SETTINGS.ip);
 }
 
+// Keep legacy conflicts readable so either preference can be corrected in the UI.
+int storageCardConflict(const StorageSettings *settings) {
+  return settings->mmceMode == MMCE_SHARED && settings->ps2VirtualCards;
+}
+
 int storageSave(const StorageSettings *settings) {
-  if (!storageValidSettings(settings) || storageRequiredConflict(settings)) return -EINVAL;
+  if (!storageValidSettings(settings) || storageRequiredConflict(settings) ||
+      storageCardConflict(settings)) return -EINVAL;
   if (!settingsPath[0]) return -EROFS;
   char temp[PATH_MAX + 8];
   snprintf(temp, sizeof(temp), "%s.tmp", settingsPath);

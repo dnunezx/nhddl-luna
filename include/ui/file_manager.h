@@ -7,6 +7,7 @@
 int uiMainMenuLoop(int hasLibrary, Target *target);
 #include "ui/game_options.h"
 void uiVmcSetLibrary(TargetList *library);
+#define UI_PS2_VMC_SHARED_HELP "Turn off MMCE Shared in Storage Devices to use PS2 virtual cards."
 // Game Options supplies its live backdrop while a nested picker is open.
 void uiFileManagerSetBackdrop(void (*draw)(void *), void *context);
 // Opt in only while Game Options owns the active crystal page; NULL on return.

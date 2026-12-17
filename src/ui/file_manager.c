@@ -2720,7 +2720,9 @@ static void storageSubmenuDraw(void *context, float opacity) {
                        rows, first, visible, 7);
   int row = storageRowId(&editor->settings, editor->selected);
   const char *help = editor->status;
-  if (row == STORAGE_MMCE_MODE_ROW)
+  if (row == STORAGE_MMCE_MODE_ROW && storageCardConflict(&editor->settings))
+    help = lunaText("MMCE Shared needs physical PS2 cards. Select Physical cards in Defaults.");
+  else if (row == STORAGE_MMCE_MODE_ROW)
     help = editor->settings.mmceMode == MMCE_PER_GAME ?
         lunaText("Switch cards per game and restore the boot card on IGR.") :
         lunaText("Shared uses slot 1 for PS2 saves and requires IGR.");
@@ -2732,6 +2734,63 @@ static void storageSubmenuDraw(void *context, float opacity) {
   uiCubeSubmenuFooterDraw(&(PromptBar){NULL,prompts,3},opacity);
 }
 
+static int storageHasChanges(const StorageSettings *settings) {
+  return settings->enabled != STORAGE_SETTINGS.enabled || strcmp(settings->ip, STORAGE_SETTINGS.ip) ||
+         settings->mmceMode != STORAGE_SETTINGS.mmceMode ||
+         settings->mmceCard != STORAGE_SETTINGS.mmceCard ||
+         settings->mmceChannel != STORAGE_SETTINGS.mmceChannel;
+}
+
+static int storageCheckCards(StorageEditor *editor) {
+  StorageSettings *settings = &editor->settings;
+  if (storageCardConflict(settings)) {
+    snprintf(editor->status, sizeof(editor->status), "%s",
+             lunaText("MMCE Shared needs physical PS2 cards. Select Physical cards in Defaults."));
+    return 0;
+  }
+  if (settings->mmceMode != MMCE_SHARED || !vmcLibrary) return 1;
+  Target *conflict = NULL;
+  const char *previous = browserPageSection;
+  uiFileManagerSetPageSection("System Configuration");
+  ps1Busy("Checking PS2 memory cards...");
+  int error = findPS2FileCardConflict(vmcLibrary, settings->enabled, &conflict);
+  if (conflict || error) {
+    static const char *const back[] = {"Back"};
+    ps1Action("Storage Devices", conflict ? conflict->name : "",
+              error ? "Cannot read game settings." :
+              "MMCE Shared needs physical cards. Disable virtual cards in Game Options.", back, 1, 0);
+  }
+  uiFileManagerSetPageSection(previous);
+  return !conflict && !error;
+}
+
+static int storageApply(StorageEditor *editor) {
+  StorageSettings *settings = &editor->settings;
+  char *status = editor->status;
+  int rows = storageRowCount(settings);
+  // Keep any validation or write error visible even when Back came from a card row.
+  editor->selected = rows - 2;
+  if (!storageCheckCards(editor)) return LUNA_CUBE_SUBMENU_STAY;
+  if (storageRequiredConflict(settings) || !storageValidSettings(settings)) {
+    snprintf(status, sizeof(editor->status), lunaText("These device settings conflict with the startup device."));
+    return LUNA_CUBE_SUBMENU_STAY;
+  }
+  if (storageNeedsRestart(settings)) {
+    BrowserSelector confirmSelector = {.selected = -1};
+    drawBrowserFrameSelected(lunaText("Restart storage drivers"), lunaText("Apply changes"),
+                     lunaText("LUNA will reopen the library after restarting its drivers."),
+                     PROMPT_TWO(ICON_CROSS, lunaText("Apply"), ICON_CIRCLE, lunaText("Cancel")),
+                     rows, editor->selected, storageRow, settings, &confirmSelector);
+    if (!(waitForInput(PAD_CROSS | PAD_CIRCLE) & PAD_CROSS)) return LUNA_CUBE_SUBMENU_STAY;
+  }
+  if (storageSave(settings)) {
+    snprintf(status, sizeof(editor->status), lunaText("Could not save storage.cfg beside LUNA. Changes were not applied."));
+    return LUNA_CUBE_SUBMENU_STAY;
+  }
+  if (!storageRequest(settings, settings->enabled)) return LUNA_CUBE_SUBMENU_DONE;
+  return LUNA_CUBE_SUBMENU_STAY;
+}
+
 static int storageSubmenuInput(void *context, int input) {
   StorageEditor *editor = context;
   StorageSettings *settings = &editor->settings;
@@ -2740,7 +2799,18 @@ static int storageSubmenuInput(void *context, int input) {
   int rows = storageRowCount(settings);
   int row = storageRowId(settings, selected);
   int source = storageSourceForRow(row);
-  if (input & PAD_CIRCLE) return LUNA_CUBE_SUBMENU_BACK; // Discard pending edits.
+  if (input & PAD_CIRCLE) {
+    if (!storageHasChanges(settings)) return LUNA_CUBE_SUBMENU_BACK;
+    static const char *const choices[] = {"Apply changes & scan", "Discard", "Continue editing"};
+    const char *previous = browserPageSection;
+    uiFileManagerSetPageSection("System Configuration");
+    int choice = ps1Action("Storage Devices", lunaText("Unsaved storage changes"),
+                           "", choices, 3, 2);
+    uiFileManagerSetPageSection(previous);
+    if (choice == 0) return storageApply(editor);
+    if (choice == 1) return LUNA_CUBE_SUBMENU_BACK;
+    return LUNA_CUBE_SUBMENU_STAY;
+  }
   if (input & PAD_UP) selected = (selected + rows - 1) % rows;
   else if (input & PAD_DOWN) selected = (selected + 1) % rows;
   else if ((input & (PAD_CROSS | PAD_LEFT | PAD_RIGHT)) &&
@@ -2784,29 +2854,10 @@ static int storageSubmenuInput(void *context, int input) {
       } else snprintf(status, sizeof(editor->status), lunaText("Enter a valid unicast IPv4 address, such as 192.168.1.10."));
     }
   } else if ((input & PAD_CROSS) && row == STORAGE_APPLY_ROW) {
-    if (storageRequiredConflict(settings) || !storageValidSettings(settings)) {
-      snprintf(status, sizeof(editor->status), lunaText("These device settings conflict with the startup device."));
-      return LUNA_CUBE_SUBMENU_STAY;
-    }
-    if (storageNeedsRestart(settings)) {
-      BrowserSelector confirmSelector = {.selected = -1};
-      drawBrowserFrameSelected(lunaText("Restart storage drivers"), lunaText("Apply changes"),
-                       lunaText("LUNA will reopen the library after restarting its drivers."),
-                       PROMPT_TWO(ICON_CROSS, lunaText("Apply"), ICON_CIRCLE, lunaText("Cancel")),
-                       rows, selected, storageRow, settings, &confirmSelector);
-      if (!(waitForInput(PAD_CROSS | PAD_CIRCLE) & PAD_CROSS)) return LUNA_CUBE_SUBMENU_STAY;
-    }
-    if (storageSave(settings)) {
-      snprintf(status, sizeof(editor->status), lunaText("Could not save storage.cfg beside LUNA. Changes were not applied."));
-      return LUNA_CUBE_SUBMENU_STAY;
-    }
-    if (!storageRequest(settings, settings->enabled)) return LUNA_CUBE_SUBMENU_DONE;
+    return storageApply(editor);
   } else if (((input & PAD_CROSS) && row == STORAGE_RESCAN_ROW) ||
              ((input & PAD_SQUARE) && source >= 0)) {
-    if (settings->enabled != STORAGE_SETTINGS.enabled || strcmp(settings->ip, STORAGE_SETTINGS.ip) ||
-        settings->mmceMode != STORAGE_SETTINGS.mmceMode ||
-        settings->mmceCard != STORAGE_SETTINGS.mmceCard ||
-        settings->mmceChannel != STORAGE_SETTINGS.mmceChannel) {
+    if (storageHasChanges(settings)) {
       snprintf(status, sizeof(editor->status), lunaText("Apply changes before rescanning, or go Back to discard them."));
       return LUNA_CUBE_SUBMENU_STAY;
     }

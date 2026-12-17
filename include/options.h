@@ -22,6 +22,10 @@ typedef struct Argument {
   struct Argument *next; // Next argument in the list
 } Argument;
 
+// Tests the value even for disabled arguments, so the UI can check before enabling one.
+int isPS2FileCard(const Argument *argument);
+int findPS2FileCardConflict(TargetList *library, ModeType enabled, Target **conflict);
+
 // A linked list of options from config file
 typedef struct {
   int total;       // Total number of arguments

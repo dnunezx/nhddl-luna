@@ -165,6 +165,9 @@ static int vmcGameRow(int index,char *name,size_t nameSize,char *detail,size_t d
   Target **games=context;snprintf(name,nameSize,"%s",games[index]->name);detail[0]=0;(void)detailSize;return 1;
 }
 static int vmcAssignToGame(int platform,const char *path) {
+  if(platform==LUNA_VMC_PS2 && STORAGE_SETTINGS.mmceMode==MMCE_SHARED) {
+    ps1Message(UI_PS2_VMC_SHARED_HELP);return 0;
+  }
   if(!vmcLibrary){ps1Message("Open a game to assign this card.");return 0;}
   Target **games=calloc(vmcLibrary->total?vmcLibrary->total:1,sizeof(*games));if(!games)return 0;
   int count=0;for(Target *t=vmcLibrary->first;t;t=t->next)
@@ -356,11 +359,16 @@ static int vmcSubmenuInput(void *context,int input) {
   }
   return LUNA_CUBE_SUBMENU_STAY;
 }
+static const char *vmcPhysicalOnlyHelp(Target *target) {
+  if(STORAGE_SETTINGS.mmceMode==MMCE_SHARED)return UI_PS2_VMC_SHARED_HELP;
+  return target->device && target->device->mode==MODE_MMCE ? vmcMmceHelp() : NULL;
+}
 static int uiVmcPs2SlotPage(Target *target,ArgumentList *arguments,LunaGameOptions *options,int slot,int *selected) {
   VmcAssignment assignment={.target=target,.arguments=arguments,.options=options,.slot=slot};
-  if(target->device && target->device->mode==MODE_MMCE) {
+  const char *physicalHelp=vmcPhysicalOnlyHelp(target);
+  if(physicalHelp) {
     static const char *const physical[]={"Physical card"};
-    *selected=ps1Action("Virtual Memory Cards",target->name,vmcMmceHelp(),physical,1,0);
+    *selected=ps1Action("Virtual Memory Cards",target->name,physicalHelp,physical,1,0);
     return *selected<0?0:lunaGameOptionsSetVMC(options,arguments,slot,"");
   }
   static const char *const actions[]={"Choose existing cards","Create","Manage card","Physical card"};
@@ -387,9 +395,10 @@ int uiVmcPs2Slot(Target *target,ArgumentList *arguments,LunaGameOptions *options
   return 0;
 }
 static int uiVmcPs2PolicyPage(Target *target,ArgumentList *arguments,LunaGameOptions *options,int *selected) {
-  if(target->device && target->device->mode==MODE_MMCE) {
+  const char *physicalHelp=vmcPhysicalOnlyHelp(target);
+  if(physicalHelp) {
     static const char *const physical[]={"Physical card"};
-    *selected=ps1Action("Card assignment",target->name,vmcMmceHelp(),physical,1,0);
+    *selected=ps1Action("Card assignment",target->name,physicalHelp,physical,1,0);
     return *selected<0?0:lunaGameOptionsSetVMCPair(options,arguments,"","");
   }
   static const char *const choices[]={"Create cards for this game","Choose existing cards","Use shared cards"};

@@ -60,7 +60,8 @@ static void owDescribeRow(OptionsMenuState *s, GameSection section, int row,
   } else if (section == GAME_MEMORY_CARDS) {
     static const char *const labels[]={"VMC slot 1","VMC slot 2","Card assignment","Disable virtual cards"};
     label=labels[row]; value=row<2 ? s->gameOptions.vmcSlotLabel[row] : row==2 ? "" : ">";
-    help=row==2 ? "Create cards for this game, choose existing cards or use shared cards." :
+    help=STORAGE_SETTINGS.mmceMode==MMCE_SHARED && row<3 ? UI_PS2_VMC_SHARED_HELP :
+         row==2 ? "Create cards for this game, choose existing cards or use shared cards." :
          row==3 ? "Use physical cards in both slots for this game." : gameRowDescriptions[LUNA_GAME_VMC_SLOT1+row];
   } else if (section == GAME_CHEATS) {
     if (row==0) { label="Enable cheats"; value=s->cheats.enabled ? "On" : "Off"; }

@@ -664,7 +664,7 @@ static int uiArgumentListLoop(OptionsMenuState *state) {
   ArgumentList *titleArguments=state->titleArguments;
   const LunaCheatSettings *cheats=&state->cheats;
   int selectedArgIdx = 0;
-  int saveError = 0;
+  const char *saveError = NULL;
   int changed = 0;
   Argument *curArgument = titleArguments->first;
   LunaCubePageFocus focus={.selected=-1,.glideMs=110};
@@ -672,7 +672,7 @@ static int uiArgumentListLoop(OptionsMenuState *state) {
     LunaCubePage page={.title="Launch arguments",.sectionTitle="Game Options",
         .subtitle=target->name,.count=titleArguments->total,
         .label=optionsArgumentLabel,.value=optionsArgumentValue,.context=state,
-        .status=saveError?"Could not save game settings":"[G] Inherited from global settings",
+        .status=saveError?saveError:"[G] Inherited from global settings",
         .libraryFooter=1};
     uiCubeHubPageDraw(&page,selectedArgIdx,&focus);
     uiCubeOptionsFooterDraw("Toggle",1);
@@ -687,13 +687,19 @@ static int uiArgumentListLoop(OptionsMenuState *state) {
     }
     if (!curArgument)
       continue;
+    if (input & (PAD_UP | PAD_DOWN)) saveError = NULL;
     if (input & (PAD_CROSS | PAD_CIRCLE)) {
+      if (target->platform == TARGET_PS2 && STORAGE_SETTINGS.mmceMode == MMCE_SHARED &&
+          curArgument->isDisabled && isPS2FileCard(curArgument)) {
+        saveError = UI_PS2_VMC_SHARED_HELP;
+        continue;
+      }
       int oldDisabled = curArgument->isDisabled;
       int oldGlobal = curArgument->isGlobal;
       curArgument->isDisabled = !curArgument->isDisabled;
       if (curArgument->isDisabled)
         curArgument->isGlobal = 0;
-      saveError = updateTitleLaunchArguments(target, titleArguments);
+      saveError = updateTitleLaunchArguments(target, titleArguments) ? "Could not save game settings" : NULL;
       if (saveError) {
         curArgument->isDisabled = oldDisabled;
         curArgument->isGlobal = oldGlobal;

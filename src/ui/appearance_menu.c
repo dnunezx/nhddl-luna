@@ -395,6 +395,9 @@ static const char *defaultsDescription(void *context,int row) {
     return "Default for PS1 slot 1. Physical cards use console slot 2 on single-disc launches.";
   }
 #endif
+  if(row==DEFAULT_PS2_CARDS && STORAGE_SETTINGS.mmceMode==MMCE_SHARED)
+    return storageCardConflict(&STORAGE_SETTINGS) ?
+        "MMCE Shared requires physical PS2 cards. Disable file VMCs." : "MMCE Shared uses physical PS2 cards.";
   if(row==DEFAULT_PS2_CARDS)return "Virtual uses shared cards on supported game drives. Per-game slot choices take priority.";
   return row==DEFAULT_CORE?"Default game core. Each game can override it.":"Default PS2 startup logo. Each game can override it.";
 }
@@ -421,6 +424,10 @@ static void defaultsAdjust(void *context,int row,int direction) {
     else
 #endif
       settings.ps2VirtualCards^=1;
+    if(storageCardConflict(&settings)) {
+      s->error=UI_PS2_VMC_SHARED_HELP;
+      return;
+    }
     s->error=storageSave(&settings)?"Could not save global settings":NULL;
     return;
   }
@@ -447,6 +454,8 @@ static void defaultsSubmenuDraw(void *context,float opacity) {
 static int defaultsSubmenuInput(void *context,int input) {
   DefaultsEditor *state=context;
   if(input&(PAD_CIRCLE|PAD_TRIANGLE|PAD_START))return LUNA_CUBE_SUBMENU_BACK;
+  if((input&(PAD_UP|PAD_DOWN|PAD_L1|PAD_R1)) && state->selected>DEFAULT_STARTUP_VIEW)
+    state->error=NULL;
   if(input&(PAD_UP|PAD_L1))state->selected=(state->selected+DEFAULT_COUNT-1)%DEFAULT_COUNT;
   else if(input&(PAD_DOWN|PAD_R1))state->selected=(state->selected+1)%DEFAULT_COUNT;
   else if(input&(PAD_LEFT|PAD_RIGHT|PAD_CROSS))

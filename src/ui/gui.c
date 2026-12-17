@@ -567,8 +567,8 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
       drawTextWindow(20, headerHeight, gsGlobal->Width - 20,
                      gsGlobal->Height - footerHeight, 6, HeaderTextColor,
                      ALIGN_CENTER, favoritesOnly ?
-                         lunaText("NO FAVORITES IN THIS DISPLAY\nSelect changes favorites; R3 changes platform") :
-                         lunaText("NO GAMES IN THIS DISPLAY\nPress R3 to change platform"));
+                         lunaText("NO FAVORITES IN THIS DISPLAY\nSelect changes favorites; L3 changes platform") :
+                         lunaText("NO GAMES IN THIS DISPLAY\nPress L3 to change platform"));
       goto library_view_drawn;
     }
 

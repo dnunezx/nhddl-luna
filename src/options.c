@@ -929,6 +929,108 @@ void mergeArgumentLists(ArgumentList *list1, ArgumentList *list2) {
   }
 }
 
+int isPS2FileCard(const Argument *argument) {
+  return (!strcmp(argument->arg, "mc0") || !strcmp(argument->arg, "mc1")) &&
+         argument->value && *argument->value && strcmp(argument->value, "no");
+}
+
+static int activeFileCards(ArgumentList *arguments) {
+  int slots = 0;
+  for (Argument *a = arguments->first; a; a = a->next)
+    if (!a->isDisabled && isPS2FileCard(a)) slots |= !strcmp(a->arg, "mc0") ? 1 : 2;
+  return slots;
+}
+
+// Confirm candidates with the same lookup used at launch. A disabled title
+// override still takes priority over a file card inherited from global.yaml.
+static int checkTitleCards(Target *target, int inherited, Target **conflict) {
+  ArgumentList *title = calloc(1, sizeof(*title));
+  if (!title) return -ENOMEM;
+  int result = getTitleLaunchArguments(title, target);
+  if (!result && (activeFileCards(title) ||
+                  ((inherited & 1) && !getArgument(title, "mc0")) ||
+                  ((inherited & 2) && !getArgument(title, "mc1"))))
+    *conflict = target;
+  freeArgumentList(title);
+  return result;
+}
+
+// Most games have no settings file. Enumerate the two config directories
+// once instead of opening and searching both directories for every game.
+static int checkDeviceCards(TargetList *library, struct DeviceMapEntry *device, Target **conflict) {
+  struct DeviceMapEntry *meta = device->metadev ? device->metadev : device;
+  ArgumentList *global = calloc(1, sizeof(*global));
+  if (!global) return -ENOMEM;
+  int result = getGlobalLaunchArguments(global, device);
+  int inherited = activeFileCards(global);
+  freeArgumentList(global);
+  if (result && result != -ENOENT) return result;
+  if (inherited) {
+    for (Target *t = library->first; t; t = t->next) {
+      if (t->platform != TARGET_PS2 || t->device != device) continue;
+      result = checkTitleCards(t, inherited, conflict);
+      if (result || *conflict) return result;
+    }
+    return 0;
+  }
+
+  for (int base = 0; base < 2; ++base) {
+    char path[PATH_MAX + 1];
+    const char *root = base ? LEGACY_BASE_CONFIG_PATH : BASE_CONFIG_PATH;
+    if (buildConfigFilePathAtBase(path, sizeof(path), meta->mountpoint, root, NULL))
+      return -ENAMETOOLONG;
+    DIR *dir = opendir(path);
+    if (!dir) continue;
+    struct dirent *entry;
+    result = 0;
+    while (!result && !*conflict && (entry = readdir(dir))) {
+      const char *name = entry->d_name;
+      size_t n = strlen(name);
+      if (n > 9 && !strcmp(name + n - 9, ".yaml.bak")) n -= 4;
+      if (entry->d_type == DT_DIR || n <= 5 || strncmp(name + n - 5, ".yaml", 5)) continue;
+      int checked = 0;
+      for (Target *t = library->first; t; t = t->next) {
+        if (t->platform != TARGET_PS2 || t->device != device) continue;
+        size_t length = strlen(t->name);
+        if (length > n - 5 || strncmp(name, t->name, length)) continue;
+        if (!checked) {
+          result = buildConfigFilePathAtBase(path, sizeof(path), meta->mountpoint, root, name);
+          if (result) break;
+          ArgumentList *candidate = calloc(1, sizeof(*candidate));
+          if (!candidate) { result = -ENOMEM; break; }
+          result = loadArgumentList(candidate, meta, path);
+          checked = activeFileCards(candidate);
+          freeArgumentList(candidate);
+          if (result || !checked) break;
+        }
+        result = checkTitleCards(t, 0, conflict);
+        if (result || *conflict) break;
+      }
+    }
+    closedir(dir);
+    if (result || *conflict) return result;
+  }
+  return 0;
+}
+
+int findPS2FileCardConflict(TargetList *library, ModeType enabled, Target **conflict) {
+  *conflict = NULL;
+  if (!library) return 0;
+  struct DeviceMapEntry *checked[MAX_DEVICES];
+  int count = 0;
+  for (Target *t = library->first; t; t = t->next) {
+    if (t->platform != TARGET_PS2 || !t->device || !(t->device->mode & enabled)) continue;
+    int i = 0;
+    while (i < count && checked[i] != t->device) ++i;
+    if (i < count) continue;
+    if (count == MAX_DEVICES) return -EOVERFLOW;
+    checked[count++] = t->device;
+    int result = checkDeviceCards(library, t->device, conflict);
+    if (result || *conflict) return result;
+  }
+  return 0;
+}
+
 // Retrieves argument from the list
 Argument *getArgument(ArgumentList *target, const char *argumentName) {
   Argument *arg = target->first;
