@@ -436,7 +436,7 @@ int uiCubeSettingsLoop(int *selected,const char *status,
       LUNA_CUBE_EXIT,LUNA_CUBE_SHUTDOWN};
   const LunaCubeHub hub={.title="System Configuration",.labels=labels,.count=8,
     .submenus=submenus,.submenuCount=6,.confirmRow=7,.confirmText="Power off the console?",
-    .gameOptionsLogo=1,.scrollable=1,.roomierLayout=1};
+    .logo=CUBE_LOGO_SETTINGS,.scrollable=1,.roomierLayout=1};
   int row=uiCubeHubLoop(selected,status,&hub);
   return row<0?LUNA_CUBE_BACK:actions[row];
 }

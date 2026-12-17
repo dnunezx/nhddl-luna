@@ -1,79 +1,41 @@
 /* Appearance categories share the Settings crystals and reversible portals. */
-static const int appearanceCubeCategories[]={AP_THEMES,AP_BACKGROUND,AP_VIEWS,AP_COLORS,AP_TEXT,AP_SOUND,AP_ANIMATIONS};
-#define AP_CUBE_CATEGORIES (sizeof(appearanceCubeCategories)/sizeof(*appearanceCubeCategories))
 typedef struct { AppearanceEditor *editor; int category; } AppearanceCubeCategory;
-static int appearanceWorkspaceEffects(const AppearanceEditor *s) {
-  return s->pending.background==LIBRARY_BACKGROUND_ORBS?4+ORB_SHAPE_PLAYTIME:
-    s->pending.background==LIBRARY_BACKGROUND_SPACE_FLIGHT?2:
-    s->pending.background==LIBRARY_BACKGROUND_NEO?3:0;
+
+static int appearanceOpensProfile(const AppearanceEditor *s,int row) {
+  return s->category==AP_MOTION && !s->animationEditor && (row==AP_CINEMATIC || row==AP_INSTANT);
 }
-static int appearanceWorkspaceRows(AppearanceEditor *s) {
-  return s->category==AP_BACKGROUND?1+appearanceWorkspaceEffects(s):appearanceRowCount(s);
-}
-static const char *appearanceWorkspaceRowText(AppearanceEditor *s,int row,int value) {
-  int category=s->category;
-  if(category==AP_BACKGROUND&&row>0) {s->category=AP_EFFECTS;row--;}
-  const char *text=value?appearanceRowValue(s,row):appearanceRowLabel(s,row);
-  s->category=category;return text;
-}
-static const char *appearanceWorkspaceDescription(void *context,int row) {
-  AppearanceEditor *s=context;
-  if(s->message)return s->message;
-  if(s->category==AP_BACKGROUND&&row==0)return appearanceWorkspaceEffects(s)?
-    "Left / Right chooses a background. Down opens its effects.":
-    "Left / Right chooses a background.";
-  int category=s->category;
-  if(category==AP_BACKGROUND&&row>0) {s->category=AP_EFFECTS;row--;}
-  const char *text=appearanceRowDescription(s,row);s->category=category;return text;
-}
-static void appearanceWorkspaceAdjust(void *context,int row,int direction) {
-  AppearanceEditor *s=context;
-  int category=s->category;
-  if(category==AP_BACKGROUND&&row>0) {s->category=AP_EFFECTS;row--;}
-  appearanceAdjust(s,row,direction);s->category=category;
-  if(category==AP_BACKGROUND&&s->rows[category]>=appearanceWorkspaceRows(s))s->rows[category]=0;
-}
-static const char *appearanceCubeDescription(void *context,int row) {
-  return appearanceHubDescription(context,appearanceCubeCategories[row]);
-}
-static const char *appearanceCubeLabel(void *context,int row) {
-  return appearanceWorkspaceRowText(context,row,0);
-}
-static const char *appearanceCubeValue(void *context,int row) {
-  return appearanceWorkspaceRowText(context,row,1);
+static int appearanceIsReset(const AppearanceEditor *s,int row) {
+  return (s->category==AP_THEMES && row==1) ||
+         (s->category==AP_CUBES && row==AP_CUBE_RESET) ||
+         (s->category==AP_START && row==AP_RING_RESET) ||
+         (s->category==AP_MOTION && s->animationEditor && row==AP_ANIM_RESTORE);
 }
 static void appearanceCubeBegin(void *context) {
   AppearanceCubeCategory *category=context;
   AppearanceEditor *s=category->editor;
   s->category=category->category;
-  if(s->rows[s->category]>=appearanceWorkspaceRows(s))s->rows[s->category]=0;
+  if(s->rows[s->category]>=appearanceRowCount(s))s->rows[s->category]=0;
   s->pageFocus=(LunaCubePageFocus){.selected=-1,.glideMs=110};
 }
 static void appearanceCubeDraw(void *context,float opacity) {
   AppearanceEditor *s=((AppearanceCubeCategory *)context)->editor;
   int selected=s->rows[s->category];
-  const char *action=(!s->menuCubesOpen && s->category==AP_COLORS && selected==AP_COLOR_MENU_CUBES)?"Open":NULL;
-  LunaCubePage page={.title=categories[s->category],.count=appearanceWorkspaceRows(s),
-    .label=appearanceCubeLabel,.value=appearanceCubeValue,
-    .description=appearanceWorkspaceDescription,.adjust=appearanceWorkspaceAdjust,
+  const char *action=appearanceOpensProfile(s,selected)?"Open":appearanceIsReset(s,selected)?"Reset":NULL;
+  LunaCubePage page={.title=categories[s->category],.count=appearanceRowCount(s),
+    .label=appearanceRowLabel,.value=appearanceRowValue,
+    .description=appearanceRowDescription,.adjust=appearanceAdjust,
     .context=s,.sectionTitle="Appearance"};
-  if(s->category==AP_COLORS)page.listBottom=266;
-  if(s->category==AP_ANIMATIONS && s->animationEditor)
-    page.title=s->animationEditor==1?"Customize Cinematic":"Customize Instant";
-  if(s->menuCubesOpen) {
-    page.title="Menu Cubes";
-    page.sectionTitle="Colors";
-    selected=s->menuCubesRow;
-    if(selected==AP_CUBE_RESET)action="Reset";
-  }
+  if(s->category==AP_CUBES || s->category==AP_START)page.listBottom=266;
+  if(s->animationEditor)
+    page.title=s->animationEditor==AP_CINEMATIC?"Customize Cinematic":"Customize Instant";
   page.libraryFooter=action!=NULL;
   uiCubeSubmenuPageDraw(&page,selected,&s->pageFocus,opacity);
-  if(s->menuCubesOpen)uiCubeAppearancePreviewDraw(opacity);
-  else if(s->category==AP_COLORS) {
-    static const LunaRingPreviewFocus focusByRow[AP_COLOR_COUNT]={
-      [AP_COLOR_RING]=LUNA_RING_PREVIEW_RING,
-      [AP_COLOR_EXTERIOR]=LUNA_RING_PREVIEW_EXTERIOR,
-      [AP_COLOR_INTERIOR]=LUNA_RING_PREVIEW_INTERIOR,
+  if(s->category==AP_CUBES)uiCubeAppearancePreviewDraw(opacity);
+  else if(s->category==AP_START) {
+    static const LunaRingPreviewFocus focusByRow[AP_RING_COUNT]={
+      [AP_RING]=LUNA_RING_PREVIEW_RING,
+      [AP_EXTERIOR]=LUNA_RING_PREVIEW_EXTERIOR,
+      [AP_INTERIOR]=LUNA_RING_PREVIEW_INTERIOR,
     };
     const LunaRingPreviewFocus focus=focusByRow[selected];
     if(focus!=LUNA_RING_PREVIEW_NONE)uiRingAppearancePreviewDraw(focus,opacity);
@@ -86,7 +48,7 @@ static void appearanceCubeDraw(void *context,float opacity) {
   if(s->savedAt&&uiNowMs()-s->savedAt<1800U)
     drawTextWindow(gsGlobal->Width*525/640,gsGlobal->Height*24/480,
         gsGlobal->Width*608/640,gsGlobal->Height*50/480,7,ink,ALIGN_RIGHT,lunaText("Saved"));
-  if(s->category==AP_TEXT) {
+  if(s->category==AP_INTERFACE) {
     drawTextWindow(gsGlobal->Width*48/640,gsGlobal->Height*218/480,
         gsGlobal->Width*490/640,gsGlobal->Height*250/480,7,ink,ALIGN_LEFT,"Aa Bb Cc 0123456789");
     drawTextWindow(gsGlobal->Width*48/640,gsGlobal->Height*260/480,
@@ -95,55 +57,39 @@ static void appearanceCubeDraw(void *context,float opacity) {
 }
 static int appearanceCubeInput(void *context,int input) {
   AppearanceEditor *s=((AppearanceCubeCategory *)context)->editor;
-  if(s->category==AP_ANIMATIONS && s->animationEditor && (input&(PAD_CIRCLE|PAD_TRIANGLE|PAD_START))) {
-    s->animationRows[s->animationEditor-1]=s->rows[AP_ANIMATIONS];
-    s->rows[AP_ANIMATIONS]=s->animationEditor;
+  if(s->category==AP_MOTION && s->animationEditor && (input&(PAD_CIRCLE|PAD_TRIANGLE|PAD_START))) {
+    s->animationRows[s->animationEditor-1]=s->rows[AP_MOTION];
+    s->rows[AP_MOTION]=s->animationEditor;
     s->animationEditor=0;s->pageFocus.selected=-1;
     return LUNA_CUBE_SUBMENU_STAY;
   }
-  if(s->menuCubesOpen && (input&(PAD_CIRCLE|PAD_TRIANGLE|PAD_START))) {
-    s->menuCubesOpen=0;
-    s->pageFocus.selected=-1;
-    return LUNA_CUBE_SUBMENU_STAY;
-  }
   if(input&(PAD_CIRCLE|PAD_TRIANGLE|PAD_START))return LUNA_CUBE_SUBMENU_BACK;
-  int count=appearanceWorkspaceRows(s),*row=s->menuCubesOpen?&s->menuCubesRow:&s->rows[s->category];
+  int count=appearanceRowCount(s),*row=&s->rows[s->category];
   if(*row>=count)*row=0;
   if(input&(PAD_UP|PAD_L1))*row=(*row+count-1)%count;
   else if(input&(PAD_DOWN|PAD_R1))*row=(*row+1)%count;
-  else if(s->category==AP_ANIMATIONS && !s->animationEditor && *row>0) {
+  else if(appearanceOpensProfile(s,*row)) {
     if(input&PAD_CROSS) {
       s->animationEditor=*row;
       *row=s->animationRows[s->animationEditor-1];s->pageFocus.selected=-1;
     }
-  } else if(s->category==AP_ANIMATIONS && s->animationEditor && *row==AP_ANIM_RESTORE) {
-    if(input&PAD_CROSS)appearanceWorkspaceAdjust(s,*row,0);
-  } else if(s->category==AP_THEMES&&*row==1) {
-    if(input&PAD_CROSS)appearanceWorkspaceAdjust(s,*row,0);
-  } else if(s->category==AP_COLORS && !s->menuCubesOpen && *row==AP_COLOR_MENU_CUBES) {
-    if(input&PAD_CROSS) {
-      s->menuCubesOpen=1;
-      s->pageFocus.selected=-1;
-    }
-  } else if(s->menuCubesOpen && *row==AP_CUBE_RESET) {
-    if(input&PAD_CROSS)appearanceWorkspaceAdjust(s,*row,0);
+  } else if(appearanceIsReset(s,*row)) {
+    if(input&PAD_CROSS)appearanceAdjust(s,*row,0);
   } else if(input&(PAD_LEFT|PAD_RIGHT|PAD_CROSS))
-    appearanceWorkspaceAdjust(s,*row,input&PAD_LEFT?-1:1);
+    appearanceAdjust(s,*row,input&PAD_LEFT?-1:1);
   return LUNA_CUBE_SUBMENU_STAY;
 }
 static void appearanceCubeLoop(AppearanceEditor *s) {
-  AppearanceCubeCategory categoriesContext[AP_CUBE_CATEGORIES];
-  LunaCubeSubmenu submenus[AP_CUBE_CATEGORIES];
-  const char *labels[AP_CUBE_CATEGORIES];
-  for(int i=0;i<AP_CUBE_CATEGORIES;i++) {
-    categoriesContext[i]=(AppearanceCubeCategory){s,appearanceCubeCategories[i]};
-    labels[i]=categories[appearanceCubeCategories[i]];
+  AppearanceCubeCategory categoriesContext[AP_CATEGORY_COUNT];
+  LunaCubeSubmenu submenus[AP_CATEGORY_COUNT];
+  for(int i=0;i<AP_CATEGORY_COUNT;i++) {
+    categoriesContext[i]=(AppearanceCubeCategory){s,i};
     submenus[i]=(LunaCubeSubmenu){.context=&categoriesContext[i],.begin=appearanceCubeBegin,
       .draw=appearanceCubeDraw,.input=appearanceCubeInput};
   }
-  LunaCubeHub hub={.title="Appearance",.labels=labels,.count=AP_CUBE_CATEGORIES,
-    .submenus=submenus,.submenuCount=AP_CUBE_CATEGORIES,.confirmRow=-1,
-    .context=s,.description=appearanceCubeDescription};
+  LunaCubeHub hub={.title="Appearance",.labels=categories,.count=AP_CATEGORY_COUNT,
+    .submenus=submenus,.submenuCount=AP_CATEGORY_COUNT,.confirmRow=-1,
+    .context=s,.description=appearanceHubDescription,.logo=CUBE_LOGO_SETTINGS_THEMED};
   int selected=0;
   uiCubeHubLoop(&selected,NULL,&hub);
 }

@@ -1,3 +1,4 @@
+enum { AP_MODE,AP_CINEMATIC,AP_INSTANT,AP_SOUND,AP_MOTION_COUNT };
 static const struct {
   const char *label;
   LunaAnimation timing;
@@ -15,10 +16,11 @@ enum {
 
 static const char *appearanceAnimationLabel(AppearanceEditor *s,int row) {
   static const char *const labels[]={"Decorative effects","Restore defaults"};
-  if(!s->animationEditor)return (const char *const[]){"Animation Mode","Customize Cinematic","Customize Instant"}[row];
+  if(!s->animationEditor)return (const char *const[]){"Animation Mode","Customize Cinematic","Customize Instant","Ambient sound"}[row];
   return row<AP_ANIM_EFFECTS?appearanceAnimationTimings[row].label:labels[row-AP_ANIM_EFFECTS];
 }
 static const char *appearanceAnimationValue(AppearanceEditor *s,int row) {
+  if(!s->animationEditor && row==AP_SOUND)return s->pending.ambientSound?"On":"Off";
   if(!s->animationEditor)return row?"Open":s->pending.animations.mode==LUNA_ANIMATION_CINEMATIC?"Cinematic":"Instant";
   const LunaAnimationProfile *p=&s->pending.animations.profiles[s->animationEditor-1];
   if(row<AP_ANIM_EFFECTS)return (const char *const[]){"Instant","25%","50%","75%","Original","150%","200%"}[p->timing[appearanceAnimationTimings[row].timing]];
@@ -26,6 +28,7 @@ static const char *appearanceAnimationValue(AppearanceEditor *s,int row) {
   return "Press X";
 }
 static const char *appearanceAnimationDescription(AppearanceEditor *s,int row) {
+  if(!s->animationEditor && row==AP_SOUND)return "Play ambient music while browsing.";
   if(!s->animationEditor)return row?
     "Changes save automatically.":
     "Both modes use Instant's menu entrance and departure speeds.";
@@ -34,10 +37,14 @@ static const char *appearanceAnimationDescription(AppearanceEditor *s,int row) {
   return "Press X to restore this profile's original defaults.";
 }
 static int appearanceAnimationCanAdjust(AppearanceEditor *s,int row,int direction) {
-  return s->animationEditor?(row<AP_ANIM_RESTORE||!direction):row==0;
+  return s->animationEditor?(row<AP_ANIM_RESTORE||!direction):(row==AP_MODE||row==AP_SOUND);
 }
 static void appearanceAnimationAdjust(AppearanceEditor *s,LunaAppearance *a,int row,int direction) {
-  if(!s->animationEditor) {a->animations.mode^=1;return;}
+  if(!s->animationEditor) {
+    if(row==AP_SOUND)a->ambientSound^=1;
+    else a->animations.mode^=1;
+    return;
+  }
   LunaAnimationProfile *p=&a->animations.profiles[s->animationEditor-1];
   if(row==AP_ANIM_RESTORE) {lunaAnimationResetProfile(&a->animations,s->animationEditor-1);return;}
   uint32_t *value;

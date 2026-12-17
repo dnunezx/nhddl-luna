@@ -8,6 +8,7 @@
 #include "ui/navigation.h"
 #include "ui/icons.h"
 #include "ui/game_options_logo.h"
+#include "ui/settings_logo.h"
 #include "ui/grid_selector.h"
 #include "ui/view_internal.h"
 #include "ui/underground.h"
@@ -30,8 +31,13 @@ GSTEXTURE **fontPages;
 // Graphics textures
 GSTEXTURE *icons;
 GSTEXTURE *gridSelector;
-static GSTEXTURE gameOptionsLogo;
-static GSTEXTURE classicLogo;
+typedef struct {
+  GSTEXTURE texture;
+  int width, height;
+} LunaLogo;
+static LunaLogo gameOptionsLogo = {.width=GAME_OPTIONS_LOGO_WIDTH, .height=GAME_OPTIONS_LOGO_HEIGHT};
+static LunaLogo classicLogo = {.width=GAME_OPTIONS_LOGO_WIDTH, .height=GAME_OPTIONS_LOGO_HEIGHT};
+static LunaLogo settingsLogo = {.width=SETTINGS_LOGO_WIDTH, .height=SETTINGS_LOGO_HEIGHT};
 
 // The supplied selector is opaque, with its glow composited on black. Convert
 // it once into a transparent overlay so grid covers remain visible beneath it.
@@ -150,27 +156,32 @@ static void releaseGraphicsResources(void) {
   releaseGraphicsTexture(gridSelector);
   free(gridSelector);
   gridSelector = NULL;
-  releaseGraphicsTexture(&gameOptionsLogo);
-  releaseGraphicsTexture(&classicLogo);
+  releaseGraphicsTexture(&gameOptionsLogo.texture);
+  releaseGraphicsTexture(&classicLogo.texture);
+  releaseGraphicsTexture(&settingsLogo.texture);
   graphicsInitialized = 0;
 }
 
-static void prepareLunaLogoTexture(GSTEXTURE *texture, const unsigned char *coverage) {
-  // Power-of-two backing with transparent padding; the wordmark is 78 x 12.
-  texture->Width = 128;
-  texture->Height = 16;
+static void prepareLunaLogoTexture(LunaLogo *logo, const unsigned char *coverage) {
+  // Leave a transparent border around each native-size wordmark.
+  GSTEXTURE *texture = &logo->texture;
+  texture->Width = 1;
+  texture->Height = 1;
+  while (texture->Width < logo->width + 2) texture->Width *= 2;
+  while (texture->Height < logo->height + 2) texture->Height *= 2;
   texture->PSM = GS_PSM_CT32;
   texture->Filter = GS_FILTER_NEAREST;
-  texture->Mem = memalign(128, 128 * 16 * sizeof(u32));
+  const int count = texture->Width * texture->Height;
+  texture->Mem = memalign(128, count * sizeof(u32));
   if (texture->Mem == NULL)
     return;
   u32 *pixels = texture->Mem;
-  for (int i = 0; i < 128 * 16; i++)
+  for (int i = 0; i < count; i++)
     pixels[i] = 0x00ffffff;
-  for (int y = 0; y < GAME_OPTIONS_LOGO_HEIGHT; y++)
-    for (int x = 0; x < GAME_OPTIONS_LOGO_WIDTH; x++) {
-      const u32 alpha = coverage[y * GAME_OPTIONS_LOGO_WIDTH + x] * 128U / 255U;
-      pixels[(y + 1) * 128 + x + 1] = 0x00ffffff | (alpha << 24);
+  for (int y = 0; y < logo->height; y++)
+    for (int x = 0; x < logo->width; x++) {
+      const u32 alpha = coverage[y * logo->width + x] * 128U / 255U;
+      pixels[(y + 1) * texture->Width + x + 1] = 0x00ffffff | (alpha << 24);
     }
 }
 
@@ -277,6 +288,7 @@ int initGraphics() {
   prepareIconsAlpha();
   if(!bindTextureSafe(gsGlobal,icons))goto fail;
   prepareLunaLogoTexture(&gameOptionsLogo, GAME_OPTIONS_LOGO_ALPHA);
+  prepareLunaLogoTexture(&settingsLogo, SETTINGS_LOGO_ALPHA);
   prepareClassicLogo();
 
   gridSelector = calloc(sizeof(GSTEXTURE), 1);
@@ -326,9 +338,6 @@ static void drawIconScaledOpacity(float x, float y, int z, uint64_t color,
   Icon icon = ICONS[iconType];
   if(opacity<=0)return;
 
-  // Preserve the artwork colors for every controller button.
-  if (iconType != ICON_ENABLED)
-    color = GS_SETREG_RGBA(0x80, 0x80, 0x80, 0x80);
   unsigned alpha=(unsigned)((color>>24)&255);
   color=(color&~(0xffULL<<24))|((uint64_t)(alpha*fminf(1,opacity))<<24);
 
@@ -351,6 +360,9 @@ static void drawIconScaledOpacity(float x, float y, int z, uint64_t color,
 }
 
 void drawIconScaled(float x, float y, int z, uint64_t color, IconType iconType, float scale) {
+  // Keep controller artwork at full brightness outside the footer.
+  if (iconType != ICON_ENABLED)
+    color = GS_SETREG_RGBA(0x80, 0x80, 0x80, 0x80);
   drawIconScaledOpacity(x,y,z,color,iconType,scale,1);
 }
 
@@ -379,12 +391,13 @@ static void drawLunaLogoFallback(float centerX,float top,float width,int z,uint6
   gsKit_set_test(gsGlobal,savedTest.ATE?GS_ATEST_ON:GS_ATEST_OFF);
 }
 
-static void drawStandardLunaLogo(GSTEXTURE *texture, float centerX, float top,
+static void drawStandardLunaLogo(LunaLogo *logo, float centerX, float top,
                                  float width, int z, uint64_t color) {
   if(width<=0||((color>>24)&255)==0)return;
+  GSTEXTURE *texture=&logo->texture;
   // All standard wordmarks share the Start menu's ink; retain each screen's fade.
   color=GS_SETREG_RGBA(179,198,216,(color>>24)&255);
-  texture->Filter=fabsf(width-GAME_OPTIONS_LOGO_WIDTH)<.01f?GS_FILTER_NEAREST:GS_FILTER_LINEAR;
+  texture->Filter=fabsf(width-logo->width)<.01f?GS_FILTER_NEAREST:GS_FILTER_LINEAR;
   // Keep a usable logo if this optional texture cannot be allocated or bound.
   if(texture->Mem==NULL||!bindTextureSafe(gsGlobal,texture)) {
     drawLunaLogoFallback(centerX,top,width,z,color);
@@ -401,20 +414,30 @@ static void drawStandardLunaLogo(GSTEXTURE *texture, float centerX, float top,
       ((color>>16)&255)/2,(color>>24)&255);
   // Full texel bounds and native-size sampling avoid another filtering pass.
   gsKit_prim_sprite_texture(gsGlobal,texture,left,y,1,1,
-      left+width,y+width*GAME_OPTIONS_LOGO_HEIGHT/GAME_OPTIONS_LOGO_WIDTH,
-      1+GAME_OPTIONS_LOGO_WIDTH,1+GAME_OPTIONS_LOGO_HEIGHT,z,tint);
+      left+width,y+width*logo->height/logo->width,
+      1+logo->width,1+logo->height,z,tint);
   gsKit_set_primalpha(gsGlobal,savedBlend,savedPabe);
   gsGlobal->PrimAlphaEnable=savedAlpha;
   *gsGlobal->Test=savedTest;
   gsKit_set_test(gsGlobal,savedTest.ATE?GS_ATEST_ON:GS_ATEST_OFF);
 }
 
-static void drawThemedLunaLogo(GSTEXTURE *texture, float centerX, float top,
+static void drawThemedLunaLogo(LunaLogo *logo, float centerX, float top,
                                float width, int z, uint64_t color) {
   if (!authoredTextLayout &&
       uiUndergroundLogoDraw(centerX, top, width, z, ((color >> 24) & 255) / 128.0f))
     return;
-  drawStandardLunaLogo(texture, centerX, top, width, z, color);
+  drawStandardLunaLogo(logo, centerX, top, width, z, color);
+}
+
+void drawSettingsLunaLogo(float left, float top, int z, uint64_t color, int themed) {
+  // Preserve the themed artwork's original size and position in Appearance.
+  if (themed && !authoredTextLayout &&
+      uiUndergroundLogoDraw(left + gameOptionsLogo.width * .5f, top, gameOptionsLogo.width,
+                            z, ((color >> 24) & 255) / 128.0f))
+    return;
+  drawStandardLunaLogo(&settingsLogo, left + settingsLogo.width * .5f, top,
+                       settingsLogo.width, z, color);
 }
 
 void drawLunaLogo(float centerX, float top, float width, int z, uint64_t color) {
@@ -496,18 +519,82 @@ void drawListScrollbar(int x, int top, int bottom, int total, int first,
                     glassPresetColor(0xB0, 0xE8, 0xFF, 0x70));
 }
 
+// Scale the controls around the existing footer center. The reserved height
+// also determines library pagination and must stay independent of this scale.
+static const float footerScale = .8f;
+
+static void footerBounds(int *left, int *right) {
+  int inset = (int)lroundf((*right - *left) * (1 - footerScale) * .5f);
+  *left += inset;
+  *right -= inset;
+}
+
+static int footerGap(void) {
+  return (int)lroundf(6 * footerScale);
+}
+
+static int footerIconAdvance(IconType icon) {
+  return (int)lroundf(getIconWidth(icon) * footerScale) + footerGap();
+}
+
 int drawPromptTextWindow(int x1, int y1, int x2, int y2, int z,
                          uint64_t color, uint8_t alignment, const char *text) {
-  return drawTextWindow(x1, y1, x2, y2, z, color, alignment, text);
+  const int line = (int)lroundf(getFontLineHeight() * footerScale);
+  int height = line, y = y1;
+  for (const char *p = text; *p; p++)
+    if (*p == '\n') height += line;
+  if (y2 && (alignment & ALIGN_VCENTER)) y += (y2 - y1 - height) / 2;
+  else if (y2 && (alignment & ALIGN_BOTTOM)) y = y2 - height;
+
+  // Smooth the reduced glyphs without changing the rest of the menu's font.
+  int filters[font->pageCount];
+  for (int i = 0; i < font->pageCount; i++) {
+    filters[i] = fontPages[i]->Filter;
+    fontPages[i]->Filter = GS_FILTER_LINEAR;
+  }
+  while (!y2 || y + line <= y2) {
+    int x = x1;
+    if (x2 && (alignment & (ALIGN_HCENTER | ALIGN_RIGHT))) {
+      int width = (int)ceilf(getLineDrawWidth(text) * footerScale);
+      int space = x2 - x1 - width;
+      if (space > 0) x += (alignment & ALIGN_HCENTER) ? space / 2 : space;
+    }
+    drawTextLineScaled(x, y, x2 ? x2 : gsGlobal->Width, z, footerScale, color, text);
+    y += line;
+    const char *next = strchr(text, '\n');
+    if (!next) break;
+    text = next + 1;
+  }
+  for (int i = 0; i < font->pageCount; i++) fontPages[i]->Filter = filters[i];
+  return y;
+}
+
+static void drawFooterIcon(int x, int top, int bottom, int z, IconType icon, float opacity) {
+  // Half-strength RGB keeps the button hues and leaves transition alpha intact.
+  float y = (top + bottom - ICONS[icon].height * footerScale) * .5f;
+  int filter = icons->Filter;
+  icons->Filter = GS_FILTER_LINEAR;
+  drawIconScaledOpacity(x, y, z, GS_SETREG_RGBA(0x40, 0x40, 0x40, 0x80), icon, footerScale, opacity);
+  icons->Filter = filter;
+}
+
+static int promptLeft(int left, int right, PromptBar bar, int index) {
+  int slot = (right - left) / bar.count, start = left + index * slot;
+  int end = index == bar.count - 1 ? right : start + slot;
+  const ButtonPrompt *button = &bar.items[index];
+  int width = footerIconAdvance(button->icon) + (int)ceilf(getLineDrawWidth(button->label) * footerScale);
+  int offset = (end - start - width) / 2;
+  return start + (offset < 2 ? 2 : offset);
 }
 
 void drawPromptBar(int left, int top, int right, int bottom, int z,
                    uint64_t labelColor, PromptBar bar) {
   if (right <= left || bottom <= top)
     return;
+  footerBounds(&left, &right);
   if (bar.note != NULL) {
     int noteRight = bar.count > 0 ? left + (right - left) / 2 : right;
-    drawPromptTextWindow(left, top, noteRight - 6, bottom, z, labelColor,
+    drawPromptTextWindow(left, top, noteRight - footerGap(), bottom, z, labelColor,
                    bar.count > 0 ? ALIGN_VCENTER : ALIGN_CENTER, bar.note);
     if (bar.count == 0)
       return;
@@ -520,16 +607,10 @@ void drawPromptBar(int left, int top, int right, int bottom, int z,
     const ButtonPrompt *prompt = &bar.items[i];
     if (prompt->label == NULL)
       continue;
-    int slotLeft = left + i * slot;
-    int slotRight = i == bar.count - 1 ? right : slotLeft + slot;
-    int labelWidth = (int)getLineWidth(prompt->label);
-    int contentWidth = getIconWidth(prompt->icon) + 6 + labelWidth;
-    int x = slotLeft + ((slotRight - slotLeft) - contentWidth) / 2;
-    if (x < slotLeft + 2)
-      x = slotLeft + 2;
-    drawIconWindow(x, top, 0, bottom, z, FontMainColor,
-                   ALIGN_VCENTER, prompt->icon);
-    drawPromptTextWindow(x + getIconWidth(prompt->icon) + 6, top, slotRight - 2,
+    int slotRight = i == bar.count - 1 ? right : left + (i + 1) * slot;
+    int x = promptLeft(left, right, bar, i);
+    drawFooterIcon(x, top, bottom, z, prompt->icon, 1);
+    drawPromptTextWindow(x + footerIconAdvance(prompt->icon), top, slotRight - 2,
                    bottom, z, labelColor, ALIGN_VCENTER, prompt->label);
   }
 }
@@ -545,22 +626,13 @@ static int promptMatch(PromptBar bar,IconType icon) {
   return -1;
 }
 
-static float promptLeft(int left,int right,PromptBar bar,int index) {
-  int slot=(right-left)/bar.count,start=left+index*slot;
-  int end=index==bar.count-1?right:start+slot;
-  int width=getIconWidth(bar.items[index].icon)+6+(int)getLineWidth(bar.items[index].label);
-  return fmaxf(start+2,start+((end-start)-width)/2);
-}
-
 static void drawPromptTransitionItem(int x,int top,int right,int bottom,int z,
                                      uint64_t color,const ButtonPrompt *from,
                                      const ButtonPrompt *to,float progress,float opacity) {
   if(opacity<=0)return;
   const ButtonPrompt *button=to?to:from;
-  Icon icon=ICONS[button->icon];
-  drawIconScaledOpacity(x,top+((bottom-top)-icon.height)/2,z,FontMainColor,
-                        button->icon,1,opacity);
-  int textX=x+icon.width+6;
+  drawFooterIcon(x, top, bottom, z, button->icon, opacity);
+  int textX=x+footerIconAdvance(button->icon);
   if(from && to && strcmp(from->label,to->label)) {
     drawPromptTextWindow(textX,top,right,bottom,z,promptFade(color,opacity*(1-progress)),
                     ALIGN_VCENTER,from->label);
@@ -574,6 +646,7 @@ void drawPromptBarTransition(int left,int top,int right,int bottom,int z,
                             uint64_t labelColor,PromptBar from,PromptBar to,
                             float progress,float opacity) {
   if(right<=left || bottom<=top || opacity<=0)return;
+  footerBounds(&left,&right);
   progress=fminf(1,fmaxf(0,progress));opacity=fminf(1,opacity);
   for(int i=0;i<from.count;i++) {
     const ButtonPrompt *source=&from.items[i];
@@ -643,15 +716,16 @@ void drawMenuPromptBar(MenuPromptTransition *state,int left,int top,int right,
   if(!from.note&&!to.note) {
     drawPromptBarTransition(left,top,right,bottom,z,color,from,to,progress,opacity);return;
   }
+  footerBounds(&left,&right);
   int fromLeft=from.note&&from.count?left+(right-left)/2:left;
   int toLeft=to.note&&to.count?left+(right-left)/2:left;
   if(from.note&&to.note&&!strcmp(from.note,to.note))
-    drawPromptTextWindow(left,top,to.count?toLeft-6:right,bottom,z,promptFade(color,opacity),
+    drawPromptTextWindow(left,top,to.count?toLeft-footerGap():right,bottom,z,promptFade(color,opacity),
                    to.count?ALIGN_VCENTER:ALIGN_CENTER,to.note);
   else {
-    if(from.note)drawPromptTextWindow(left,top,from.count?fromLeft-6:right,bottom,z,
+    if(from.note)drawPromptTextWindow(left,top,from.count?fromLeft-footerGap():right,bottom,z,
         promptFade(color,opacity*(1-progress)),from.count?ALIGN_VCENTER:ALIGN_CENTER,from.note);
-    if(to.note)drawPromptTextWindow(left,top,to.count?toLeft-6:right,bottom,z,
+    if(to.note)drawPromptTextWindow(left,top,to.count?toLeft-footerGap():right,bottom,z,
         promptFade(color,opacity*progress),to.count?ALIGN_VCENTER:ALIGN_CENTER,to.note);
   }
   for(int i=0;i<from.count;i++) {

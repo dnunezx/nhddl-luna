@@ -66,7 +66,7 @@ typedef struct {
   int (*background)(void *context, int closing);
   int (*input)(void *context, int buttons);
   void (*footer)(void *context, float pageProgress);
-  int gameOptionsLogo;
+  enum { CUBE_LOGO_DEFAULT, CUBE_LOGO_SETTINGS, CUBE_LOGO_SETTINGS_THEMED } logo;
   // Hubs with more than seven entries scroll through them.
   int scrollable;
   int roomierLayout;

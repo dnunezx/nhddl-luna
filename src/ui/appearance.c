@@ -12,11 +12,29 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#define APPEARANCE_VERSION 12U
+#define APPEARANCE_VERSION 13U
 #define RECORD_LIMIT 4096
 #define RECORD_WRITE_SIZE 2048
 static const char *const recordNames[] = {
   "/appearance.cfg", "/appearance.cfg.tmp", "/appearance.cfg.bak"
+};
+// Stable preset names in appearance.cfg, independent of menu order.
+const char *const lunaThemeNames[LUNA_THEME_COUNT] = {
+  [LUNA_THEME_UNSET]="unset",
+  [LUNA_THEME_LUNA]="LUNA",
+  [LUNA_THEME_UNDERGROUND]="Underground",
+  [LUNA_THEME_STATIC_X]="Static-X",
+  [LUNA_THEME_PHANTOM]="Phantom",
+  [LUNA_THEME_ECLIPSE]="Eclipse",
+  [LUNA_THEME_INFERNO]="Inferno",
+  [LUNA_THEME_GLACIER]="Glacier",
+  [LUNA_THEME_MATRIX]="Matrix",
+  [LUNA_THEME_SAKURA]="Sakura",
+  [LUNA_THEME_THUNDER]="Thunder",
+  [LUNA_THEME_NEBULA]="Nebula",
+  [LUNA_THEME_SOLAR]="Solar",
+  [LUNA_THEME_BLOOD_MOON]="Blood Moon",
+  [LUNA_THEME_MIDNIGHT]="Midnight",
 };
 static const char *const cubeColors[LUNA_CUBE_COLOR_COUNT] = {
   "original", "cyan", "blue", "violet", "rose", "green", "gold"
@@ -119,6 +137,7 @@ static const AppearanceField fields[] = {
   FIELD(menuCubes.color, cubeColors, 0),
   FIELD(menuCubes.finish, cubeFinishes, 0),
   FIELD(menuCubes.glow, cubeGlows, 0),
+  FIELD(themeBase, lunaThemeNames, 0),
 };
 #define FIELD_COUNT (sizeof(fields)/sizeof(*fields))
 _Static_assert(FIELD_COUNT<64,"Appearance field mask capacity");
@@ -276,6 +295,7 @@ static int readRecord(const char *path, AppearanceRecord *record) {
   // Appended fields retain their defaults, including the cover echo being Off.
   unsigned count=FIELD_COUNT-(version<9U?29:0)-(version<8U?1:0)-(version<7U?3:0)-(version<6U?1:0)-(version<5U?1:0)-(version==1U?3:version==2U?2:0);
   if(version<12U) count-=3;
+  if(version<13U) count--;
   uint64_t required=(UINT64_C(1) << count)-1U;
   if(version>=9U && version<11U) {
     // Older Instant profiles can retain Off values alongside an adjusted

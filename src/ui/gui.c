@@ -52,8 +52,12 @@
 #include <timer.h>
 
 #define PSBBN_TIMER_TICKS_PER_MS 576ULL
-#define GRID_LEFT_SHOULDERS PAD_L2
-#define GRID_RIGHT_SHOULDERS PAD_R2
+#define LIBRARY_PREV_BUTTON PAD_L1
+#define LIBRARY_NEXT_BUTTON PAD_R1
+#define LIBRARY_QUICK_BUTTON PAD_R2
+#define LIBRARY_PAGE_BUTTONS (LIBRARY_PREV_BUTTON | LIBRARY_NEXT_BUTTON)
+#define LIBRARY_RETURN_BUTTONS (PAD_CROSS | PAD_CIRCLE | PAD_TRIANGLE | PAD_START | \
+                                LIBRARY_QUICK_BUTTON | LIBRARY_PAGE_BUTTONS)
 #define LIBRARY_RETURN_FADE_MS 180
 #define CLASSIC_LIST_ENTRY_SLIDE_MS 360
 #define LIBRARY_VIEW_ENTRY_MS 320
@@ -119,9 +123,9 @@ static int libraryViewEntryProgress(int entryView, UILibraryView view,
 static void drawLibraryFooter(int canLaunch) {
   const ButtonPrompt prompts[] = {
       {ICON_CIRCLE, lunaText("View")}, {ICON_CROSS, canLaunch ? lunaText("Launch") : NULL},
-      {ICON_START, lunaText("Menu")}, {ICON_R1, lunaText("More")}};
+      {ICON_START, lunaText("Menu")}, {ICON_QUICK_R2, lunaText("More")}};
   drawPromptBar(20, gsGlobal->Height - footerHeight + 8,
-                gsGlobal->Width - 20, gsGlobal->Height, 8, FontMainColor,
+                gsGlobal->Width - 20, gsGlobal->Height, 8, FooterTextColor,
                 (PromptBar){NULL, prompts, 4});
 }
 
@@ -961,7 +965,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
       prevInput = 0;
       continue;
     }
-    if (input & (PAD_LEFT | PAD_RIGHT | PAD_UP | PAD_DOWN | PAD_L2 | PAD_R2))
+    if (input & (PAD_LEFT | PAD_RIGHT | PAD_UP | PAD_DOWN | LIBRARY_PAGE_BUTTONS))
       collectionPreloadIdleSinceMs = uiNowMs();
     int transitionCircleHeld = (input & PAD_CIRCLE) != 0;
     int finishCaseViewSwitch = caseViewSwitchPending && caseGridExitFinished(uiNowMs());
@@ -988,7 +992,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
 #endif
                         (quickPressed & PAD_SQUARE) ? QUICK_GENRES :
                         (view == UI_VIEW_ORBIT && (quickPressed & PAD_R3)) ? QUICK_RANDOM : -1;
-    quickAction = lunaQuickMenuUpdate(&quickMenu, (input & PAD_R1) != 0,
+    quickAction = lunaQuickMenuUpdate(&quickMenu, (input & LIBRARY_QUICK_BUTTON) != 0,
                                      input != 0, libraryQuickActionCount(view),
                                      quickShortcut, uiNowMs());
     if (!quickWasOpen && (quickMenu.open || quickAction >= 0)) {
@@ -1100,18 +1104,17 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     if (lunaNavIsCollection(view) || view == UI_VIEW_ORBIT) {
       const int rawInput = input;
       const int actionButtons = PAD_CROSS | PAD_TRIANGLE | PAD_CIRCLE | PAD_SELECT | PAD_START;
-      const int shoulderButtons = PAD_L2 | PAD_R2;
       int scanDirection = 0;
-      if (view == UI_VIEW_ORBIT && (rawInput & shoulderButtons))
+      if (view == UI_VIEW_ORBIT && (rawInput & LIBRARY_PAGE_BUTTONS))
         orbitRandomActive = 0;
       if (!(rawInput & actionButtons)) {
-        int left = (rawInput & PAD_L2) != 0;
-        int right = (rawInput & PAD_R2) != 0;
+        int left = (rawInput & LIBRARY_PREV_BUTTON) != 0;
+        int right = (rawInput & LIBRARY_NEXT_BUTTON) != 0;
         scanDirection = right == left ? 0 : (right ? 1 : -1);
       }
       int scanStep = lunaCollectionScanUpdate(&collectionScan, scanDirection, uiNowMs(),
                                              view == UI_VIEW_ORBIT ? ORBIT_RANDOM_STEP_MS : COLLECTION_SCAN_STEP_MS);
-      input = rawInput & ~shoulderButtons;
+      input = rawInput & ~LIBRARY_PAGE_BUTTONS;
       if (scanDirection)
         input &= ~(PAD_LEFT | PAD_RIGHT | PAD_UP | PAD_DOWN);
       if (scanStep) {
@@ -1203,14 +1206,14 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
 
     UILibraryView previousView = view;
 #ifdef LUNA_CAMERA_ANIMATIONS
-    if (input & (PAD_LEFT | PAD_RIGHT | PAD_UP | PAD_DOWN | PAD_L2 | PAD_R2 |
-                 PAD_CROSS | PAD_TRIANGLE | PAD_START | PAD_SELECT | PAD_R1))
+    if (input & (PAD_LEFT | PAD_RIGHT | PAD_UP | PAD_DOWN | LIBRARY_PAGE_BUTTONS |
+                 PAD_CROSS | PAD_TRIANGLE | PAD_START | PAD_SELECT | LIBRARY_QUICK_BUTTON))
       lunaCameraViewCancel();
 #endif
     int wasCollectionFavorites = 0;
 #ifdef LUNA_CAMERA_ANIMATIONS
-    if (input & (PAD_LEFT | PAD_RIGHT | PAD_UP | PAD_DOWN | PAD_L2 | PAD_R2 |
-                 PAD_CROSS | PAD_TRIANGLE | PAD_START | PAD_SELECT | PAD_R1 | PAD_SQUARE))
+    if (input & (PAD_LEFT | PAD_RIGHT | PAD_UP | PAD_DOWN | LIBRARY_PAGE_BUTTONS |
+                 PAD_CROSS | PAD_TRIANGLE | PAD_START | PAD_SELECT | LIBRARY_QUICK_BUTTON | PAD_SQUARE))
       lunaCameraChannelCancel();
 
 #endif
@@ -1246,7 +1249,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
       selectedTitleIdx=targetViewIndex(titles,previousTarget);
       if(selectedTitleIdx<0)selectedTitleIdx=0;
       curTarget=titles->total?getTargetByIdx(titles,selectedTitleIdx):previousTarget;
-      while(pollInput()&(PAD_CROSS|PAD_CIRCLE|PAD_TRIANGLE|PAD_START|PAD_R1|PAD_SQUARE))usleep(1000);
+      while (pollInput() & (LIBRARY_RETURN_BUTTONS | PAD_SQUARE)) usleep(1000);
       input=0;prevInput=0;quickPreviousInput=0;
       quickMenuProgress=0;quickMenu=(LunaQuickMenu){0};
       libraryListChanged=1;
@@ -1476,7 +1479,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     } else if (input & (PAD_RIGHT | PAD_DOWN)) {
       // Advance to the next title
       selectedTitleIdx = lunaNavWrap(titles->total, selectedTitleIdx + 1);
-    } else if (input & GRID_RIGHT_SHOULDERS) {
+    } else if (input & LIBRARY_NEXT_BUTTON) {
       // Switch to the next page.
       if (view == UI_VIEW_3D) {
         setCaseGridPageDirection(1);
@@ -1488,7 +1491,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
         if (selectedTitleIdx >= titles->total)
           selectedTitleIdx = titles->total - 1;
       }
-    } else if (input & GRID_LEFT_SHOULDERS) {
+    } else if (input & LIBRARY_PREV_BUTTON) {
       // Switch to the previous page.
       if (view == UI_VIEW_3D) {
         setCaseGridPageDirection(-1);
@@ -1524,7 +1527,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
       if (!(enabledViews & (1U << view)))
         forceViewSwitch = 1;
       // Consume Back before Circle can change the retained library view.
-      while (pollInput() & (PAD_CROSS | PAD_CIRCLE | PAD_TRIANGLE | PAD_START))
+      while (pollInput() & LIBRARY_RETURN_BUTTONS)
         usleep(1000);
       optionsTriangleHeld = 0;
       input = 0;
@@ -1554,7 +1557,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
       if (!(enabledViews & (1U << view))) forceViewSwitch=1;
       libraryReturnFadeStartMs=uiNowMs();
       // Prevent the menu selection press from acting on a library title.
-      while (pollInput() & (PAD_CROSS | PAD_CIRCLE | PAD_TRIANGLE | PAD_START))
+      while (pollInput() & LIBRARY_RETURN_BUTTONS)
         usleep(1000);
 #ifdef LUNA_CAMERA_ANIMATIONS
       lunaCameraMenuReturnStart(uiNowMs());
@@ -1621,7 +1624,7 @@ static void drawPsxLaunchMessage(const char *message,const char *footer) {
                  gsGlobal->Width-keepoutArea-24,0,0,HeaderTextColor,ALIGN_HCENTER,message);
   if(footer && footer[0])
     drawPromptTextWindow(keepoutArea+24,gsGlobal->Height-footerHeight-30,
-                   gsGlobal->Width-keepoutArea-24,0,0,HeaderTextColor,ALIGN_HCENTER,footer);
+                   gsGlobal->Width-keepoutArea-24,0,0,FooterTextColor,ALIGN_HCENTER,footer);
   gsKit_set_test(gsGlobal,GS_ZTEST_ON);
   gsKit_queue_exec(gsGlobal);gsKit_finish();gsKit_sync_flip(gsGlobal);
 }
@@ -1710,7 +1713,7 @@ static void drawPsxDiscSwapMessage(const Target *target,int startDisc) {
   }
   const ButtonPrompt actions[]={{ICON_CROSS,lunaText("Launch")},{ICON_TRIANGLE,lunaText("Return")}};
   drawPromptBar(left,panelBottom-48,right,panelBottom-12,0,
-    ColorSelectedText,(PromptBar){NULL,actions,2});
+    FooterTextColor,(PromptBar){NULL,actions,2});
   gsKit_set_test(gsGlobal,GS_ZTEST_ON);
   gsKit_queue_exec(gsGlobal);gsKit_finish();gsKit_sync_flip(gsGlobal);
 }
@@ -1779,7 +1782,7 @@ int uiLaunchTitleWithCheats(Target *target, ArgumentList *arguments,
                      ErrorTextColor, ALIGN_HCENTER, error);
       drawPromptTextWindow(keepoutArea + 24, gsGlobal->Height - footerHeight - 30,
                      gsGlobal->Width - keepoutArea - 24, 0, 0,
-                     HeaderTextColor, ALIGN_HCENTER, lunaText("Press Triangle to return"));
+                     FooterTextColor, ALIGN_HCENTER, lunaText("Press Triangle to return"));
       gsKit_set_test(gsGlobal, GS_ZTEST_ON);
       gsKit_queue_exec(gsGlobal);
       gsKit_finish();

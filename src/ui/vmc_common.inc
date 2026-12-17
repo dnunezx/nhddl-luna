@@ -45,7 +45,7 @@ static void ps1StatusFrame(const char *message, PromptBar footer) {
   drawTextWindow(left + 18, headerHeight + 40, right - 18,
       gsGlobal->Height - footerHeight, 0, HeaderTextColor, ALIGN_LEFT, lunaText(message));
   drawPromptBar(left + 18, gsGlobal->Height - footerHeight, right,
-      gsGlobal->Height, 0, HeaderTextColor, footer);
+      gsGlobal->Height, 0, FooterTextColor, footer);
   presentBrowserFrame();
 }
 static void ps1Busy(const char *message) {

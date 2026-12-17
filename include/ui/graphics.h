@@ -18,6 +18,8 @@ static const uint64_t ColorPanelEdge = GS_SETREG_RGBA(0x29, 0x4E, 0x7A, 0x80);
 static const uint64_t ColorHighlight = GS_SETREG_RGBA(0x12, 0x35, 0x5D, 0x80);
 
 static const uint64_t FontMainColor = ColorGrey;
+// White font texels reach full brightness at 0x80 on the GS.
+static const uint64_t FooterTextColor = GS_SETREG_RGBA(0x40, 0x40, 0x40, 0x80);
 static const uint64_t BGColor = ColorBlack;
 static const uint64_t HeaderTextColor = GS_SETREG_RGBA(0x74, 0x98, 0xC8, 0x80);
 static const uint64_t WarnTextColor = GS_SETREG_RGBA(0xF0, 0xB8, 0x42, 0x80);
@@ -62,6 +64,7 @@ typedef enum {
   ICON_DPAD,
   ICON_L3,
   ICON_R3,
+  ICON_QUICK_R2,
 } IconType;
 
 typedef struct {
@@ -158,13 +161,15 @@ void drawLunaLogo(float centerX, float top, float width, int z, uint64_t color);
 void drawClassicLunaLogo(float centerX, float top, float width, int z, uint64_t color);
 // Standard Start-menu wordmark and tint, sampled directly at its 78 x 12 size.
 void drawGameOptionsLogo(float centerX, float top, float width, int z, uint64_t color);
+// Native settings wordmark anchored at its left edge.
+void drawSettingsLunaLogo(float left, float top, int z, uint64_t color, int themed);
 void drawIconScaled(float x, float y, int z, uint64_t color, IconType iconType, float scale);
 
 // Draws the icon in [x1,y1],[x2,y2] window.
 void drawIconWindow(int x1, int y1, int x2, int y2, int z, uint64_t color, uint8_t alignment, IconType iconType);
 
-// Ordinary glyph bounds for button labels and plain-text footer instructions.
-// Retains the caller's spacing, palette, alignment and opacity.
+// Compact button labels and plain-text footer instructions.
+// Retains the caller's palette, alignment and opacity.
 int drawPromptTextWindow(int x1, int y1, int x2, int y2, int z,
                          uint64_t color, uint8_t alignment, const char *text);
 

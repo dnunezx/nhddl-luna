@@ -16,6 +16,7 @@ typedef struct {
   CubeVec tint;
   float rff0,rff1;
   const LunaMenuCubes *style;
+  float paneMix; // Material handoff when the crystal pass is unavailable.
 } CubeGlass;
 static GSTEXTURE cubeMaterial[4],cubeWork[2],cubeScreen;
 /* Clear-ice styling shared with the accepted local preview. */
@@ -261,8 +262,8 @@ static void cubeGlassFaces(const CubeGlass *s,CubeVec camera,int pass,CubeVec of
   if(reflection)brightness*=CUBE_ICE_REFLECTION;
   float gloss=CUBE_ICE_GLOSS;
   if(s->style && s->style->finish==LUNA_CUBE_FINISH_FROSTED) {
-    if(pass==CUBE_REFRACTION_FRONT)brightness*=.66f;
-    gloss=.45f;
+    if(pass==CUBE_REFRACTION_FRONT)brightness*=.66f+.34f*s->paneMix;
+    gloss=.45f+(CUBE_ICE_GLOSS-.45f)*s->paneMix;
   }
   float r=128*brightness,g=r,b=r;
   if(reflection || pass==CUBE_GLOSS) {
@@ -271,7 +272,9 @@ static void cubeGlassFaces(const CubeGlass *s,CubeVec camera,int pass,CubeVec of
     }
     if(s->style && s->style->color!=LUNA_CUBE_COLOR_ORIGINAL) {
       const CubeVec tint=cubeStyleTint(s->style);
-      r*=tint.x;g*=tint.y;b*=tint.z;
+      r*=tint.x+(1-tint.x)*s->paneMix;
+      g*=tint.y+(1-tint.y)*s->paneMix;
+      b*=tint.z+(1-tint.z)*s->paneMix;
     }
   }
   const uint64_t color=cubeColor(r,g,b,pass==CUBE_GLOSS?s->fade*gloss:1);
@@ -404,8 +407,8 @@ static void cubeGlowQuad(const CubePoint *p,const float uv[][2],float alpha) {
 static void cubeGlassHighlight(const CubeGlass *s,CubeVec camera) {
   float alpha=s->fade*s->highlight;
   if(s->style) {
-    if(s->style->glow==LUNA_CUBE_GLOW_OFF)return;
-    if(s->style->glow==LUNA_CUBE_GLOW_SOFT)alpha*=.45f;
+    if(s->style->glow==LUNA_CUBE_GLOW_OFF)alpha*=s->paneMix;
+    if(s->style->glow==LUNA_CUBE_GLOW_SOFT)alpha*=.45f+.55f*s->paneMix;
   }
   if(alpha<=0)return;
   CubePoint inner[8],outer[8];int count=cubeGlassOutline(s,camera,inner,outer);

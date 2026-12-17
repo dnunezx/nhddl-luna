@@ -27,7 +27,7 @@ int lunaQuickMenuUpdate(LunaQuickMenu *menu, int held, int controlsHeld,
   }
   if (held && menu->releasePending) {
     // Consume the dismissing press until all buttons are released, so a
-    // held R1 cannot reopen the menu or let a simultaneous shortcut leak.
+    // held R2 cannot reopen the menu or let a simultaneous shortcut leak.
     menu->open = 0;
     menu->releasePending = 0;
     menu->consumed = 1;

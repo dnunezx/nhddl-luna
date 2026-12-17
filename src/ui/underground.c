@@ -274,6 +274,11 @@ void uiUndergroundBackgroundDraw(uint32_t nowMs) {
         0, GS_SETREG_RGBA(brightness, brightness, brightness, 128));
   }
   drawCircuitCurrents(motionElapsed);
+  // Dim the artwork and moving lights together before drawing the UI.
+  // Switch from additive light to black at 64/128 (50%) opacity.
+  gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
+  gsKit_prim_sprite(gsGlobal, 0, 0, gsGlobal->Width, gsGlobal->Height,
+                    0, GS_SETREG_RGBA(0, 0, 0, 64));
   endDraw(saved);
 }
 

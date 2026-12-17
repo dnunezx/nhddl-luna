@@ -20,50 +20,107 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { AP_BACKGROUND,AP_VIEWS,AP_COLORS,AP_EFFECTS,AP_TEXT,AP_SOUND,AP_THEMES,AP_ANIMATIONS,AP_CATEGORY_COUNT };
-enum { AP_COLOR_GLASS,AP_COLOR_RING,AP_COLOR_EXTERIOR,AP_COLOR_INTERIOR,AP_COLOR_MENU_CUBES,AP_COLOR_COUNT };
+enum { AP_THEMES,AP_BACKGROUND,AP_INTERFACE,AP_CUBES,AP_START,AP_VIEWS,AP_MOTION,AP_CATEGORY_COUNT };
+enum { AP_GLASS,AP_FONT,AP_INTERFACE_COUNT };
+enum { AP_RING,AP_EXTERIOR,AP_INTERIOR,AP_RING_RESET,AP_RING_COUNT };
 enum { AP_CUBE_COLOR,AP_CUBE_FINISH,AP_CUBE_GLOW,AP_CUBE_RESET,AP_CUBE_ROW_COUNT };
-static const char *const categories[]={"Backgrounds","Library Views","Colors",
-  "Background Effects","Text","Ambient Sound","Themes","Animations"};
+static const char *const categories[AP_CATEGORY_COUNT]={
+  "Themes","Backgrounds","Interface","Menu Cubes","Start Menu","Library Views","Motion & Sound"
+};
+_Static_assert(AP_CATEGORY_COUNT<=LUNA_MENU_VISIBLE_ROWS,"Appearance must fit in the cube hub");
 static const char *const backgrounds[]={"Stars & Cubes","Ambient Orbs","Red Clouds",
   "System Configuration","Neo","Aurora","Ronin","Torch","Tempest","Space Flight","Underground","Static-X","Phantom"};
-static const struct {
-  const char *name;
+typedef struct {
   LibraryBackground background;
   GlassColorPreset glass;
   LunaRingColor ring,exterior,interior;
-} appearanceThemes[] = {
-  {"LUNA", LIBRARY_BACKGROUND_STARS, GLASS_COLOR_ORIGINAL,
-    LUNA_RING_ORIGINAL,LUNA_RING_ORIGINAL,LUNA_RING_ORIGINAL},
-  {"Underground", LIBRARY_BACKGROUND_UNDERGROUND, GLASS_COLOR_UNDERGROUND,
-    LUNA_RING_CRIMSON,LUNA_RING_CRIMSON,LUNA_RING_INTERIOR_DARK},
-  {"Static-X", LIBRARY_BACKGROUND_STATIC_X, GLASS_COLOR_STATIC_X,
-    LUNA_RING_BLUE,LUNA_RING_BLUE,LUNA_RING_INTERIOR_DARK},
-  {"Phantom", LIBRARY_BACKGROUND_PHANTOM, GLASS_COLOR_PHANTOM,
-    LUNA_RING_WHITE,LUNA_RING_WHITE,LUNA_RING_INTERIOR_DARK}
+  LunaMenuCubes cubes;
+  NeoColor rain;
+  AmbientOrbsColor orbs;
+} AppearanceTheme;
+static const AppearanceTheme appearanceThemes[LUNA_THEME_COUNT] = {
+  [LUNA_THEME_LUNA]={LIBRARY_BACKGROUND_STARS, GLASS_COLOR_ORIGINAL,
+    LUNA_RING_ORIGINAL,LUNA_RING_ORIGINAL,LUNA_RING_ORIGINAL,
+    .cubes={LUNA_CUBE_COLOR_ORIGINAL,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_ORIGINAL}},
+  [LUNA_THEME_UNDERGROUND]={LIBRARY_BACKGROUND_UNDERGROUND, GLASS_COLOR_UNDERGROUND,
+    LUNA_RING_CRIMSON,LUNA_RING_CRIMSON,LUNA_RING_INTERIOR_DARK,
+    .cubes={LUNA_CUBE_COLOR_ROSE,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_SOFT}},
+  [LUNA_THEME_STATIC_X]={LIBRARY_BACKGROUND_STATIC_X, GLASS_COLOR_STATIC_X,
+    LUNA_RING_BLUE,LUNA_RING_BLUE,LUNA_RING_INTERIOR_DARK,
+    .cubes={LUNA_CUBE_COLOR_BLUE,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_ORIGINAL}},
+  [LUNA_THEME_PHANTOM]={LIBRARY_BACKGROUND_PHANTOM, GLASS_COLOR_PHANTOM,
+    LUNA_RING_WHITE,LUNA_RING_WHITE,LUNA_RING_INTERIOR_DARK,
+    .cubes={LUNA_CUBE_COLOR_ORIGINAL,LUNA_CUBE_FINISH_FROSTED,LUNA_CUBE_GLOW_SOFT}},
+  [LUNA_THEME_ECLIPSE]={LIBRARY_BACKGROUND_SPACE_FLIGHT, GLASS_COLOR_BLACK,
+    LUNA_RING_VIOLET,LUNA_RING_WHITE,LUNA_RING_WHITE,
+    .cubes={LUNA_CUBE_COLOR_VIOLET,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_SOFT}},
+  [LUNA_THEME_INFERNO]={LIBRARY_BACKGROUND_TORCH, GLASS_COLOR_UNDERGROUND,
+    LUNA_RING_CRIMSON,LUNA_RING_CRIMSON,LUNA_RING_INTERIOR_DARK,
+    .cubes={LUNA_CUBE_COLOR_GOLD,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_ORIGINAL}},
+  [LUNA_THEME_GLACIER]={LIBRARY_BACKGROUND_ORBS, GLASS_COLOR_WHITE_GRAY,
+    LUNA_RING_CYAN,LUNA_RING_WHITE,LUNA_RING_WHITE,
+    .cubes={LUNA_CUBE_COLOR_CYAN,LUNA_CUBE_FINISH_FROSTED,LUNA_CUBE_GLOW_SOFT},
+    .orbs=ORBS_COLOR_CYAN},
+  [LUNA_THEME_MATRIX]={LIBRARY_BACKGROUND_NEO, GLASS_COLOR_CYBER,
+    LUNA_RING_GREEN,LUNA_RING_GREEN,LUNA_RING_INTERIOR_DARK,
+    .cubes={LUNA_CUBE_COLOR_GREEN,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_ORIGINAL},
+    .rain=NEO_COLOR_GREEN},
+  [LUNA_THEME_SAKURA]={LIBRARY_BACKGROUND_RONIN, GLASS_COLOR_BLACK,
+    LUNA_RING_ROSE,LUNA_RING_VIOLET,LUNA_RING_WHITE,
+    .cubes={LUNA_CUBE_COLOR_ROSE,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_SOFT}},
+  [LUNA_THEME_THUNDER]={LIBRARY_BACKGROUND_TEMPEST, GLASS_COLOR_STATIC_X,
+    LUNA_RING_BLUE,LUNA_RING_WHITE,LUNA_RING_WHITE,
+    .cubes={LUNA_CUBE_COLOR_BLUE,LUNA_CUBE_FINISH_FROSTED,LUNA_CUBE_GLOW_ORIGINAL}},
+  [LUNA_THEME_NEBULA]={LIBRARY_BACKGROUND_AURORA, GLASS_COLOR_ORIGINAL,
+    LUNA_RING_VIOLET,LUNA_RING_GREEN,LUNA_RING_WHITE,
+    .cubes={LUNA_CUBE_COLOR_CYAN,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_ORIGINAL}},
+  [LUNA_THEME_SOLAR]={LIBRARY_BACKGROUND_ORBS, GLASS_COLOR_BLACK,
+    LUNA_RING_WHITE,LUNA_RING_WHITE,LUNA_RING_WHITE,
+    .cubes={LUNA_CUBE_COLOR_GOLD,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_SOFT},
+    .orbs=ORBS_COLOR_GOLD},
+  [LUNA_THEME_BLOOD_MOON]={LIBRARY_BACKGROUND_RED_CLOUDS, GLASS_COLOR_UNDERGROUND,
+    LUNA_RING_CRIMSON,LUNA_RING_CRIMSON,LUNA_RING_INTERIOR_DARK,
+    .cubes={LUNA_CUBE_COLOR_ROSE,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_SOFT}},
+  [LUNA_THEME_MIDNIGHT]={LIBRARY_BACKGROUND_NEO, GLASS_COLOR_BLACK,
+    LUNA_RING_BLUE,LUNA_RING_CYAN,LUNA_RING_INTERIOR_DARK,
+    .cubes={LUNA_CUBE_COLOR_BLUE,LUNA_CUBE_FINISH_CLEAR,LUNA_CUBE_GLOW_SOFT},
+    .rain=NEO_COLOR_BLUE}
 };
-#define AP_THEME_COUNT ((int)(sizeof(appearanceThemes)/sizeof(*appearanceThemes)))
-static int appearanceThemeIndex(const LunaAppearance *a) {
-  for(int i=0;i<AP_THEME_COUNT;i++)
-    if(a->background==appearanceThemes[i].background&&a->glassColor==appearanceThemes[i].glass)return i;
-  return -1;
+// Apply a palette once. The individual controls remain the source of truth.
+static void appearanceApplyTheme(LunaAppearance *a,int theme) {
+  const AppearanceTheme *t=&appearanceThemes[theme];
+  a->background=t->background;
+  a->glassColor=t->glass;
+  a->ringColor=t->ring;
+  a->ringEffectsColor=t->exterior;
+  a->ringOrbInteriorColor=t->interior;
+  a->menuCubes=t->cubes;
+  if(t->background==LIBRARY_BACKGROUND_NEO)a->neoColor=t->rain;
+  if(t->background==LIBRARY_BACKGROUND_ORBS) {
+    // The PS2 Original artwork ignores custom colors. Keep its motion settings.
+    a->orbsAppearance=ORBS_APPEARANCE_LUNA;
+    a->orbsColor=a->tailsColor=t->orbs;
+  }
+}
+
+// Compare only settings the preset owns. Other wallpapers may retain their
+// own custom colors, speeds and shapes without changing the displayed name.
+static int appearanceMatchesTheme(const LunaAppearance *a,int theme) {
+  LunaAppearance expected=*a;
+  appearanceApplyTheme(&expected,theme);
+  return !memcmp(&expected,a,sizeof(expected));
 }
 static int appearanceResetThemeIndex(const LunaAppearance *a) {
-  int theme=appearanceThemeIndex(a);
-  if(theme>=0)return theme;
-  // A custom background can still retain its theme's interface palette.
-  for(int i=1;i<AP_THEME_COUNT;i++)
+  if(a->themeBase>LUNA_THEME_UNSET && a->themeBase<LUNA_THEME_COUNT)return a->themeBase;
+  // Older saves have no reset target. Prefer an exact match, then retain
+  // the original four themes' fallback for customized palettes.
+  for(int i=LUNA_THEME_LUNA;i<LUNA_THEME_COUNT;i++)
+    if(a->background==appearanceThemes[i].background && appearanceMatchesTheme(a,i))return i;
+  for(int i=LUNA_THEME_UNDERGROUND;i<=LUNA_THEME_PHANTOM;i++)
     if(a->glassColor==appearanceThemes[i].glass)return i;
-  for(int i=1;i<AP_THEME_COUNT;i++)
+  for(int i=LUNA_THEME_UNDERGROUND;i<=LUNA_THEME_PHANTOM;i++)
     if(a->background==appearanceThemes[i].background)return i;
-  return 0;
-}
-static void appearanceApplyTheme(LunaAppearance *a,int theme) {
-  a->background=appearanceThemes[theme].background;
-  a->glassColor=appearanceThemes[theme].glass;
-  a->ringColor=appearanceThemes[theme].ring;
-  a->ringEffectsColor=appearanceThemes[theme].exterior;
-  a->ringOrbInteriorColor=appearanceThemes[theme].interior;
+  return LUNA_THEME_LUNA;
 }
 static const char *const colors[]={"Original","Cyan","Violet","Rose","Green","Gold","White"};
 static const char *const menuCubeColors[LUNA_CUBE_COLOR_COUNT]={
@@ -85,7 +142,7 @@ typedef struct {
   char value[96];
   int rows[AP_CATEGORY_COUNT];
   int animationEditor,animationRows[2];
-  int menuCubesOpen,menuCubesRow;
+  UILibraryView startupView;
   LunaCubePageFocus pageFocus;
 } AppearanceEditor;
 
@@ -121,80 +178,97 @@ static int appearancePreview(AppearanceEditor *s,const LunaAppearance *a) {
   s->runtime=*a;return 0;
 }
 #include "appearance_animations.inc"
+static UILibraryView enabledStartupView(UILibraryView view,uint32_t enabled) {
+  return (enabled&(1U<<view))?view:lunaNavNextView(view,enabled);
+}
+static UILibraryView cycleStartupView(UILibraryView view,uint32_t enabled,int direction) {
+  int index=0;
+  while(index<UI_VIEW_COUNT&&lunaViewCycleOrder[index]!=view)index++;
+  for(int step=1;step<=UI_VIEW_COUNT;step++) {
+    UILibraryView candidate=lunaViewCycleOrder[(index+UI_VIEW_COUNT+direction*step)%UI_VIEW_COUNT];
+    if(enabled&(1U<<candidate))return candidate;
+  }
+  return view;
+}
 static const char *appearanceHubDescription(void *context,int row) {
   AppearanceEditor *s=context;
   if(s->message)return s->message;
-  static const char *const descriptions[]={
-    "Preview the background used throughout LUNA.","Choose library views and cover layouts.",
-    "Choose colors for glass, menu cubes, and the Start menu.","Tune Ambient Orbs, Neo, or Space Flight.",
-    "Choose the interface font. Wide menu headings stay unchanged.","Play ambient music while browsing.",
-    "Apply or reset a coordinated background, interface, ring and orb palette.",
-    "Choose Cinematic or Instant and customize menu motion and effects."};
+  static const char *const descriptions[AP_CATEGORY_COUNT]={
+    [AP_THEMES]="Match the wallpaper, glass, ring, orbs and menu cubes.",
+    [AP_BACKGROUND]="Preview the background used throughout LUNA.",
+    [AP_INTERFACE]="Choose a glass style and interface font.",
+    [AP_CUBES]="Customize the color, finish, and glow of menu cubes.",
+    [AP_START]="Customize the Start menu ring and orb colors.",
+    [AP_VIEWS]="Choose library views and cover layouts.",
+    [AP_MOTION]="Customize animations and ambient sound."};
   return descriptions[row];
 }
 static int appearanceRowCount(AppearanceEditor *s) {
-  if(s->category==AP_ANIMATIONS)return s->animationEditor?AP_ANIM_ROWS:3;
+  if(s->category==AP_MOTION)return s->animationEditor?AP_ANIM_ROWS:AP_MOTION_COUNT;
   if(s->category==AP_THEMES)return 2;
-  if(s->category==AP_VIEWS)return UI_VIEW_COUNT+4;
-  if(s->category==AP_COLORS)return s->menuCubesOpen?AP_CUBE_ROW_COUNT:AP_COLOR_COUNT;
-  if(s->category==AP_EFFECTS&&s->pending.background==LIBRARY_BACKGROUND_NEO)return 3;
-  if(s->category==AP_EFFECTS)return s->pending.background==LIBRARY_BACKGROUND_SPACE_FLIGHT?2:4+ORB_SHAPE_PLAYTIME;
+  if(s->category==AP_VIEWS)return 1+UI_VIEW_COUNT+4;
+  if(s->category==AP_INTERFACE)return AP_INTERFACE_COUNT;
+  if(s->category==AP_CUBES)return AP_CUBE_ROW_COUNT;
+  if(s->category==AP_START)return AP_RING_COUNT;
+  if(s->pending.background==LIBRARY_BACKGROUND_NEO)return 1+3;
+  if(s->pending.background==LIBRARY_BACKGROUND_SPACE_FLIGHT)return 1+2;
+  if(s->pending.background==LIBRARY_BACKGROUND_ORBS)return 1+4+ORB_SHAPE_PLAYTIME;
   return 1;
 }
 static const char *appearanceRowLabel(void *context,int row) {
   AppearanceEditor *s=context;
   switch(s->category) {
-    case AP_ANIMATIONS:return appearanceAnimationLabel(s,row);
+    case AP_MOTION:return appearanceAnimationLabel(s,row);
     case AP_THEMES:return row?"Reset theme":"Theme";
-    case AP_BACKGROUND:return "Background";
-    case AP_COLORS:
-      if(s->menuCubesOpen)return (const char *const[]){"Color","Finish","Glow","Reset Menu Cubes"}[row];
-      return (const char *const[]){"Glass color","Start menu ring color","Start menu exterior glow",
-        "Start menu interior glow","Menu Cubes"}[row];
-    case AP_TEXT:return "Font";
-    case AP_SOUND:return "Ambient sound";
+    case AP_INTERFACE:return row==AP_GLASS?"Glass style":"Font";
+    case AP_CUBES:return (const char *const[]){"Color","Finish","Glow","Reset Menu Cubes"}[row];
+    case AP_START:return (const char *const[]){"Ring color","Exterior glow","Interior glow","Reset colors"}[row];
     case AP_VIEWS:
+      if(!row)return "Startup view";
+      row--;
       if(row<UI_VIEW_COUNT)return lunaNavViewLabel(lunaViewCycleOrder[row]);
       return (const char *const[]){"Cover and disc layout","PS1 case style","Collections game list","Collections cover echo"}[row-UI_VIEW_COUNT];
-    default:
+    case AP_BACKGROUND:
+      if(!row)return "Background";
+      row--;
       if(s->pending.background==LIBRARY_BACKGROUND_NEO)return (const char *const[]){"Speed","Density","Color"}[row];
       if(s->pending.background==LIBRARY_BACKGROUND_SPACE_FLIGHT)return row?"Depth":"Speed";
       if(row<4)return (const char *const[]){"Behavior","Appearance","Orb color","Tail color"}[row];
       return shapes[row-4];
   }
+  return NULL;
 }
 static const char *appearanceRowValue(void *context,int row) {
   AppearanceEditor *s=context;LunaAppearance *a=&s->pending;int value=0;
   switch(s->category) {
-    case AP_ANIMATIONS:return appearanceAnimationValue(s,row);
+    case AP_MOTION:return appearanceAnimationValue(s,row);
     case AP_THEMES: {
-      if(row)return appearanceThemes[s->theme].name;
-      const int theme=appearanceThemeIndex(a);
-      return theme<0?"Custom":appearanceThemes[theme].name;
+      return (row || appearanceMatchesTheme(a,s->theme)) ? lunaThemeNames[s->theme] : "Custom";
     }
-    case AP_BACKGROUND:return backgrounds[a->background];
-    case AP_COLORS:
-      if(s->menuCubesOpen) {
-        if(row==AP_CUBE_COLOR)return menuCubeColors[a->menuCubes.color];
-        if(row==AP_CUBE_FINISH)return menuCubeFinishes[a->menuCubes.finish];
-        if(row==AP_CUBE_GLOW)return menuCubeGlows[a->menuCubes.glow];
-        return NULL;
-      }
-      if(row==AP_COLOR_MENU_CUBES)return NULL;
-      if(row==AP_COLOR_GLASS)
-        return (const char *const[]){"Original","Luminous","Cosmic","Cyber","Underground","Static-X","Phantom"}[a->glassColor];
+    case AP_INTERFACE:
+      if(row==AP_FONT)return a->font==UI_FONT_PSBBN?"PSBBN":"DejaVu";
+      return (const char *const[]){"Original","Luminous","Cosmic","Cyber","Underground","Static-X","Phantom"}[a->glassColor];
+    case AP_CUBES:
+      if(row==AP_CUBE_COLOR)return menuCubeColors[a->menuCubes.color];
+      if(row==AP_CUBE_FINISH)return menuCubeFinishes[a->menuCubes.finish];
+      if(row==AP_CUBE_GLOW)return menuCubeGlows[a->menuCubes.glow];
+      return NULL;
+    case AP_START:
+      if(row==AP_RING_RESET)return NULL;
       return (const char *const[]){"Original","Cyan","Blue","Violet","Rose","Green","White","Crimson","Dark"}[
-        row==AP_COLOR_RING?a->ringColor:row==AP_COLOR_EXTERIOR?a->ringEffectsColor:a->ringOrbInteriorColor];
-    case AP_TEXT:return a->font==UI_FONT_PSBBN?"PSBBN":"DejaVu";
-    case AP_SOUND:value=a->ambientSound;break;
+        row==AP_RING?a->ringColor:row==AP_EXTERIOR?a->ringEffectsColor:a->ringOrbInteriorColor];
     case AP_VIEWS:
+      if(!row)return lunaNavViewLabel(enabledStartupView(s->startupView,a->enabledViews));
+      row--;
       if(row<UI_VIEW_COUNT)value=(a->enabledViews>>lunaViewCycleOrder[row])&1;
       else if(row==UI_VIEW_COUNT)return a->classicOverlap?"Overlap":"Separate";
       else if(row==UI_VIEW_COUNT+1)return a->ps1CaseStyle==PS1_CASE_SQUARE?"Square":"Tall";
       else if(row==UI_VIEW_COUNT+2)value=a->collectionGameList;
       else value=a->collectionCoverEcho;
       break;
-    default:
+    case AP_BACKGROUND:
+      if(!row)return backgrounds[a->background];
+      row--;
       if(a->background==LIBRARY_BACKGROUND_NEO) {
         if(row==0)return (const char *const[]){"Slow","Normal","Fast"}[a->neoSpeed];
         if(row==1)return (const char *const[]){"Sparse","Normal","Dense"}[a->neoDensity];
@@ -215,25 +289,33 @@ static const char *appearanceRowValue(void *context,int row) {
 static const char *appearanceRowDescription(void *context,int row) {
   AppearanceEditor *s=context;
   if(s->message)return s->message;
-  if(s->category==AP_ANIMATIONS)return appearanceAnimationDescription(s,row);
-  if(s->category==AP_VIEWS&&row==UI_VIEW_COUNT+3)
+  if(s->category==AP_MOTION)return appearanceAnimationDescription(s,row);
+  if(s->category==AP_VIEWS&&!row)return "Choose the enabled library view LUNA opens at startup.";
+  if(s->category==AP_VIEWS&&row==UI_VIEW_COUNT+4)
     return "Show a blurred copy of the selected cover behind Collections. Off by default.";
   if(s->category==AP_THEMES)return row?
-    "Press X to restore this theme's background, glass, ring and orb colors.":
-    "Choose a matching background, glass, ring and orb palette. Changes save automatically.";
-  if(s->category==AP_COLORS) {
-    if(s->menuCubesOpen)return (const char *const[]){
+    "Press X to restore the listed theme, including cube colors, finish and glow.":
+    "Themes save automatically. Customize each setting afterward.";
+  if(s->category==AP_INTERFACE)return row==AP_GLASS?
+    "Style panels and highlights. Menu cubes keep their own colors.":
+    "Choose the interface font. Wide menu headings stay unchanged.";
+  if(s->category==AP_CUBES)return (const char *const[]){
       "Set the color of the floating menu cubes.",
       "Choose clear or frosted glass for menu cubes.",
       "Set the strength of the outline glow.",
       "Restore the original menu cube appearance."
     }[row];
-    if(row==AP_COLOR_RING)return "Colors the Start-menu ring and ripples.";
-    if(row==AP_COLOR_EXTERIOR)return "Colors the Start-menu orbs' outer glow.";
-    if(row==AP_COLOR_INTERIOR)return "Colors the Start-menu orbs' inner glow and explosions.";
-    if(row==AP_COLOR_MENU_CUBES)return "Customize the color, finish, and glow of menu cubes.";
+  if(s->category==AP_START) {
+    if(row==AP_RING)return "Colors the Start-menu ring and ripples.";
+    if(row==AP_EXTERIOR)return "Colors the Start-menu orbs' outer glow.";
+    if(row==AP_INTERIOR)return "Colors the Start-menu orbs' inner glow and explosions.";
+    return "Restore the original Start menu ring and orb colors.";
   }
-  if(s->category==AP_EFFECTS) {
+  if(s->category==AP_BACKGROUND) {
+    if(!row)return appearanceRowCount(s)>1?
+      "Left / Right chooses a background. Down opens its effects.":
+      "Left / Right chooses a background.";
+    row--;
     if(s->pending.background==LIBRARY_BACKGROUND_NEO)return (const char *const[]){
       "Change how quickly Neo's characters fall. Normal keeps the original speed.",
       "Choose sparse, normal, or dense rain. Normal keeps the original column count.",
@@ -247,8 +329,10 @@ static const char *appearanceRowDescription(void *context,int row) {
 }
 static void appearanceAdjust(void *context,int row,int direction) {
   AppearanceEditor *s=context;s->message=NULL;
-  if(s->category==AP_ANIMATIONS && !appearanceAnimationCanAdjust(s,row,direction))return;
+  if(s->category==AP_MOTION && !appearanceAnimationCanAdjust(s,row,direction))return;
   if(s->category==AP_THEMES&&row==1&&direction!=0)return;
+  if(s->category==AP_CUBES&&row==AP_CUBE_RESET&&direction!=0)return;
+  if(s->category==AP_START&&row==AP_RING_RESET&&direction!=0)return;
   if(s->loadError) {
     LunaAppearance recovered;
     s->savedAt=0;
@@ -260,33 +344,47 @@ static void appearanceAdjust(void *context,int row,int direction) {
   LunaAppearance candidate=s->pending;
   int selectedTheme=s->theme;
   switch(s->category) {
-    case AP_ANIMATIONS:appearanceAnimationAdjust(s,&candidate,row,direction);break;
+    case AP_MOTION:appearanceAnimationAdjust(s,&candidate,row,direction);break;
     case AP_THEMES: {
       if(!row) {
-        int theme=appearanceThemeIndex(&candidate);
-        selectedTheme=theme<0?(direction<0?AP_THEME_COUNT-1:1):(theme+AP_THEME_COUNT+direction)%AP_THEME_COUNT;
+        selectedTheme+=direction;
+        if(selectedTheme>=LUNA_THEME_COUNT)selectedTheme=LUNA_THEME_LUNA;
+        if(selectedTheme<LUNA_THEME_LUNA)selectedTheme=LUNA_THEME_COUNT-1;
       }
       appearanceApplyTheme(&candidate,selectedTheme);
       break;
     }
-    case AP_BACKGROUND:candidate.background=(candidate.background+LIBRARY_BACKGROUND_COUNT+direction)%LIBRARY_BACKGROUND_COUNT;break;
-    case AP_COLORS:
-      if(s->menuCubesOpen) {
-        LunaMenuCubes *cubes=&candidate.menuCubes;
-        switch(row) {
-          case AP_CUBE_COLOR:cubes->color=(cubes->color+LUNA_CUBE_COLOR_COUNT+direction)%LUNA_CUBE_COLOR_COUNT;break;
-          case AP_CUBE_FINISH:cubes->finish=(cubes->finish+LUNA_CUBE_FINISH_COUNT+direction)%LUNA_CUBE_FINISH_COUNT;break;
-          case AP_CUBE_GLOW:cubes->glow=(cubes->glow+LUNA_CUBE_GLOW_COUNT+direction)%LUNA_CUBE_GLOW_COUNT;break;
-          case AP_CUBE_RESET:*cubes=(LunaMenuCubes){0};break;
-        }
-      } else if(row==AP_COLOR_INTERIOR)candidate.ringOrbInteriorColor=(candidate.ringOrbInteriorColor+LUNA_RING_INTERIOR_COLOR_COUNT+direction)%LUNA_RING_INTERIOR_COLOR_COUNT;
-      else if(row==AP_COLOR_EXTERIOR)candidate.ringEffectsColor=(candidate.ringEffectsColor+LUNA_RING_COLOR_COUNT+direction)%LUNA_RING_COLOR_COUNT;
-      else if(row==AP_COLOR_RING)candidate.ringColor=(candidate.ringColor+LUNA_RING_COLOR_COUNT+direction)%LUNA_RING_COLOR_COUNT;
-      else if(row==AP_COLOR_GLASS)candidate.glassColor=(candidate.glassColor+GLASS_COLOR_COUNT+direction)%GLASS_COLOR_COUNT;
+    case AP_INTERFACE:
+      if(row==AP_GLASS)candidate.glassColor=(candidate.glassColor+GLASS_COLOR_COUNT+direction)%GLASS_COLOR_COUNT;
+      else candidate.font=(candidate.font+UI_FONT_COUNT+direction)%UI_FONT_COUNT;
       break;
-    case AP_TEXT:candidate.font=(candidate.font+UI_FONT_COUNT+direction)%UI_FONT_COUNT;break;
-    case AP_SOUND:candidate.ambientSound^=1;break;
+    case AP_CUBES: {
+      LunaMenuCubes *cubes=&candidate.menuCubes;
+      switch(row) {
+        case AP_CUBE_COLOR:cubes->color=(cubes->color+LUNA_CUBE_COLOR_COUNT+direction)%LUNA_CUBE_COLOR_COUNT;break;
+        case AP_CUBE_FINISH:cubes->finish=(cubes->finish+LUNA_CUBE_FINISH_COUNT+direction)%LUNA_CUBE_FINISH_COUNT;break;
+        case AP_CUBE_GLOW:cubes->glow=(cubes->glow+LUNA_CUBE_GLOW_COUNT+direction)%LUNA_CUBE_GLOW_COUNT;break;
+        case AP_CUBE_RESET:*cubes=(LunaMenuCubes){0};break;
+      }
+      break;
+    }
+    case AP_START:
+      if(row==AP_INTERIOR)candidate.ringOrbInteriorColor=(candidate.ringOrbInteriorColor+LUNA_RING_INTERIOR_COLOR_COUNT+direction)%LUNA_RING_INTERIOR_COLOR_COUNT;
+      else if(row==AP_EXTERIOR)candidate.ringEffectsColor=(candidate.ringEffectsColor+LUNA_RING_COLOR_COUNT+direction)%LUNA_RING_COLOR_COUNT;
+      else if(row==AP_RING)candidate.ringColor=(candidate.ringColor+LUNA_RING_COLOR_COUNT+direction)%LUNA_RING_COLOR_COUNT;
+      else candidate.ringColor=candidate.ringEffectsColor=candidate.ringOrbInteriorColor=LUNA_RING_ORIGINAL;
+      break;
     case AP_VIEWS:
+      if(!row) {
+        UILibraryView current=enabledStartupView(s->startupView,candidate.enabledViews);
+        UILibraryView next=cycleStartupView(current,candidate.enabledViews,direction);
+        if(next==current)return;
+        s->savedAt=0;
+        if(saveStartupLibraryView(s->target,next))s->message="Could not save global settings";
+        else {s->startupView=next;s->savedAt=uiNowMs();}
+        return;
+      }
+      row--;
       if(row<UI_VIEW_COUNT) {
         uint32_t bit=1U<<lunaViewCycleOrder[row];
         if(candidate.enabledViews==bit) {s->message="Keep at least one library view enabled.";return;}
@@ -296,7 +394,12 @@ static void appearanceAdjust(void *context,int row,int direction) {
       else if(row==UI_VIEW_COUNT+2)candidate.collectionGameList^=1;
       else candidate.collectionCoverEcho^=1;
       break;
-    default:
+    case AP_BACKGROUND:
+      if(!row) {
+        candidate.background=(candidate.background+LIBRARY_BACKGROUND_COUNT+direction)%LIBRARY_BACKGROUND_COUNT;
+        break;
+      }
+      row--;
       if(candidate.background==LIBRARY_BACKGROUND_NEO) {
         uint32_t *value=row==0?&candidate.neoSpeed:row==1?&candidate.neoDensity:&candidate.neoColor;
         unsigned count=row==0?NEO_SPEED_COUNT:row==1?NEO_DENSITY_COUNT:NEO_COLOR_COUNT;
@@ -324,6 +427,7 @@ static void appearanceAdjust(void *context,int row,int direction) {
       }
   }
   if(!memcmp(&candidate,&s->pending,sizeof(candidate)))return;
+  candidate.themeBase=selectedTheme;
   s->savedAt=0;
   if(appearancePreview(s,&candidate)) {s->message="Could not preview appearance";return;}
   if(saveAppearance(s->target,&candidate)) {
@@ -341,6 +445,7 @@ int uiAppearanceLoop(Target *target) {
   // The file browser or another application may have removed the settings.
   resetAppearanceCache();
   state.loadError=loadAppearance(target,&state.saved);
+  state.startupView=loadStartupLibraryView(target);
   state.pending=state.runtime=state.saved;
   state.theme=appearanceResetThemeIndex(&state.saved);
   // Empty-library entry has not run the library's appearance initialization.
@@ -404,13 +509,7 @@ static const char *defaultsDescription(void *context,int row) {
 static void defaultsAdjust(void *context,int row,int direction) {
   DefaultsEditor *s=context;
   if(row==DEFAULT_STARTUP_VIEW) {
-    int index=0;
-    while(index<UI_VIEW_COUNT&&lunaViewCycleOrder[index]!=s->startupView)index++;
-    UILibraryView candidate=s->startupView;
-    for(int step=1;step<=UI_VIEW_COUNT;step++) {
-      candidate=lunaViewCycleOrder[(index+UI_VIEW_COUNT+direction*step)%UI_VIEW_COUNT];
-      if(s->enabledViews&(1U<<candidate))break;
-    }
+    UILibraryView candidate=cycleStartupView(s->startupView,s->enabledViews,direction);
     if(candidate==s->startupView)return;
     if(saveStartupLibraryView(s->target,candidate))s->error="Could not save global settings";
     else {s->startupView=candidate;s->error=NULL;}
@@ -439,9 +538,7 @@ static void defaultsSubmenuBegin(void *context) {
   DefaultsEditor *state=context;
   state->logo=loadPS2LogoEnabled(state->target);state->core=loadGameCoreOpl(state->target);
   state->enabledViews=loadEnabledLibraryViews(state->target);
-  state->startupView=loadStartupLibraryView(state->target);
-  if(!(state->enabledViews&(1U<<state->startupView)))
-    state->startupView=lunaNavNextView(state->startupView,state->enabledViews);
+  state->startupView=enabledStartupView(loadStartupLibraryView(state->target),state->enabledViews);
   state->error=NULL;state->selected=0;
   state->focus=(LunaCubePageFocus){.selected=-1,.glideMs=150};
 }

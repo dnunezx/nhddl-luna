@@ -229,7 +229,7 @@ static void drawFileManagerModalHelp(int left, int right, int bottom,
                                      PromptBar help) {
   int line = getFontLineHeight();
   drawMenuPromptBar(&fileFooterTransitions[2],left + 14, bottom - line - 12, right - 14, bottom - 8, 14,
-                    HeaderTextColor, help,1);
+                    FooterTextColor, help,1);
 }
 
 static void drawFileManagerWrapped(const char *text, int left, int top,
@@ -318,7 +318,7 @@ static void drawBrowserPageFooter(PromptBar footer) {
   }
   footer.items=prompts;footer.count=count;
   drawMenuPromptBar(&fileFooterTransitions[0],20,gsGlobal->Height-footerHeight+8,
-      gsGlobal->Width-20,gsGlobal->Height,8,FontMainColor,footer,1);
+      gsGlobal->Width-20,gsGlobal->Height,8,FooterTextColor,footer,1);
 }
 
 static void drawBrowserFrameSelected(const char *heading, const char *path,
@@ -387,7 +387,7 @@ static void drawBrowserFrameSelected(const char *heading, const char *path,
   drawTextWindow(left + 18, listBottom, right, gsGlobal->Height - footerHeight,
                  0, HeaderTextColor, ALIGN_LEFT, status);
   drawMenuPromptBar(&fileFooterTransitions[0],left + 18, gsGlobal->Height - footerHeight, right,
-                    gsGlobal->Height, 0, HeaderTextColor, footer,1);
+                    gsGlobal->Height, 0, FooterTextColor, footer,1);
   presentBrowserFrame();
 }
 
@@ -712,14 +712,14 @@ static int editBrowserText(const char *title, char *name, size_t capacity,
         {ICON_TRIANGLE, lunaText("Delete")}, {ICON_R1, lunaText("Case")}};
     // This editor waits for input after presenting a single frame.
     drawPromptBar(left + 14, editTop, right - 14, editTop + line, 15,
-                  HeaderTextColor, (PromptBar){NULL, edit, 4});
+                  FooterTextColor, (PromptBar){NULL, edit, 4});
     PromptBar done = PROMPT_TWO(ICON_START, lunaText("Save"), ICON_CIRCLE, lunaText("Cancel"));
     if (browserPageSection)
       drawPromptBar(20, gsGlobal->Height - footerHeight + 8, gsGlobal->Width - 20,
-                    gsGlobal->Height, 8, FontMainColor, done);
+                    gsGlobal->Height, 8, FooterTextColor, done);
     else
       drawPromptBar(left + 14, bottom - line - 12, right - 14,
-                    bottom - 8, 14, HeaderTextColor, done);
+                    bottom - 8, 14, FooterTextColor, done);
     presentBrowserFrame();
     int input = waitForInput(-1);
     if (input & PAD_CIRCLE)
@@ -1210,14 +1210,14 @@ static void drawFileManagerFooter(int left, int right, PromptBar footer) {
                     glassPresetColor(0x55, 0x9A, 0xB8, 0x48));
   if (footer.note != NULL || footer.count > 0) {
     drawMenuPromptBar(&fileFooterTransitions[1],left + 8, top + 6, right - 8, bottom, 0,
-                      HeaderTextColor, footer,1);
+                      FooterTextColor, footer,1);
     return;
   }
   const ButtonPrompt controls[] = {
       {ICON_CROSS, lunaText("Open")}, {ICON_SQUARE, lunaText("Select")},
       {ICON_TRIANGLE, lunaText("Options")}, {ICON_CIRCLE, lunaText("Back")}};
   drawMenuPromptBar(&fileFooterTransitions[1],left + 8, top + 6, right - 8, bottom, 0,
-                    HeaderTextColor, (PromptBar){NULL, controls, 4},1);
+                    FooterTextColor, (PromptBar){NULL, controls, 4},1);
 }
 
 
@@ -1432,7 +1432,7 @@ static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
         {ICON_R1, lunaText("Tray")}, {ICON_START,
          fileManagerScene.move && *fileManagerScene.move ? lunaText("Move here") : lunaText("Paste here")}};
     drawMenuPromptBar(&fileFooterTransitions[4],actionLeft, layout.summaryTop, right - 8, layout.summaryTop + line,
-                   5, HeaderTextColor, (PromptBar){NULL, ready, browser->root >= 0 ? 2 : 1},1);
+                   5, FooterTextColor, (PromptBar){NULL, ready, browser->root >= 0 ? 2 : 1},1);
   }
   const char *message = status;
   if (progressPercent < 0 && footer.count == 0) {
@@ -2360,7 +2360,7 @@ static void viewTextFile(const char *path, char *status, size_t statusSize) {
         {ICON_DPAD, lunaText("Scroll")}, {ICON_L1, lunaText("Page up")},
         {ICON_R1, lunaText("Page down")}, {ICON_CIRCLE, lunaText("Back")}};
     drawMenuPromptBar(&fileFooterTransitions[3],left + 8, gsGlobal->Height - footerHeight, right - 8,
-        gsGlobal->Height - 8, 0, HeaderTextColor, (PromptBar){NULL, controls, 4},1);
+        gsGlobal->Height - 8, 0, FooterTextColor, (PromptBar){NULL, controls, 4},1);
     presentBrowserFrame();
     int input = readInput();
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) break;

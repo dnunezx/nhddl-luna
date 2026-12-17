@@ -65,8 +65,8 @@ typedef struct {
   uint32_t releaseStartMs;
 } LunaQuickMenu;
 
-// Returns a direct action, or -1. R1 release starts the close delay; another
-// R1 press dismisses it. Capture lasts through the delay and control release.
+// Returns a direct action, or -1. R2 release starts the close delay; another
+// R2 press dismisses it. Capture lasts through the delay and control release.
 int lunaQuickMenuUpdate(LunaQuickMenu *menu, int held, int controlsHeld,
                         int count, int shortcut, uint32_t now);
 

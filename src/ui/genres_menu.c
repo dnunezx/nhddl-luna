@@ -225,7 +225,7 @@ footer:
   const ButtonPrompt browse[]={{ICON_CROSS,lunaText(m->inGames?"Launch":"Open")},{ICON_TRIANGLE,lunaText("Assign")},
                                {ICON_CIRCLE,lunaText(m->inGames?"Genres":"Back")}};
   drawPromptBar(20,gsGlobal->Height-footerHeight+8,gsGlobal->Width-20,gsGlobal->Height,
-      8,FontMainColor,(PromptBar){NULL,browse,3});
+      8,FooterTextColor,(PromptBar){NULL,browse,3});
 present:
   gsKit_set_test(gsGlobal,GS_ZTEST_ON);
   gsKit_queue_exec(gsGlobal);gsKit_finish();gsKit_sync_flip(gsGlobal);usleep(1000);

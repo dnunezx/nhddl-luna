@@ -13,7 +13,7 @@ void uiCubeSubmenuFooterDraw(const PromptBar *bar,float opacity) {
       cubeFooterDesired.items[i]=(ButtonPrompt){bar->items[i].icon,cubeFooterDesired.labels[i]};
     }
   } else drawMenuPromptBar(&cubeFooterTransition,(int)cubeSX(32),gsGlobal->Height-footerHeight+8,
-      (int)cubeSX(608),gsGlobal->Height,7,HeaderTextColor,*bar,opacity);
+      (int)cubeSX(608),gsGlobal->Height,7,FooterTextColor,*bar,opacity);
 }
 static void cubeMenuTextScaled(int left,int top,int right,int z,float scale,uint64_t color,
                                const char *text,int rightAligned) {
@@ -87,11 +87,11 @@ void uiCubeOptionsFooterDraw(const char *action,float opacity) {
   ButtonPrompt prompts[]={{ICON_CIRCLE,lunaText("Back")},{ICON_CROSS,lunaText(action)}};
   PromptBar bar={NULL,prompts,2};
   drawPromptBarTransition(20,gsGlobal->Height-footerHeight+8,gsGlobal->Width-20,gsGlobal->Height,
-      8,FontMainColor,bar,bar,1,opacity);
+      8,FooterTextColor,bar,bar,1,opacity);
 }
 void uiCubeOptionsFooterTransitionDraw(float libraryProgress,float pageProgress) {
   ButtonPrompt library[]={{ICON_CIRCLE,lunaText("View")},{ICON_CROSS,lunaText("Launch")},
-      {ICON_START,lunaText("Menu")},{ICON_R1,lunaText("More")}};
+      {ICON_START,lunaText("Menu")},{ICON_QUICK_R2,lunaText("More")}};
   ButtonPrompt hub[]={{ICON_CIRCLE,lunaText("Back")},{ICON_CROSS,lunaText("Open")}};
   ButtonPrompt page[]={{ICON_CIRCLE,lunaText("Back")},{ICON_CROSS,lunaText("Change")}};
   PromptBar from={NULL,library,4},to={NULL,hub,2};
@@ -100,7 +100,7 @@ void uiCubeOptionsFooterTransitionDraw(float libraryProgress,float pageProgress)
     from=to;to=(PromptBar){NULL,page,2};progress=pageProgress;
   }
   drawPromptBarTransition(20,gsGlobal->Height-footerHeight+8,gsGlobal->Width-20,gsGlobal->Height,
-      8,FontMainColor,from,to,progress,1);
+      8,FooterTextColor,from,to,progress,1);
 }
 void uiCubeSubmenuFocusDraw(int left,int top,int right,int bottom,float opacity) {
   gsKit_prim_sprite(gsGlobal,left,top,right,bottom,6,
@@ -311,15 +311,20 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
       portal=0;
       cubeGlassBuild(&scene[portal],m->selected,m,camera,overall);
     }
+    // The crystal pass owns the cube material. The revealed panel uses
+    // neutral glass under the interface palette, even in the fallback path.
     if(crystal)scene[portal].fade*=pane;
+    if(crystal || pane>=1)scene[portal].style=NULL;
+    else scene[portal].paneMix=pane;
     cubeGlassDraw(&scene[portal],camera);
   }
   cubeRestoreGlassState();
   if(!cubePageSceneOnly) {
   /* Leave extra clearance for the wordmark's left edge on a CRT. */
   float logoX=fmaxf(56,60+m->contentOffsetX);
-  if(hub->gameOptionsLogo)
-    drawGameOptionsLogo(cubeSX(logoX),cubeSY(20),cubeSX(78),6,cubeColor(185,210,235,text));
+  if(hub->logo!=CUBE_LOGO_DEFAULT)
+    drawSettingsLunaLogo(cubeSX(logoX-39),cubeSY(20),6,cubeColor(185,210,235,text),
+                         hub->logo==CUBE_LOGO_SETTINGS_THEMED);
   else
     drawLunaLogo(cubeSX(logoX),cubeSY(20),cubeSX(78),6,cubeColor(185,210,235,text));
   uiCubeMenuTextDraw((int)cubeSX(60+m->contentOffsetX),(int)cubeSY(128),
@@ -368,7 +373,7 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
     if(opacity>0)submenu->draw(submenu->context,opacity);
   }
   if(cubeFooterCollect)drawMenuPromptBar(&cubeFooterTransition,(int)cubeSX(32),gsGlobal->Height-footerHeight+8,
-      (int)cubeSX(608),gsGlobal->Height,7,HeaderTextColor,
+      (int)cubeSX(608),gsGlobal->Height,7,FooterTextColor,
       (PromptBar){NULL,cubeFooterDesired.items,cubeFooterDesired.count},overall);
   cubeFooterCollect=0;
   // One footer owns the whole handoff, independent of the scene's text fades.

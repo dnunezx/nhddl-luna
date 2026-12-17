@@ -89,7 +89,7 @@ static void ringDraw(RingMenu *menu,int hasLibrary,const char *status) {
   gsGlobal->PrimAlphaEnable=GS_SETTING_ON;
   gsKit_set_primalpha(gsGlobal,GS_SETREG_ALPHA(0,1,0,1,0),0);
   ringOpacity=1;
-  gsKit_prim_sprite(gsGlobal,0,0,gsGlobal->Width,gsGlobal->Height,1,ringColor(0,2,18,75));
+  gsKit_prim_sprite(gsGlobal,0,0,gsGlobal->Width,gsGlobal->Height,1,ringColor(0,0,0,64));
   /* Modest branding rather than the previous dashboard heading/cards. */
   drawGameOptionsLogo(ringSX(320),ringSY(15),ringSX(78),4,ringColor(179,198,216,128));
   if(status) ringText(320,43,400,18,ringColor(215,229,244,128),status);
@@ -166,7 +166,7 @@ static void ringDraw(RingMenu *menu,int hasLibrary,const char *status) {
   static MenuPromptTransition footerTransition;
   ButtonPrompt prompts[]={{ICON_CROSS,lunaText("Open")},{ICON_CIRCLE,lunaText("Back")}};
   drawMenuPromptBar(&footerTransition,(int)ringSX(100),(int)ringSY(413),(int)ringSX(540),(int)ringSY(442),4,
-      HeaderTextColor,(PromptBar){NULL,prompts,2},menu->closing?1-ringClamp(menu->exit/2000):ringClamp(menu->entry/600));
+      FooterTextColor,(PromptBar){NULL,prompts,2},menu->closing?1-ringClamp(menu->exit/2000):ringClamp(menu->entry/600));
   gsKit_set_primalpha(gsGlobal,savedBlend,savedPabe); gsGlobal->PrimAlphaEnable=savedAlpha;
   *gsGlobal->Test=savedTest; gsKit_set_test(gsGlobal,GS_ZTEST_ON);
   setAuthoredTextLayout(previousTextLayout);
