@@ -9,7 +9,7 @@ typedef struct {
   CubeGlassFace face[6];
   CubeVec position;
   CubeRotation rotation;
-  float left,top,width,height,depth,fade,highlight;
+  float left,top,width,height,depth,fade,highlight,side;
   unsigned visible;
   /* The PS Now adapter uses its own refraction mapping. */
   int nativeTint;
@@ -28,8 +28,6 @@ static int cubeWorkReady,cubeRenderTarget=-1;
 static const CubeGlass *cubeRenderScene;
 static float cubeTextureScaleX=1,cubeTextureScaleY=1;
 static float cubeSceneScale=1,cubeSceneOffsetX,cubeSceneOffsetY;
-/* Borrow the existing background pages AFTER drawing that background. */
-extern int uiBorrowBackgroundWorkPages(GSTEXTURE *pages);
 static float cubeSX(float x){return x*gsGlobal->Width/640;}
 static float cubeSY(float y){return y*gsGlobal->Height/480;}
 static uint64_t cubeColor(int r,int g,int b,float alpha) {
@@ -200,6 +198,7 @@ static void cubeGlassBuild(CubeGlass *s,int row,const CubeMenu *m,CubeVec camera
   s->style=&cubeMenuStyle;
   CubeVec angles=cubeRotation(row%CUBE_PATH_COUNT,m->phase[index]);
   const float side=m->cubeSide;
+  s->side=side;
   CubeVec size={side,side,side};
   int portal=m->submenuOpen&&row==m->selected;
   if(portal) {
@@ -243,6 +242,18 @@ static void cubeGlassBuild(CubeGlass *s,int row,const CubeMenu *m,CubeVec camera
     if(s->width<=0||s->height<=0)s->fade=0;
   }
 }
+static CubeVec cubeStyleTint(const LunaMenuCubes *style) {
+  static const CubeVec tints[LUNA_CUBE_COLOR_COUNT]={
+    [LUNA_CUBE_COLOR_ORIGINAL]={1,1,1},
+    [LUNA_CUBE_COLOR_CYAN]={.62f,1.10f,1.18f},
+    [LUNA_CUBE_COLOR_BLUE]={.63f,.83f,1.32f},
+    [LUNA_CUBE_COLOR_VIOLET]={1.02f,.66f,1.32f},
+    [LUNA_CUBE_COLOR_ROSE]={1.33f,.66f,.88f},
+    [LUNA_CUBE_COLOR_GREEN]={.65f,1.24f,.78f},
+    [LUNA_CUBE_COLOR_GOLD]={1.34f,1.07f,.55f},
+  };
+  return tints[style->color];
+}
 enum {CUBE_REFRACTION_BACK,CUBE_REFRACTION_FRONT,CUBE_REFLECTION_BACK,CUBE_REFLECTION_FRONT,CUBE_GLOSS};
 static void cubeGlassFaces(const CubeGlass *s,CubeVec camera,int pass,CubeVec offset,float brightness) {
   int front=pass==CUBE_REFRACTION_FRONT||pass==CUBE_REFLECTION_FRONT||pass==CUBE_GLOSS;
@@ -259,15 +270,7 @@ static void cubeGlassFaces(const CubeGlass *s,CubeVec camera,int pass,CubeVec of
       r*=s->tint.x;g*=s->tint.y;b*=s->tint.z;
     }
     if(s->style && s->style->color!=LUNA_CUBE_COLOR_ORIGINAL) {
-      static const CubeVec tints[LUNA_CUBE_COLOR_COUNT]={
-        [LUNA_CUBE_COLOR_CYAN]={.62f,1.10f,1.18f},
-        [LUNA_CUBE_COLOR_BLUE]={.63f,.83f,1.32f},
-        [LUNA_CUBE_COLOR_VIOLET]={1.02f,.66f,1.32f},
-        [LUNA_CUBE_COLOR_ROSE]={1.33f,.66f,.88f},
-        [LUNA_CUBE_COLOR_GREEN]={.65f,1.24f,.78f},
-        [LUNA_CUBE_COLOR_GOLD]={1.34f,1.07f,.55f},
-      };
-      const CubeVec tint=tints[s->style->color];
+      const CubeVec tint=cubeStyleTint(s->style);
       r*=tint.x;g*=tint.y;b*=tint.z;
     }
   }

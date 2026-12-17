@@ -1,4 +1,5 @@
 #include "cube_glass.inc"
+#include "cube_crystal.inc"
 static MenuPromptTransition cubeFooterTransition;
 static MenuPromptSnapshot cubeFooterDesired;
 static int cubeFooterCollect;
@@ -292,16 +293,25 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
     while(j>0&&scene[order[j-1]].depth<scene[index].depth){order[j]=order[j-1];j--;}
     order[j]=index;
   }
-  for(int i=0;i<sceneCount;i++) {
-    if(order[i]==portal)continue;
-    cubeGlassDraw(&scene[order[i]],camera);
+  int focus=m->selected-firstRow;
+  /* Hand the expanding crystal back to the full-size glass pane by the
+   * existing text reveal. Other rows keep their material as they fade. */
+  float pane=cubeSmooth(submenuProgress/.28f);
+  int crystal=submenuProgress<1 && (!m->submenuOpen || (portal>=0 && portal<sceneCount)) &&
+      crystalDrawScene(scene,order,sceneCount,camera,focus,pane);
+  if(!crystal) {
+    for(int i=0;i<sceneCount;i++) {
+      if(order[i]==portal)continue;
+      cubeGlassDraw(&scene[order[i]],camera);
+    }
   }
-  if(m->submenuOpen) {
+  if(m->submenuOpen && (!crystal || pane>0)) {
     // A quick open can select a crystal before it enters the scrolling window.
     if(portal<0||portal>=sceneCount) {
       portal=0;
       cubeGlassBuild(&scene[portal],m->selected,m,camera,overall);
     }
+    if(crystal)scene[portal].fade*=pane;
     cubeGlassDraw(&scene[portal],camera);
   }
   cubeRestoreGlassState();

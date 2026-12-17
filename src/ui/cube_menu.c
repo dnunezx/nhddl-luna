@@ -213,13 +213,17 @@ void uiCubeAppearancePreviewDraw(float opacity) {
     gsKit_prim_sprite(gsGlobal,cubeSX(126),cubeSY(y),cubeSX(414),cubeSY(y+1.5f),6,
         cubeColor(94,120,154,.32f*opacity));
   }
+  CubeGlass samples[2];
+  const int order[2]={0,1};
   for(int selected=0;selected<2;selected++) {
     const float centerX=198+selected*144;
-    CubeGlass sample={.position={320-centerX,240-centerY,0}, .depth=500,
+    samples[selected]=(CubeGlass){.position={320-centerX,240-centerY,0}, .depth=500, .side=side,
       .left=centerX-extent, .top=centerY-extent, .width=2*extent, .height=2*extent,
       .fade=opacity, .highlight=selected, .style=&cubeMenuStyle};
-    cubeGlassBuildFaces(&sample,angles,size,camera);
-    cubeGlassDraw(&sample,camera);
+    cubeGlassBuildFaces(&samples[selected],angles,size,camera);
+  }
+  if(!crystalDrawScene(samples,order,2,camera,1,0)) {
+    for(int i=0;i<2;i++)cubeGlassDraw(&samples[i],camera);
   }
   cubeRenderScene=savedScene;
   cubeRestoreGlassState();
@@ -354,6 +358,7 @@ int uiCubeHubLoop(int *selected,const char *status,const LunaCubeHub *hub) {
     menu.scroll=menu.scrollFrom=menu.firstRow;
   }
   cubeMaterialInit();
+  crystalReady=uiBorrowCubeGlassMaps(&crystalBump,&crystalReflection,&crystalScratch);
   int previous=pollInput(),destination=-1,confirm=0;
   const LunaCubeSubmenu *submenu=NULL;
   int repeatHeld=0;uint32_t repeatAt=0;

@@ -220,28 +220,45 @@ static int loadBiosFogTexture(void) {
   return 0;
 }
 
+static int loadCubeMap(FILE *rom, const char *name, u32 *pixels) {
+  long offset;
+  uint32_t size;
+  static unsigned char expanded[64 * 64];
+  if (tunnelFindResource(rom, name, &offset, &size) ||
+      tunnelExpandResource(rom, offset, size, expanded, sizeof(expanded)))
+    return -1;
+  for (int i = 0; i < 64 * 64; i++) {
+    const u32 gray = expanded[i];
+    pixels[i] = gray | gray << 8 | gray << 16 | 0x7f000000U;
+  }
+  return 0;
+}
+
 static int loadBiosCubeTexture(void) {
   if (biosCubeTextureLoaded)
     return 0;
   FILE *rom = fopen("rom0:TEXIMAGE", "rb");
   if (rom == NULL)
     return -1;
-  long bumpOffset;
-  uint32_t bumpSize;
-  static unsigned char expanded[64 * 64];
-  int result = tunnelFindResource(rom, "TEXCBUMP", &bumpOffset, &bumpSize) ||
-               tunnelExpandResource(rom, bumpOffset, bumpSize, expanded, sizeof(expanded));
+  int result = loadCubeMap(rom, "TEXCBUMP", bumpPixels) ||
+               loadCubeMap(rom, "TEXCREFA", configRefPixels);
   fclose(rom);
   if (result) {
     return -1;
   }
-  for (int i = 0; i < 64 * 64; i++) {
-    const u32 gray = expanded[i];
-    bumpPixels[i] = gray | gray << 8 | gray << 16 | 0x7f000000U;
-  }
   tunnelInitTexture(&bumpTexture, bumpPixels, 64, 64);
+  tunnelInitTexture(&configRefTexture, configRefPixels, 64, 64);
   biosCubeTextureLoaded = 1;
   return 0;
+}
+
+int uiBorrowCubeGlassMaps(GSTEXTURE **bump, GSTEXTURE **reflection, u32 *workZ) {
+  if (!configCaptureReady || loadBiosCubeTexture())
+    return 0;
+  *bump = &bumpTexture;
+  *reflection = &configRefTexture;
+  *workZ = configWorkZ;
+  return 1;
 }
 
 // The System Configuration tunnel and rod passes sample the console's own
@@ -255,10 +272,10 @@ static int loadBiosConfigTextures(void) {
   if (rom == NULL)
     return -1;
   static unsigned char expanded[64 * 64 * 3];
-  static const char *const names[3] = {"TEXCKABE", "TEXCFLOW", "TEXCREFA"};
-  u32 *const pixels[3] = {configWallPixels, configFlowPixels, configRefPixels};
+  static const char *const names[2] = {"TEXCKABE", "TEXCFLOW"};
+  u32 *const pixels[2] = {configWallPixels, configFlowPixels};
   int result = 0;
-  for (int resource = 0; resource < 3; resource++) {
+  for (int resource = 0; resource < 2; resource++) {
     long offset;
     uint32_t size;
     const uint32_t expandedSize = resource == 0 ? sizeof(expanded) : 64 * 64;
@@ -291,7 +308,6 @@ static int loadBiosConfigTextures(void) {
   }
   tunnelInitTexture(&configWallTexture, configWallPixels, 128, 128);
   tunnelInitTexture(&configFlowTexture, configFlowPixels, 64, 64);
-  tunnelInitTexture(&configRefTexture, configRefPixels, 64, 64);
   for (int i = 0; i < 64 * 64; i++) {
     const u32 gray = 255U - (bumpPixels[i] & 255U);
     configInversePixels[i] = gray | gray << 8 | gray << 16 | 0x7f000000U;
@@ -727,6 +743,24 @@ void drawGlassDiamond(int centerX, int centerY, int radius, int z, uint64_t colo
   }
 }
 
+static void drawInterlacedCubeEdge(GlassPoint a, GlassPoint b, uint64_t color, int alpha) {
+  // Feather across the edge. Horizontal edges need the most vertical
+  // coverage so both fields see them, even between scanlines.
+  const float dx = b.x - a.x, dy = b.y - a.y;
+  const float invLength = 1.0f / sqrtf(fmaxf(1.0f, dx * dx + dy * dy));
+  const float ny = dx * invLength;
+  const float radius = 1.0f + ny * ny;
+  const float ox = -dy * invLength * radius, oy = ny * radius;
+  // Normalize the triangular falloff to keep the same total opacity.
+  // A horizontal edge on a scanline gets 1/4, 1/2, 1/4 coverage.
+  const uint64_t clear = color & 0x00ffffffULL;
+  const uint64_t center = clear | ((uint64_t)(alpha / radius + 0.5f) << 24);
+  gsKit_prim_quad_gouraud(gsGlobal, a.x - ox, a.y - oy, b.x - ox, b.y - oy,
+                          a.x, a.y, b.x, b.y, 0, clear, clear, center, center);
+  gsKit_prim_quad_gouraud(gsGlobal, a.x, a.y, b.x, b.y,
+                          a.x + ox, a.y + oy, b.x + ox, b.y + oy, 0, center, center, clear, clear);
+}
+
 static void projectCrystalPointRotated(GlassPoint *point, float centerX, float centerY,
                                        int size, const GlassRotation *rotation,
                                        int sourceX, int sourceY, int sourceZ) {
@@ -741,6 +775,16 @@ static void projectCrystalPointRotated(GlassPoint *point, float centerX, float c
   point->x = centerX + rollX * size * 640.0f / (127.0f * perspective);
   point->y = centerY - rollY * size * 640.0f / (127.0f * perspective);
   point->depth = (int)pitchZ;
+}
+
+static uint32_t wallpaperCubePhase(uint32_t elapsedMs, uint32_t periodMs, uint32_t offsetMs) {
+  // Pitch and roll advance 5/7 and 3/11 of a turn per yaw. Keep whole
+  // turns until all three axes line up again. orbWave wraps each axis.
+  const uint32_t turns = (elapsedMs / periodMs) % (7U * 11U);
+  // The two wallpaper offsets keep this sum below 65536 ms. Let the
+  // offset carry into the next turn before scaling pitch and roll.
+  const uint32_t within = elapsedMs % periodMs + offsetMs;
+  return (turns << 16) + (within << 16) / periodMs;
 }
 
 static void drawGlassCube(float centerX, float centerY, int size, uint32_t yawPhase, int red, int green, int blue,
@@ -833,8 +877,8 @@ static void drawGlassCube(float centerX, float centerY, int size, uint32_t yawPh
     }
   }
 
-  // Keep the large loading cube's outline subdued so interlaced output does
-  // not turn its moving one-pixel edges into a white shimmer.
+  // Only the small Stars & Cubes outlines need interlaced filtering.
+  const int soften = stableOutline && gsGlobal->Interlace == GS_INTERLACED && gsGlobal->PrimAlphaEnable;
   for (int i = 0; i < 12; i++) {
     int a = edgeVertices[i][0];
     int b = edgeVertices[i][1];
@@ -844,8 +888,12 @@ static void drawGlassCube(float centerX, float centerY, int size, uint32_t yawPh
     int maxAlpha = stableOutline ? 0x50 : 0x78;
     if (edgeAlpha > maxAlpha)
       edgeAlpha = maxAlpha;
-    gsKit_prim_line(gsGlobal, shell[a].x, shell[a].y, shell[b].x, shell[b].y, 0,
-                    glassColor(red, green, blue, edgeAlpha, edgeBrightness));
+    const uint64_t color = glassColor(red, green, blue, edgeAlpha, edgeBrightness);
+    if (soften) {
+      drawInterlacedCubeEdge(shell[a], shell[b], color, edgeAlpha);
+    } else {
+      gsKit_prim_line(gsGlobal, shell[a].x, shell[a].y, shell[b].x, shell[b].y, 0, color);
+    }
   }
 
   if (!stableOutline) {
@@ -947,8 +995,8 @@ static void drawGlassBackground(uint32_t frameNowMs) {
   float nearY = orbitY + orbWave(orbitPhase) * (56.0f / 127.0f);
   float farX = orbitX + orbWave(oppositePhase + (8 << 11)) * (96.0f / 127.0f);
   float farY = orbitY + orbWave(oppositePhase) * (40.0f / 127.0f);
-  drawGlassCube(nearX, nearY, 9, glassPhase(elapsedMs, 18000, 3000), 0x38, 0x98, 0xD8, 1, NULL, 0);
-  drawGlassCube(farX, farY, 7, glassPhase(elapsedMs, 26000, 12000), 0x78, 0x68, 0xC8, 1, NULL, 0);
+  drawGlassCube(nearX, nearY, 9, wallpaperCubePhase(elapsedMs, 18000, 3000), 0x38, 0x98, 0xD8, 1, NULL, 0);
+  drawGlassCube(farX, farY, 7, wallpaperCubePhase(elapsedMs, 26000, 12000), 0x78, 0x68, 0xC8, 1, NULL, 0);
 }
 
 typedef struct {
