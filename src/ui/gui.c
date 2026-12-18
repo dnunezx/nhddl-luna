@@ -54,10 +54,11 @@
 #define PSBBN_TIMER_TICKS_PER_MS 576ULL
 #define LIBRARY_PREV_BUTTON PAD_L1
 #define LIBRARY_NEXT_BUTTON PAD_R1
+#define LIBRARY_ALPHABET_BUTTON PAD_L2
 #define LIBRARY_QUICK_BUTTON PAD_R2
 #define LIBRARY_PAGE_BUTTONS (LIBRARY_PREV_BUTTON | LIBRARY_NEXT_BUTTON)
 #define LIBRARY_RETURN_BUTTONS (PAD_CROSS | PAD_CIRCLE | PAD_TRIANGLE | PAD_START | \
-                                LIBRARY_QUICK_BUTTON | LIBRARY_PAGE_BUTTONS)
+                                LIBRARY_ALPHABET_BUTTON | LIBRARY_QUICK_BUTTON | LIBRARY_PAGE_BUTTONS)
 #define LIBRARY_RETURN_FADE_MS 180
 #define CLASSIC_LIST_ENTRY_SLIDE_MS 360
 #define LIBRARY_VIEW_ENTRY_MS 320
@@ -120,13 +121,23 @@ static int libraryViewEntryProgress(int entryView, UILibraryView view,
   return lunaNavEase((int)(elapsed * 1000U / durationMs));
 }
 
+// The library and Game Options handoff must use identical slots and wording.
+PromptBar uiLibraryPrompts(int canLaunch) {
+  static ButtonPrompt prompts[5];
+  int count = 0;
+  const int compact = canLaunch && lunaLanguage() == LUNA_LANGUAGE_PORTUGUESE;
+  prompts[count++] = (ButtonPrompt){ICON_CIRCLE, lunaText(compact ? "Layout" : "View")};
+  prompts[count++] = (ButtonPrompt){ICON_CROSS, canLaunch ? lunaText(compact ? "Play" : "Launch") : NULL};
+  prompts[count++] = (ButtonPrompt){ICON_START, lunaText("Menu")};
+  if (canLaunch) prompts[count++] = (ButtonPrompt){ICON_L2, "A-Z"};
+  prompts[count++] = (ButtonPrompt){ICON_R2, lunaText("More")};
+  return (PromptBar){NULL, prompts, count};
+}
+
 static void drawLibraryFooter(int canLaunch) {
-  const ButtonPrompt prompts[] = {
-      {ICON_CIRCLE, lunaText("View")}, {ICON_CROSS, canLaunch ? lunaText("Launch") : NULL},
-      {ICON_START, lunaText("Menu")}, {ICON_QUICK_R2, lunaText("More")}};
   drawPromptBar(20, gsGlobal->Height - footerHeight + 8,
                 gsGlobal->Width - 20, gsGlobal->Height, 8, FooterTextColor,
-                (PromptBar){NULL, prompts, 4});
+                uiLibraryPrompts(canLaunch));
 }
 
 static void drawQuickMenuText(int x1, int y1, int x2, int y2,
@@ -158,6 +169,8 @@ static void drawGameModeToast(void) {
   gsKit_set_test(gsGlobal, GS_ZTEST_ON);
 }
 #endif
+
+#include "library_alphabet.inc"
 
 static void drawLibraryQuickMenu(int progress, UILibraryView view,
                                  int favoritesOnly, int isFavorite,
@@ -195,7 +208,7 @@ static void drawLibraryQuickMenu(int progress, UILibraryView view,
   drawQuickMenuText(left + 16, top + 10, right - 16,
                  top + rowHeight + 10, FontMainColor,
                  ALIGN_LEFT | ALIGN_VCENTER,
-                 total > 0 ? title : lunaText("No favorites yet"));
+                 total > 0 ? title : lunaText(favoritesOnly ? "No favorites yet" : "No games for this console."));
   for (int i = 0; i < count; i++) {
     int y = top + (i + 1) * rowHeight + 8;
     int enabled = i == QUICK_SHOW_FAVORITES || i == QUICK_GENRES ||
@@ -536,6 +549,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
   int optionsTriangleHeld = 0;
   int forceViewSwitch = 0;
   LunaQuickMenu quickMenu = {0};
+  LibraryAlphabet alphabet = {0};
   int quickPreviousInput = 0;
   int quickDeferredAction = -1;
   int quickMenuProgress = 0;
@@ -564,7 +578,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
         titles->total > 0 ? getTargetByIdx(titles, selectedTitleIdx)->idx : -1);
     lunaCameraChannelCheck(view == UI_VIEW_ORBIT,
         titles->total > 0 ? getTargetByIdx(titles, selectedTitleIdx)->idx : -1);
-    lunaCameraSceneBegin(quickMenu.open, uiNowMs());
+    lunaCameraSceneBegin(quickMenu.open || alphabet.open, uiNowMs());
 #endif
     if (titles->total == 0) {
       drawSharedLibraryBackground(uiNowMs());
@@ -869,7 +883,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     lunaCameraSceneEnd();
 #endif
     gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
-    drawLibraryFooter(titles->total > 0);
+    if (!alphabet.open) drawLibraryFooter(titles->total > 0);
     if (favoritesOnly && view != UI_VIEW_CLASSIC && !lunaNavIsCollection(view))
       drawTextWindow(20, 8, gsGlobal->Width - 20, headerHeight, 0,
                      HeaderTextColor, ALIGN_RIGHT, lunaText("Favorites"));
@@ -889,7 +903,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
                          favoritesOnly, titles->total > 0 && allFavoriteFlags[favoriteIndex],
                          titles->total, curTarget->name);
 #ifdef LUNA_ENABLE_PSXCORE
-    if (gameModeToastActive) {
+    if (gameModeToastActive && !alphabet.open) {
       if ((uint32_t)(quickNow - gameModeToastStartMs) < GAME_MODE_TOAST_MS) {
         drawGameModeToast();
         quickGlassVisible = 1;
@@ -898,7 +912,8 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     }
 #endif
     if (!quickGlassVisible) uiCubeQuickMenuGlassClose();
-    if (quickMenuMessage != NULL && (int32_t)(quickMenuMessageUntil - quickNow) > 0) {
+    if (alphabet.open) drawLibraryAlphabet(&alphabet, titles);
+    if (!alphabet.open && quickMenuMessage != NULL && (int32_t)(quickMenuMessageUntil - quickNow) > 0) {
       gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
       gsKit_prim_sprite(gsGlobal, 20, headerHeight, gsGlobal->Width - 20,
                         headerHeight + getFontLineHeight() + 12, 0, ColorPanel);
@@ -953,7 +968,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     int libraryEntryReady = !entryPending &&
         libraryViewEntryProgress(entryView, view, entryStartMs, entryDurationMs, uiNowMs()) == 1000;
     const uint32_t inputTime = uiNowMs();
-    if (input || !libraryEntryReady || quickMenu.captured || caseViewSwitchPending) {
+    if (input || !libraryEntryReady || quickMenu.captured || alphabet.open || caseViewSwitchPending) {
       rocketCacheIdleSinceMs = inputTime;
       rocketFavoritesPause();
     } else if (inputTime - rocketCacheIdleSinceMs >= 350) {
@@ -984,6 +999,27 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     int quickWasOpen = quickMenu.open;
     int quickPressed = input & ~quickPreviousInput;
     quickPreviousInput = input;
+    if (alphabet.waitRelease) {
+      if (!input) alphabet.waitRelease = 0;
+      continue;
+    }
+    if (alphabet.open) {
+      int destination = alphabetInput(&alphabet, input, quickPressed, inputTime);
+      if (destination >= 0 && destination != selectedTitleIdx) {
+        if (view == UI_VIEW_3D) setCaseGridPageDirection(destination > selectedTitleIdx ? 1 : -1);
+        // Let the active view load just its new window. In List the target
+        // comparison on the next frame also schedules the correct cover.
+        selectedTitleIdx = destination;
+        psbbnAnimationTargetIdx = -1;
+        psbbnOutgoingTitleIdx = -1;
+        psbbnAnimationStartOffset = 0;
+        collectionPreloadIdleSinceMs = inputTime;
+      }
+      continue;
+    }
+    const int openAlphabet = (quickPressed & LIBRARY_ALPHABET_BUTTON) &&
+        !(input & LIBRARY_QUICK_BUTTON) && !quickMenu.captured && !quickMenu.open &&
+        !finishCaseViewSwitch && !forceViewSwitch && libraryEntryReady && titles->total > 0;
     int quickShortcut = (quickPressed & PAD_CROSS) ? QUICK_SHOW_FAVORITES :
                         (quickPressed & PAD_CIRCLE) ? QUICK_TOGGLE_FAVORITE :
                         (quickPressed & PAD_TRIANGLE) ? QUICK_OPTIONS :
@@ -995,7 +1031,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     quickAction = lunaQuickMenuUpdate(&quickMenu, (input & LIBRARY_QUICK_BUTTON) != 0,
                                      input != 0, libraryQuickActionCount(view),
                                      quickShortcut, uiNowMs());
-    if (!quickWasOpen && (quickMenu.open || quickAction >= 0)) {
+    if (openAlphabet || (!quickWasOpen && (quickMenu.open || quickAction >= 0))) {
       // Freeze the visible title, including during a scan or cover glide.
       if (titles->total > 0 && lunaNavIsCollection(view) && collectionVisualTitleIdx >= 0)
         selectedTitleIdx = collectionVisualTitleIdx;
@@ -1015,6 +1051,13 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
       orbitRandomActive = 0;
       classicNavHeld = 0;
       classicRepeat = (LunaNavRepeatState){0};
+    }
+    if (openAlphabet) {
+      alphabetOpen(&alphabet, titles, selectedTitleIdx);
+      quickMenuProgress = 0;
+      prevInput = frameCount = circleButtonHeld = optionsTriangleHeld = 0;
+      favoriteButtonHeld = favoritesTabButtonHeld = orbitRandomButtonHeld = 0;
+      continue;
     }
     if (quickMenu.captured || quickWasCaptured) {
       prevInput = 0;
@@ -1259,7 +1302,10 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     if (input & PAD_L3) {
       Target *previousTarget = curTarget;
       libraryPlatformFilter = (TargetFilter)((libraryPlatformFilter + 1) % 3);
-      (void)saveLastGameMode(previousTarget, libraryPlatformFilter);
+      if (saveLastGameMode(previousTarget, libraryPlatformFilter)) {
+        quickMenuMessage = lunaText("Could not save platform filter");
+        quickMenuMessageUntil = uiNowMs() + 3000;
+      }
       gameModeToastActive = 1;
       gameModeToastStartMs = uiNowMs();
       filterTargetView(platformTitles, allTitles, libraryPlatformFilter,

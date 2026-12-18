@@ -222,10 +222,13 @@ footer:
       lunaText("Genres"));
   if(m->status[0])drawTextWindow(24,gsGlobal->Height-footerHeight-60,
       gsGlobal->Width-24,gsGlobal->Height-footerHeight-12,7,WarnTextColor,ALIGN_HCENTER,m->status);
-  const ButtonPrompt browse[]={{ICON_CROSS,lunaText(m->inGames?"Launch":"Open")},{ICON_TRIANGLE,lunaText("Assign")},
-                               {ICON_CIRCLE,lunaText(m->inGames?"Genres":"Back")}};
+  const int empty=m->inGames && !m->games->total;
+  ButtonPrompt browse[3]={{ICON_CROSS,lunaText(empty?"Assign":m->inGames?"Launch":"Open")}};
+  int count=1;
+  if(!empty)browse[count++]=(ButtonPrompt){ICON_TRIANGLE,lunaText("Assign")};
+  browse[count++]=(ButtonPrompt){ICON_CIRCLE,lunaText(m->inGames?"Genres":"Back")};
   drawPromptBar(20,gsGlobal->Height-footerHeight+8,gsGlobal->Width-20,gsGlobal->Height,
-      8,FooterTextColor,(PromptBar){NULL,browse,3});
+      8,FooterTextColor,(PromptBar){NULL,browse,count});
 present:
   gsKit_set_test(gsGlobal,GS_ZTEST_ON);
   gsKit_queue_exec(gsGlobal);gsKit_finish();gsKit_sync_flip(gsGlobal);usleep(1000);
@@ -264,7 +267,8 @@ int uiGenresLoop(TargetList *library,Target *target,TargetFilter platform,
       }else break;
       continue;
     }
-    if((pressed&PAD_TRIANGLE) && !menu.assign) {
+    if(!menu.assign && ((pressed&PAD_TRIANGLE) ||
+        ((pressed&PAD_CROSS) && menu.inGames && !menu.games->total))) {
       openAssignment(&menu);continue;
     }
     if(menu.assign) {

@@ -261,17 +261,11 @@ static int uiVMCPickerLoop(Target *target,ArgumentList *arguments,LunaGameOption
   return uiVmcPs2Slot(target,arguments,options,slot);
 }
 
-// The cube controller owns category selection and Back; the hub only forwards
-// Square for a test launch. Page navigation and edits are handled here.
+// The cube controller owns category selection and Back.
 static int editGameInput(OptionsMenuState *state, int input) {
-  if (state->gameSection == GAME_HUB && !(input & PAD_SQUARE))
+  if (state->gameSection == GAME_HUB)
     return 0;
   if (state->target->platform == TARGET_PS1) {
-#ifdef LUNA_ENABLE_PSXCORE
-    if (input & PAD_SQUARE)
-      return uiLaunchPs1Cards(state->target, state->ps1CardsReady ? &state->ps1Cards : NULL,
-                              state->titleArguments);
-#endif
     if (state->gameSection == GAME_DISCS) {
       if(input & (PAD_UP|PAD_DOWN)) {state->selectedGameRow ^= 1;return 0;}
       if(!state->selectedGameRow && (input & (PAD_CROSS|PAD_CIRCLE|PAD_LEFT|PAD_RIGHT))) {
@@ -308,7 +302,7 @@ static int editGameInput(OptionsMenuState *state, int input) {
     if (input & PAD_UP) { state->selectedGameRow = (state->selectedGameRow + count - 1) % count; return 0; }
     if (input & PAD_DOWN) { state->selectedGameRow = (state->selectedGameRow + 1) % count; return 0; }
     if (!state->ps1CardsReady) {
-      if ((input & (PAD_CROSS | PAD_CIRCLE | PAD_START | PAD_SQUARE)) &&
+      if ((input & (PAD_CROSS | PAD_CIRCLE | PAD_START)) &&
           uiPs1VmcRetry(state->target, state->vmcStatus)) loadPs1Cards(state);
       return 0;
     }
@@ -326,14 +320,8 @@ static int editGameInput(OptionsMenuState *state, int input) {
       }
       uiPs1VmcDescribe(&state->ps1Cards, state->ps1SetName, state->ps1SlotStatus);
     }
-#else
-    if (input & PAD_SQUARE) return uiLaunchTitleWithCheats(state->target,NULL,NULL);
 #endif
     return 0;
-  }
-  if (input & PAD_SQUARE) {
-    // Every accepted edit has already been saved.
-    return uiLaunchTitleWithCheats(state->target, state->titleArguments, &state->cheats);
   }
 
   if (state->gameSection == GAME_CHEATS) {
@@ -345,7 +333,7 @@ static int editGameInput(OptionsMenuState *state, int input) {
       if (row == 0 && (!state->cheatLoadResult || state->cheats.enabled)) {
         state->cheats.enabled = !state->cheats.enabled;
         state->cheatsChanged = 1;
-      } else if (row == 1) {
+      } else if (row == 1 && state->cheats.count && uiConfirmClearCheats(state->target->name)) {
         state->cheats.count = 0;
         state->cheatsChanged = 1;
       } else if (row == 2) reloadGameCheats(state, 1);
@@ -425,15 +413,10 @@ static int editGameInput(OptionsMenuState *state, int input) {
     }
   } else if (selectedRow == LUNA_GAME_LAUNCH_ARGUMENTS &&
              (input & (PAD_CROSS | PAD_CIRCLE))) {
-    int result = uiArgumentListLoop(state);
-    if (result < 0)
-      return -1;
-    if (result == 2) {
+    if (uiArgumentListLoop(state)) {
       state->titleArgumentsChanged = 0;
       state->argumentsSaved = 1;
     }
-    else if (result == 1)
-      state->titleArgumentsChanged = 1;
     lunaGameOptionsRead(&state->gameOptions, state->titleArguments);
   } else if (input & (PAD_CROSS | PAD_CIRCLE | PAD_LEFT | PAD_RIGHT)) {
     int direction = (input & PAD_LEFT) ? -1 : 1;
@@ -586,7 +569,7 @@ static int handleGameInput(OptionsMenuState *state, int input) {
 }
 
 // Runs settings for the selected game.
-// Returns -1 if a test launch unexpectedly returns.
+// Disc management can request a library refresh.
 int uiTitleOptionsLoop(Target *target, const LunaOptionsScene *scene) {
   int res = 0;
   OptionsMenuState state = {
@@ -658,11 +641,10 @@ static const char *optionsArgumentValue(void *context,int row) {
 }
 
 // LUNA's advanced view of the merged game and global launch arguments.
-// Returns -1 after a failed launch, 0 unchanged, or 2 after saved edits.
+// Returns whether any edits were saved here.
 static int uiArgumentListLoop(OptionsMenuState *state) {
   Target *target=state->target;
   ArgumentList *titleArguments=state->titleArguments;
-  const LunaCheatSettings *cheats=&state->cheats;
   int selectedArgIdx = 0;
   const char *saveError = NULL;
   int changed = 0;
@@ -680,11 +662,7 @@ static int uiArgumentListLoop(OptionsMenuState *state) {
     presentOptionsFrame();
 
     int input = waitForInput(-1);
-    if (input & PAD_SQUARE) {
-      if (uiLaunchTitleWithCheats(target, titleArguments, cheats)) return -1;
-    } else if (input & (PAD_CIRCLE | PAD_TRIANGLE)) {
-      return changed ? 2 : 0;
-    }
+    if (input & (PAD_CIRCLE | PAD_TRIANGLE)) return changed;
     if (!curArgument)
       continue;
     if (input & (PAD_UP | PAD_DOWN)) saveError = NULL;

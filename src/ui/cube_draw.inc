@@ -90,11 +90,9 @@ void uiCubeOptionsFooterDraw(const char *action,float opacity) {
       8,FooterTextColor,bar,bar,1,opacity);
 }
 void uiCubeOptionsFooterTransitionDraw(float libraryProgress,float pageProgress) {
-  ButtonPrompt library[]={{ICON_CIRCLE,lunaText("View")},{ICON_CROSS,lunaText("Launch")},
-      {ICON_START,lunaText("Menu")},{ICON_QUICK_R2,lunaText("More")}};
   ButtonPrompt hub[]={{ICON_CIRCLE,lunaText("Back")},{ICON_CROSS,lunaText("Open")}};
   ButtonPrompt page[]={{ICON_CIRCLE,lunaText("Back")},{ICON_CROSS,lunaText("Change")}};
-  PromptBar from={NULL,library,4},to={NULL,hub,2};
+  PromptBar from=uiLibraryPrompts(1),to={NULL,hub,2};
   float progress=cubeClamp(libraryProgress);
   if(progress>=1) {
     from=to;to=(PromptBar){NULL,page,2};progress=pageProgress;

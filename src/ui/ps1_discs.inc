@@ -19,12 +19,22 @@ static int ps1DiscRow(int index,char *name,size_t nameSize,char *detail,size_t d
   }
   return 1;
 }
+static int ps1DiscOrderChanged(const TargetDiscSet *set,const TargetDiscSet *saved) {
+  if(set->count!=saved->count)return 1;
+  for(unsigned i=0;i<set->count;i++)
+    if(strcmp(set->paths[i],saved->paths[i]))return 1;
+  return 0;
+}
+
 int uiPs1DiscManage(Target *target) {
-  TargetDiscSet *set=calloc(1,sizeof(*set));if(!set)return 0;
+  // Keep the initial order on the heap. Undoing an edit should allow a clean exit.
+  TargetDiscSet *set=calloc(2,sizeof(*set));if(!set)return 0;
+  TargetDiscSet *saved=set+1;
   const char *suggestion=lunaPsxDiscSuggest(target,set);
   if(!set->count && !target->discs) {
     snprintf(set->paths[0],sizeof(set->paths[0]),"%s",target->fullPath+6);set->count=1;
   }
+  *saved=*set;
   char status[192];snprintf(status,sizeof(status),"%s",target->discs && target->discs->error[0]?
     target->discs->error:suggestion?suggestion:target->discs?
     "Select a disc to reorder or remove it.":"Suggested order. Check the images and confirm every disc is present.");
@@ -34,11 +44,21 @@ int uiPs1DiscManage(Target *target) {
       PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_TRIANGLE,lunaText("Back")),
       (int)set->count+2,selected,ps1DiscRow,set,&selector);
     int input=readInput();
-    if(input&(PAD_CIRCLE|PAD_TRIANGLE))break;
+    int saveOnExit=0;
+    if(input&(PAD_CIRCLE|PAD_TRIANGLE)) {
+      if(!ps1DiscOrderChanged(set,saved))break;
+      static const char *const choices[]={"Save","Discard","Continue editing"};
+      int choice=ps1Action("Manage discs",target->name,"Unsaved disc changes",choices,3,2);
+      if(choice==1)break;
+      if(choice!=0)continue;
+      // Route through the same name, validation and write steps as Save disc set.
+      saveOnExit=1;
+      input=PAD_CROSS;
+    }
     if(input&PAD_UP)selected=(selected+(int)set->count+1)%((int)set->count+2);
     else if(input&PAD_DOWN)selected=(selected+1)%((int)set->count+2);
     else if(input&PAD_CROSS) {
-      if((unsigned)selected<set->count) {
+      if(!saveOnExit && (unsigned)selected<set->count) {
         static const char *const actions[]={"Move earlier","Move later","Remove disc","Revalidate image"};
         int action=ps1Action("Disc order",set->paths[selected],"The first entry is Disc 1.",actions,4,0);
         int other=action==0?selected-1:action==1?selected+1:-1;
@@ -57,7 +77,7 @@ int uiPs1DiscManage(Target *target) {
           memmove(set->paths[selected],set->paths[selected+1],(set->count-(unsigned)selected-1)*256);
           memset(set->paths[--set->count],0,256);
         }
-      } else if((unsigned)selected==set->count) {
+      } else if(!saveOnExit && (unsigned)selected==set->count) {
         char path[256];
         if(set->count==4)snprintf(status,sizeof(status),"%s","PSXCore supports at most four discs in a set.");
         else if(ps1PickPath(2,"Add disc",path)) {
@@ -92,9 +112,11 @@ int uiPs1DiscManage(Target *target) {
         }
         if(!error)error=lunaPsxPlaylistSave(playlist,set,target->discs!=NULL);
         if(error)snprintf(status,sizeof(status),"%s",error);
-        else if(storageRequest(&STORAGE_SETTINGS,target->device->mode))
+        else {
+          *saved=*set;
+          if(!storageRequest(&STORAGE_SETTINGS,target->device->mode)) {result=STORAGE_UI_REFRESH;break;}
           snprintf(status,sizeof(status),"%s","Playlist saved. Refresh the library from Storage Devices.");
-        else {result=STORAGE_UI_REFRESH;break;}
+        }
       }
       selector.selected=-1;
     }

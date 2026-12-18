@@ -537,16 +537,17 @@ static int footerIconAdvance(IconType icon) {
   return (int)lroundf(getIconWidth(icon) * footerScale) + footerGap();
 }
 
-int drawPromptTextWindow(int x1, int y1, int x2, int y2, int z,
+int drawSmoothTextWindow(int x1, int y1, int x2, int y2, int z, float scale,
                          uint64_t color, uint8_t alignment, const char *text) {
-  const int line = (int)lroundf(getFontLineHeight() * footerScale);
+  const int line = (int)lroundf(getFontLineHeight() * scale);
+  if (line <= 0) return y1;
   int height = line, y = y1;
   for (const char *p = text; *p; p++)
     if (*p == '\n') height += line;
   if (y2 && (alignment & ALIGN_VCENTER)) y += (y2 - y1 - height) / 2;
   else if (y2 && (alignment & ALIGN_BOTTOM)) y = y2 - height;
 
-  // Smooth the reduced glyphs without changing the rest of the menu's font.
+  // Restore the active font's sampling before returning to the rest of the UI.
   int filters[font->pageCount];
   for (int i = 0; i < font->pageCount; i++) {
     filters[i] = fontPages[i]->Filter;
@@ -555,11 +556,11 @@ int drawPromptTextWindow(int x1, int y1, int x2, int y2, int z,
   while (!y2 || y + line <= y2) {
     int x = x1;
     if (x2 && (alignment & (ALIGN_HCENTER | ALIGN_RIGHT))) {
-      int width = (int)ceilf(getLineDrawWidth(text) * footerScale);
+      int width = (int)ceilf(getLineDrawWidth(text) * scale);
       int space = x2 - x1 - width;
       if (space > 0) x += (alignment & ALIGN_HCENTER) ? space / 2 : space;
     }
-    drawTextLineScaled(x, y, x2 ? x2 : gsGlobal->Width, z, footerScale, color, text);
+    drawTextLineScaled(x, y, x2 ? x2 : gsGlobal->Width, z, scale, color, text);
     y += line;
     const char *next = strchr(text, '\n');
     if (!next) break;
@@ -567,6 +568,11 @@ int drawPromptTextWindow(int x1, int y1, int x2, int y2, int z,
   }
   for (int i = 0; i < font->pageCount; i++) fontPages[i]->Filter = filters[i];
   return y;
+}
+
+int drawPromptTextWindow(int x1, int y1, int x2, int y2, int z,
+                         uint64_t color, uint8_t alignment, const char *text) {
+  return drawSmoothTextWindow(x1, y1, x2, y2, z, footerScale, color, alignment, text);
 }
 
 static void drawFooterIcon(int x, int top, int bottom, int z, IconType icon, float opacity) {
@@ -1157,6 +1163,8 @@ void drawTextLineScaledCrisp(int x, int y, int right, int z, float scale,
   gsKit_set_test(gsGlobal, GS_ATEST_ON);
   gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
 }
+
+#include "about_luna.inc"
 
 int drawTextMarquee(int x1, int y, int x2, int z, uint64_t color, const char *text, int scrollX) {
   color = glassTextColor(color);

@@ -157,6 +157,10 @@ int getIconWidth(IconType iconType);
 void drawIcon(float x, float y, int z, uint64_t color, IconType iconType);
 // Themed wordmark when selected; otherwise the standard Start-menu artwork.
 void drawLunaLogo(float centerX, float top, float width, int z, uint64_t color);
+void openLunaCredits(void);
+// Returns nonzero once the credits have settled on the closing card.
+int drawLunaCredits(uint32_t elapsedMs);
+void closeLunaCredits(void);
 // Themed wordmark when selected; otherwise Classic's pixel-tuned artwork.
 void drawClassicLunaLogo(float centerX, float top, float width, int z, uint64_t color);
 // Standard Start-menu wordmark and tint, sampled directly at its 78 x 12 size.
@@ -167,6 +171,10 @@ void drawIconScaled(float x, float y, int z, uint64_t color, IconType iconType, 
 
 // Draws the icon in [x1,y1],[x2,y2] window.
 void drawIconWindow(int x1, int y1, int x2, int y2, int z, uint64_t color, uint8_t alignment, IconType iconType);
+
+// Temporarily use linear filtering for scaled text in this window.
+int drawSmoothTextWindow(int x1, int y1, int x2, int y2, int z, float scale,
+                         uint64_t color, uint8_t alignment, const char *text);
 
 // Compact button labels and plain-text footer instructions.
 // Retains the caller's palette, alignment and opacity.

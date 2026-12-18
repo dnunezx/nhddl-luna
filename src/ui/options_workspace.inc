@@ -178,7 +178,7 @@ static const char *optionsCubeRowDescription(void *context,int row) {
 static int optionsCubeAction(OptionsMenuState *s,int input) {
   int result=handleGameInput(s,input);
   if(result) {
-    s->result=result==STORAGE_UI_REFRESH?result:result<0?-1:0;
+    s->result=result;
     return LUNA_CUBE_SUBMENU_DONE;
   }
   return LUNA_CUBE_SUBMENU_STAY;
@@ -254,15 +254,17 @@ static void optionsCubeEnd(void *context) {
   s->gameSection=GAME_HUB;
 }
 
-static int optionsCubeHubInput(void *context,int input) {
-  return (input&PAD_SQUARE)?optionsCubeAction(context,PAD_SQUARE):LUNA_CUBE_SUBMENU_STAY;
-}
-
 static int optionsCubeDrawSubtitle(void *context, float left, float top,
                                    float right, float bottom, float opacity) {
   OptionsMenuState *s = context;
   GSTEXTURE *texture = &s->titleLogo;
   if (!texture->Mem || !bindTextureSafe(gsGlobal, texture)) return 0;
+  // Use the trimmed logo's aspect ratio so PAL and NTSC choose the same size.
+  // Grow upward only, keeping the gap above the Game Options heading.
+  if (texture->Width <= 2 * texture->Height)
+    top -= (bottom - top) * .25f;
+  else if (texture->Width <= 3 * texture->Height)
+    top -= (bottom - top) * .125f;
   float scale = fminf((right - left) / texture->Width, (bottom - top) / texture->Height);
   float width = scale * texture->Width, height = scale * texture->Height;
   float x = (left + right - width) * .5f, y = (top + bottom - height) * .5f;
@@ -301,7 +303,7 @@ static void optionsCubeLoop(OptionsMenuState *s) {
     .submenus=submenus,.submenuCount=count,.confirmRow=-1,.context=s,
     .description=optionsCubeDescription,.subtitle=s->target->name,
     .libraryFooter=1,.logo=CUBE_LOGO_SETTINGS,
-    .background=optionsCubeBackground,.input=optionsCubeHubInput,.footer=optionsCubeFooter,
+    .background=optionsCubeBackground,.footer=optionsCubeFooter,
     .drawSubtitle=optionsCubeDrawSubtitle};
   uiCubeHubLoop(&s->selectedGameHubRow,NULL,&hub);
 }

@@ -23,7 +23,7 @@ struct PromptBar;
 void uiCubeSubmenuFooterDraw(const struct PromptBar *bar,float opacity);
 enum { LUNA_CUBE_BACK, LUNA_CUBE_VMC, LUNA_CUBE_STORAGE,
        LUNA_CUBE_LANGUAGE, LUNA_CUBE_EXIT, LUNA_CUBE_SHUTDOWN, LUNA_CUBE_DEFAULTS,
-       LUNA_CUBE_DISPLAY, LUNA_CUBE_IGR_RETURN };
+       LUNA_CUBE_DISPLAY, LUNA_CUBE_IGR_RETURN, LUNA_CUBE_ABOUT };
 typedef struct {
   const char *title;
   int count; // -1 leaves the list area free for custom controls.
@@ -87,7 +87,7 @@ void uiCubeQuickMenuGlassClose(void);
 void uiCubeOptionsFooterDraw(const char *action, float opacity);
 void uiCubeOptionsFooterTransitionDraw(float libraryProgress, float pageProgress);
 
-/* PS Now scene adapter. Only the optional genre browser uses these entry points. */
+/* Shared crystal scene adapter for the genre browser and About LUNA. */
 typedef struct { float x,y,z,rx,ry,rz,alpha,highlight,r,g,b,rff0,rff1; } LunaGenreCrystal;
 void uiCubeGenreBegin(void);
 void uiCubeGenreDraw(const LunaGenreCrystal *crystals,int count,float sceneScale);

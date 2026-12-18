@@ -13,6 +13,7 @@ extern char lineBuffer[255];
 extern const int keepoutArea;
 extern const int headerHeight;
 extern const int footerHeight;
+PromptBar uiLibraryPrompts(int canLaunch);
 uint32_t uiNowMs(void);
 int discWave(uint32_t phase);
 void holdClassicDiscRotation(uint32_t resumeMs);

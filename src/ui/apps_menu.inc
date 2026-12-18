@@ -234,7 +234,7 @@ enum { APP_ACTION_LAUNCH,APP_ACTION_ADD,APP_ACTION_OPTIONS };
 static const char *appHubDescription(void *context,int row) {
   AppsMenu *menu=context;
   if(menu->status[0])return menu->status;
-  if(!menu->apps->count)return "No apps yet. Press Square to add an ELF.";
+  if(!menu->apps->count)return "No apps yet. Press X to add an ELF.";
   return menu->apps->items[row].elf;
 }
 static void appHubFooter(void *context,float opacity) {

@@ -12,6 +12,7 @@ void uiVmcSetLibrary(TargetList *library);
 void uiFileManagerSetBackdrop(void (*draw)(void *), void *context);
 // Opt in only while Game Options owns the active crystal page; NULL on return.
 void uiFileManagerSetPageSection(const char *sectionTitle);
+int uiConfirmClearCheats(const char *gameName);
 int uiVmcPs2Slot(Target *target, ArgumentList *arguments, LunaGameOptions *options, int slot);
 int uiVmcPs2Policy(Target *target, ArgumentList *arguments, LunaGameOptions *options);
 const char *uiVmcCheckPs2(Target *target, ArgumentList *arguments);

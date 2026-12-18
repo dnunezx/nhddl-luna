@@ -2184,6 +2184,16 @@ static int markEntry(const BrowserPane *pane, CopyQueue *queue,
   return 1;
 }
 
+static int confirmTrayReplacement(const CopyQueue *queue, const char *path) {
+  if (!queue->count || (queue->count == 1 && queueFind(queue, path) == 0)) return 1;
+  drawFileManagerList(lunaText("Replace tray?"), path,
+      lunaText("Replace the current selection with this item? Files will not be deleted."),
+      0, 0, NULL, NULL, NULL,
+      PROMPT_TWO(ICON_CROSS, lunaText("Replace"), ICON_CIRCLE, lunaText("Keep tray")));
+  int input = waitForInput(PAD_CROSS | PAD_CIRCLE | PAD_TRIANGLE);
+  return !(input & (PAD_CIRCLE | PAD_TRIANGLE)) && (input & PAD_CROSS);
+}
+
 static void markListed(const BrowserPane *pane, CopyQueue *queue,
                         int invert, char *status, size_t statusSize) {
   CopyQueue trial = {0};
@@ -2444,6 +2454,11 @@ static void uiFileManagerLoop(void) {
       if (action == FILE_ACTION_COPY_ITEM || action == FILE_ACTION_MOVE_ITEM) {
         CopyQueue single = {0};
         if (markEntry(pane, &single, pane->selected, 0) == 1) {
+          if (!confirmTrayReplacement(&queue, single.items[0].path)) {
+            queueClear(&single);
+            previousHeld = pollInput();
+            continue;
+          }
           queueClear(&queue);
           queue = single;
           queuedMove = action == FILE_ACTION_MOVE_ITEM;
@@ -2573,6 +2588,13 @@ static void uiFileManagerLoop(void) {
 
 #include "apps_menu.inc"
 #include "vmc_common.inc"
+
+int uiConfirmClearCheats(const char *gameName) {
+  static const char *const actions[] = {"Cancel", "Clear selections"};
+  return ps1Action("Cheats", gameName, "Clear all selected cheats for this game?",
+                   actions, 2, 0) == 1;
+}
+
 #ifdef LUNA_ENABLE_PSXCORE
 #include "ps1_vmc.inc"
 #include "ps1_discs.inc"
@@ -2729,9 +2751,12 @@ static void storageSubmenuDraw(void *context, float opacity) {
   else if (row == STORAGE_MMCE_CARD_ROW || row == STORAGE_MMCE_CHANNEL_ROW)
     help = lunaText("Left / Right to change. Use an existing PS2 card.");
   uiCubeMenuHelpDraw(left, storageX(608), ink, help);
-  const ButtonPrompt prompts[] = {{ICON_CROSS, lunaText("Select")},
-      {ICON_SQUARE, lunaText("Rescan")}, {ICON_CIRCLE, lunaText("Back")}};
-  uiCubeSubmenuFooterDraw(&(PromptBar){NULL,prompts,3},opacity);
+  ButtonPrompt prompts[3] = {{ICON_CROSS, lunaText("Select")}};
+  int count = 1;
+  if (storageSourceForRow(row) >= 0)
+    prompts[count++] = (ButtonPrompt){ICON_SQUARE, lunaText("Rescan")};
+  prompts[count++] = (ButtonPrompt){ICON_CIRCLE, lunaText("Back")};
+  uiCubeSubmenuFooterDraw(&(PromptBar){NULL,prompts,count},opacity);
 }
 
 static int storageHasChanges(const StorageSettings *settings) {
@@ -2976,6 +3001,38 @@ static int igrReturnSubmenuInput(void *context, int input) {
   return LUNA_CUBE_SUBMENU_STAY;
 }
 
+static void uiAboutLunaLoop(void) {
+  openLunaCredits();
+  uint32_t last = uiNowMs(), elapsed = 0;
+  int previous = pollInput(), paused = 0, finished = 0;
+  for (;;) {
+    const uint32_t now = uiNowMs();
+    if (!paused && !finished) elapsed += now - last;
+    last = now;
+    const int held = pollInput(), pressed = held & ~previous;
+    previous = held;
+    if (pressed & (PAD_CIRCLE | PAD_TRIANGLE | PAD_START)) break;
+    if (pressed & PAD_CROSS) {
+      if (finished) { elapsed = 0; paused = 0; }
+      else paused = !paused;
+    }
+
+    gsKit_clear(gsGlobal, GS_SETREG_RGBA(1, 3, 9, 128));
+    gsKit_TexManager_nextFrame(gsGlobal);
+    gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
+    finished = drawLunaCredits(elapsed);
+    const ButtonPrompt actions[] = {
+        {ICON_CIRCLE, lunaText("Back")},
+        {ICON_CROSS, lunaText(finished ? "Replay" : paused ? "Resume" : "Pause")}};
+    const int center = gsGlobal->Width / 2;
+    drawPromptBar(center-160, gsGlobal->Height-footerHeight+8, center+160,
+                  gsGlobal->Height, 6, FooterTextColor, (PromptBar){NULL,actions,2});
+    presentBrowserFrame();
+  }
+  closeLunaCredits();
+  waitMenuButtonRelease();
+}
+
 static int uiSystemSettingsLoop(int hasLibrary, Target *target) {
   int selected = 0;
   StorageEditor storage = {0};
@@ -3003,6 +3060,9 @@ static int uiSystemSettingsLoop(int hasLibrary, Target *target) {
         return STORAGE_UI_REFRESH;
       case LUNA_CUBE_DISPLAY:
         return LUNA_DISPLAY_UI_REFRESH;
+      case LUNA_CUBE_ABOUT:
+        uiAboutLunaLoop();
+        break;
       case LUNA_CUBE_EXIT: return 1;
       case LUNA_CUBE_SHUTDOWN:
         // The cube menu requires a separate confirmation press before returning.
