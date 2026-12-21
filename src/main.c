@@ -200,12 +200,9 @@ int main(int argc, char *argv[]) {
       setCollectionArtForeground(1);
       preparedCollectionIdx = initial->idx;
       refreshCollectionCovers(titles, preparedCollectionIdx, -1);
-      for (;;) {
+      while (!collectionCoversReady(titles, preparedCollectionIdx)) {
         serviceCollectionEntryCovers(titles, preparedCollectionIdx);
-        if (collectionCoversReady(titles, preparedCollectionIdx)) break;
-        // The splash has its own frame clock. Yield while the higher-priority
-        // workers read artwork without adding a frame of sleep to each batch.
-        usleep(1000);
+        usleep(16000);
       }
     }
   }

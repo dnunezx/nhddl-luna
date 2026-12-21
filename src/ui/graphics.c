@@ -1215,20 +1215,6 @@ int drawTextMarquee(int x1, int y, int x2, int z, uint64_t color, const char *te
   return y + font->lineHeight;
 }
 
-typedef struct {
-  const uint8_t *data;
-  size_t remaining;
-} PngBuffer;
-
-static void readPngBuffer(png_structp png, png_bytep output, png_size_t count) {
-  PngBuffer *input = png_get_io_ptr(png);
-  if (count > input->remaining)
-    png_error(png, "Truncated PNG");
-  memcpy(output, input->data, count);
-  input->data += count;
-  input->remaining -= count;
-}
-
 // Loads a 32-bit RGBA PNG texture from memory. Callers that are going to
 // resize the decoded pixels can defer the GS upload and bind only the final
 // texture, avoiding a redundant full-resolution transfer.
@@ -1237,7 +1223,11 @@ static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *b
                                  int upload) {
   if (texture == NULL || buf == NULL || size == 0)
     return -1;
-  PngBuffer input = {buf, size};
+  FILE *file = fmemopen(buf, size, "rb");
+  if (file == NULL) {
+    return -1;
+  }
+
   png_structp png_ptr;
   png_infop info_ptr;
   png_uint_32 width, height;
@@ -1245,16 +1235,20 @@ static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *b
   png_bytep volatile pixelBuffer = NULL;
   png_bytep *volatile row_pointers = NULL;
 
-  int row, bit_depth, color_type, interlace_type;
+  uint32_t sig_read = 0;
+  int row, i, k = 0, j, bit_depth, color_type, interlace_type;
 
   png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, (png_voidp)NULL, NULL, NULL);
 
-  if (!png_ptr)
+  if (!png_ptr) {
+    fclose(file);
     return -1;
+  }
 
   info_ptr = png_create_info_struct(png_ptr);
 
   if (!info_ptr) {
+    fclose(file);
     png_destroy_read_struct(&png_ptr, (png_infopp)NULL, (png_infopp)NULL);
     return -1;
   }
@@ -1263,7 +1257,8 @@ static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *b
     goto failed;
   }
 
-  png_set_read_fn(png_ptr, &input, readPngBuffer);
+  png_init_io(png_ptr, file);
+  png_set_sig_bytes(png_ptr, sig_read);
   png_read_info(png_ptr, info_ptr);
   png_get_IHDR(png_ptr, info_ptr, &width, &height, &bit_depth, &color_type, &interlace_type, NULL, NULL);
 
@@ -1284,18 +1279,22 @@ static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *b
   if (color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_GRAY_ALPHA)
     png_set_gray_to_rgb(png_ptr);
 
-  // Opaque pixels use zero inverse GS alpha. Have libpng write that byte
-  // directly so RGB and opaque palette images need no second pixel pass.
+  // RGB and palette PNGs without tRNS do not have an alpha channel. Add an
+  // opaque filler byte; PNG alpha is preserved when the source has RGBA,
+  // gray-alpha, or tRNS data.
   const int hasAlpha = (color_type == PNG_COLOR_TYPE_RGBA || color_type == PNG_COLOR_TYPE_GRAY_ALPHA ||
                         png_get_valid(png_ptr, info_ptr, PNG_INFO_tRNS));
   if (!hasAlpha)
-    png_set_filler(png_ptr, 0, PNG_FILLER_AFTER);
+    png_set_filler(png_ptr, 0xff, PNG_FILLER_AFTER);
 
   png_set_interlace_handling(png_ptr);
   png_read_update_info(png_ptr, info_ptr);
 
-  if (png_get_channels(png_ptr, info_ptr) != 4)
-    goto failed;
+  if (png_get_channels(png_ptr, info_ptr) != 4) {
+    png_destroy_read_struct(&png_ptr, &info_ptr, (png_infopp)NULL);
+    fclose(file);
+    return -1;
+  }
 
   // Limit dimensions to the GS texture range before its integer size math.
   if (width == 0 || height == 0 || width > 1024 || height > 1024 ||
@@ -1315,19 +1314,32 @@ static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *b
   png_read_image(png_ptr, row_pointers);
   png_read_end(png_ptr, NULL);
 
-  if (hasAlpha) {
-    png_bytep pixel = pixelBuffer;
-    for (size_t remaining = (size_t)width * height; remaining; --remaining, pixel += 4) {
-      uint8_t alpha = pixel[3];
-      // Avoid a dark fringe when transparent logo pixels are interpolated.
-      if (whiteTransparentRgb && !alpha)
-        pixel[0] = pixel[1] = pixel[2] = 0xff;
-      pixel[3] = 128 - ((int)alpha * 128 / 255);
+  struct pixel {
+    uint8_t r, g, b, a;
+  };
+  struct pixel *pixels = (struct pixel *)pixelBuffer;
+
+  for (i = 0; i < height; i++) {
+    for (j = 0; j < width; j++) {
+      uint8_t sourceAlpha = row_pointers[i][4 * j + 3];
+      if (whiteTransparentRgb && sourceAlpha == 0) {
+        // Linear filtering interpolates RGB independently of alpha. Bleeding
+        // white into invisible logo texels prevents a dark fringe at edges.
+        pixels[k].r = 0xff;
+        pixels[k].g = 0xff;
+        pixels[k].b = 0xff;
+      } else {
+        pixels[k].r = row_pointers[i][4 * j];
+        pixels[k].g = row_pointers[i][4 * j + 1];
+        pixels[k].b = row_pointers[i][4 * j + 2];
+      }
+      pixels[k++].a = 128 - ((int)sourceAlpha * 128 / 255);
     }
   }
 
   free(row_pointers);
   png_destroy_read_struct(&png_ptr, &info_ptr, (png_infopp)NULL);
+  fclose(file);
 
   // Publish only complete artwork so a failed job never exposes freed pixels.
   texture->Width = width;
@@ -1350,6 +1362,7 @@ failed:
   free(row_pointers);
   free(pixelBuffer);
   png_destroy_read_struct(&png_ptr, &info_ptr, (png_infopp)NULL);
+  fclose(file);
   return -1;
 }
 
