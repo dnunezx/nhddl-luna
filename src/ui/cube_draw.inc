@@ -295,8 +295,10 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
   /* Hand the expanding crystal back to the full-size glass pane by the
    * existing text reveal. Other rows keep their material as they fade. */
   float pane=cubeSmooth(submenuProgress/.28f);
+  crystalHub=1;
   int crystal=submenuProgress<1 && (!m->submenuOpen || (portal>=0 && portal<sceneCount)) &&
       crystalDrawScene(scene,order,sceneCount,camera,focus,pane);
+  crystalHub=0;
   if(!crystal) {
     for(int i=0;i<sceneCount;i++) {
       if(order[i]==portal)continue;

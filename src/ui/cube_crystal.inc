@@ -10,7 +10,7 @@ typedef struct {
 } CubeCrystalFace;
 static GSTEXTURE *crystalBump,*crystalReflection;
 static u32 crystalScratch;
-static int crystalReady;
+static int crystalReady,crystalHub;
 
 static u64 crystalColor(CubeVec tint,float amount,float glint) {
   return cubeColor(fminf(255,tint.x*amount+glint),fminf(255,tint.y*amount+glint),
@@ -75,6 +75,9 @@ static void crystalFaces(const CubeCrystalFace *faces,int front,enum CrystalPass
   const CubeGlass *s=cubeRenderScene;
   int textured=pass!=CRYSTAL_FLAT && pass!=CRYSTAL_MASK;
   int emboss=pass==CRYSTAL_EMBOSS;
+  // The front glass reuses the flat layer's depth buffer without clearing it.
+  // Use the next depth for both the front glass and its two emboss draws.
+  int z=crystalHub && front && (pass==CRYSTAL_REFRACT || emboss) ? 0xf011 : 0xf010;
   int frosted=s->style->finish==LUNA_CUBE_FINISH_FROSTED;
   for(int f=0;f<6;f++) {
     if(((s->visible>>f)&1)!=front)continue;
@@ -115,7 +118,7 @@ static void crystalFaces(const CubeCrystalFace *faces,int front,enum CrystalPass
       }
       *p++=(color&0xffffffffULL)|((u64)cubeFloatBits(q)<<32);*p++=GS_RGBAQ;
       *p++=GS_SETREG_XYZ2(gsKit_float_to_int_x(gsGlobal,v->x),
-                          gsKit_float_to_int_y(gsGlobal,v->y),0xf010);
+                          gsKit_float_to_int_y(gsGlobal,v->y),z);
       *p++=GS_XYZ2;
     }
   }
@@ -132,22 +135,27 @@ static void crystalRender(const CubeGlass *s,CubeVec camera) {
   CubeCrystalFace faces[6];
   cubeRenderScene=s;
   crystalBuild(faces,s,camera);
+  // A fully covered pixel owns the shared diagonal in each AA1 layer.
+  // Clear depth with ALWAYS before switching the face draws to GREATER.
   cubeTarget(0);crystalDepth(1);cubeClearWork();
+  if(crystalHub)crystalDepth(3);
   cubeBind(&cubeScreen,0,0);
   cubeBlend(1);crystalFaces(faces,0,CRYSTAL_REFRACT,0);
   crystalEmboss(faces,0);
 
   cubeTarget(1);crystalDepth(1);cubeClearWork();
+  if(crystalHub)crystalDepth(3);
   cubeBlend(1);crystalFaces(faces,0,CRYSTAL_FLAT,0);
   crystalDepth(3);cubeBlend(2);crystalFaces(faces,1,CRYSTAL_MASK,0);
   cubeTarget(0);cubeBlit(&cubeWork[1],0,0,1,1,1,2);
 
-  cubeTarget(1);crystalDepth(1);
+  cubeTarget(1);crystalDepth(crystalHub?3:1);
   cubeBind(&cubeWork[0],0,0);
   cubeBlend(1);crystalFaces(faces,1,CRYSTAL_REFRACT,0);
   crystalEmboss(faces,1);
 
   cubeTarget(0);crystalDepth(1);cubeClearWork();
+  if(crystalHub)crystalDepth(3);
   cubeBind(crystalReflection,0,1);
   cubeBlend(1);crystalFaces(faces,1,CRYSTAL_REFLECT,0);
   crystalDepth(3);cubeBlend(2);crystalFaces(faces,1,CRYSTAL_MASK,0);
