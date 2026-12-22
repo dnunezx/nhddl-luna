@@ -21,6 +21,7 @@ extern uint8_t orbsLogoLoaded[ORBS_LOGO_CACHE_COUNT];
 
 int artCacheInit(void);
 void artCacheShutdown(void);
+int libraryArtLoading(void);
 int loadCoverArt(struct DeviceMapEntry *device, char *titleID);
 void loadGameTitleLogoArt(Target *target, GSTEXTURE *texture);
 int loadNextClassicCoverArt(struct DeviceMapEntry *device, char *titleID);

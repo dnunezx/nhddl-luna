@@ -66,6 +66,7 @@
 #define QUICK_MENU_SLIDE_MS 200
 #define GAME_MODE_TOAST_MS 1800
 #define COLLECTION_PRELOAD_IDLE_MS 250
+#define ROCKET_CACHE_STARTUP_MS 120000U
 
 void closeUI();
 void uiSplashThread();
@@ -556,6 +557,13 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
   uint32_t quickMenuFrameMs = uiNowMs();
   uint32_t collectionPreloadIdleSinceMs = quickMenuFrameMs;
   uint32_t rocketCacheIdleSinceMs = quickMenuFrameMs;
+  // A storage rescan or display change can re-enter uiLoop during the same boot.
+  static int rocketCacheTimerStarted;
+  static uint32_t firstLibraryMs;
+  if (!rocketCacheTimerStarted) {
+    firstLibraryMs = quickMenuFrameMs;
+    rocketCacheTimerStarted = 1;
+  }
   const char *quickMenuMessage = NULL;
   uint32_t quickMenuMessageUntil = 0;
 #ifdef LUNA_ENABLE_PSXCORE
@@ -968,10 +976,12 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     int libraryEntryReady = !entryPending &&
         libraryViewEntryProgress(entryView, view, entryStartMs, entryDurationMs, uiNowMs()) == 1000;
     const uint32_t inputTime = uiNowMs();
-    if (input || !libraryEntryReady || quickMenu.captured || alphabet.open || caseViewSwitchPending) {
+    if (input || !libraryEntryReady || quickMenu.captured || alphabet.open || caseViewSwitchPending ||
+        classicArtRequestedIdx >= 0 || libraryArtLoading()) {
       rocketCacheIdleSinceMs = inputTime;
       rocketFavoritesPause();
-    } else if (inputTime - rocketCacheIdleSinceMs >= 350) {
+    } else if (inputTime - firstLibraryMs >= ROCKET_CACHE_STARTUP_MS &&
+               inputTime - rocketCacheIdleSinceMs >= 350) {
       rocketFavoritesService(inputTime);
     }
     if (lunaNavEntryInputBlocked(&startupInputPending, libraryEntryReady, input != 0)) {

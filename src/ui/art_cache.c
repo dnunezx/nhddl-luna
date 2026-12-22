@@ -1877,6 +1877,13 @@ int gridArtIsIdle(void) {
   return gridArtThreadId < 0 || gridArtJob.state != 1;
 }
 
+int libraryArtLoading(void) {
+  // A decoded result awaiting display no longer competes for storage.
+  return classicArtJob.state == 1 || collectionArtJob.state == 1 ||
+         collectionFarArtJob.state == 1 || orbitArtJob.state == 1 ||
+         scrollArtJob.state == 1 || !gridArtIsIdle();
+}
+
 static void gridArtWorker(void) {
   while (1) {
     WaitSema(gridArtWakeSema);
