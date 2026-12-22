@@ -476,7 +476,7 @@ static int loadCoverArtInto(struct DeviceMapEntry *device, char *titleID,
   texture->Mem = NULL;
   free(texture->Clut);
   texture->Clut = NULL;
-  if (decodePNGTextureRGBA(gsGlobal, texture, artPathBuffer)) {
+  if (decodeCoverPNGTextureRGBA(gsGlobal, texture, artPathBuffer, NULL)) {
     return -1;
   }
   bindTextureSafe(gsGlobal, texture);
@@ -539,8 +539,8 @@ static void classicArtWorker(void) {
     WaitSema(classicArtWakeSema);
     if (classicArtStopping)
       break;
-    classicArtJob.coverResult = decodePNGTextureRGBA(gsGlobal, &classicArtJob.cover,
-                                                     classicArtJob.coverPath);
+    classicArtJob.coverResult = decodeCoverPNGTextureRGBA(gsGlobal, &classicArtJob.cover,
+                                                          classicArtJob.coverPath, NULL);
     if (!classicArtPending || classicArtJob.generation != classicArtGeneration) {
       clearClassicArtJob();
       continue;
@@ -909,7 +909,7 @@ static int loadPSBBNCoverArt(struct DeviceMapEntry *device, char *titleID, int c
 
   releasePSBBNCoverCacheEntry(cacheIdx);
   if(collectionArtworkPath(device,titleID,artPathBuffer,sizeof(artPathBuffer)))return -1;
-  if (decodePNGTextureRGBA(gsGlobal, texture, artPathBuffer) ||
+  if (decodeCoverPNGTextureRGBA(gsGlobal, texture, artPathBuffer, NULL) ||
       texture->Mem == NULL || texture->Width <= 0 || texture->Height <= 0 ||
       fitPSBBNCoverToBudget(texture) < 0) {
     releasePSBBNCoverCacheEntry(cacheIdx);
@@ -1027,7 +1027,7 @@ static void decodePSBBNArtJob(PSBBNArtJob *job) {
   PSBBNPixel *preview = NULL, *thumbnail = NULL;
   job->result = -1;
   if (job->cancelled ||
-      decodeCollectionPNGTextureRGBA(gsGlobal, &decoded, job->path, &job->cancelled) != 0 ||
+      decodeCoverPNGTextureRGBA(gsGlobal, &decoded, job->path, &job->cancelled) != 0 ||
       job->cancelled || decoded.Mem == NULL || decoded.Width <= 0 || decoded.Height <= 0)
     goto finished;
   if (fitPSBBNCoverToBudget(&decoded) < 0 || job->cancelled)
@@ -1611,7 +1611,9 @@ static void scrollArtWorker(void) {
       break;
     GSTEXTURE decoded = {0};
     decoded.Delayed = 1;
-    scrollArtJob.result = decodePNGTextureRGBA(gsGlobal, &decoded, scrollArtJob.path);
+    scrollArtJob.result = scrollArtJob.kind == SCROLL_JOB_LOGO
+        ? decodePNGTextureRGBA(gsGlobal, &decoded, scrollArtJob.path)
+        : decodeCoverPNGTextureRGBA(gsGlobal, &decoded, scrollArtJob.path, NULL);
     if (scrollArtJob.result == 0 && decoded.Mem != NULL &&
         decoded.Width > 0 && decoded.Height > 0 &&
         fitScrollArtToVram(&decoded, scrollArtJob.kind) == 0) {
@@ -1800,7 +1802,7 @@ static int loadGridCoverArt(Target *target, GSTEXTURE *texture, int thumbnail) {
       return 0;
     }
   }
-  if (decodePNGTextureRGBA(gsGlobal, texture, artPathBuffer)) {
+  if (decodeCoverPNGTextureRGBA(gsGlobal, texture, artPathBuffer, NULL)) {
     if (thumbnail) {
       // A missing file stays a placeholder on later visits; other read or
       // decode failures may be retried after the page buffer is replaced.
@@ -1891,7 +1893,7 @@ static void gridArtWorker(void) {
       break;
     GSTEXTURE decoded = {0};
     decoded.Delayed = 1;
-    gridArtJob.result = decodePNGTextureRGBA(gsGlobal, &decoded, gridArtJob.path);
+    gridArtJob.result = decodeCoverPNGTextureRGBA(gsGlobal, &decoded, gridArtJob.path, NULL);
     if (gridArtJob.result == 0 && decoded.Mem != NULL &&
         decoded.Width > 0 && decoded.Height > 0) {
       if (gridArtJob.thumbnail == 1 || gridArtJob.thumbnail == 3) {

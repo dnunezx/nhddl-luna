@@ -13,14 +13,18 @@
 #include "ui/view_internal.h"
 #include "ui/underground.h"
 #include <dmaKit.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <gsKit.h>
 #include <gsToolkit.h>
 #include <kernel.h>
 #include <malloc.h>
 #include <math.h>
 #include <png.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // Loads 32-bit RGBA PNG texture from memory into GSTEXTURE and uploads it to GS VRAM.
 static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *buf, size_t size, int whiteTransparentRgb,
@@ -1366,37 +1370,87 @@ failed:
   return -1;
 }
 
-static int loadPNGTextureRGBAInternal(GSGLOBAL *gsGlobal, GSTEXTURE *texture,
-                                      const char *path, int upload, int fitVram,
-                                      const volatile int *cancelled) {
-  if (cancelled != NULL && *cancelled)
-    return -1;
+// Match fileXio's 16 KiB transfer buffer and keep DMA destinations aligned.
+static void *readCoverPNG(const char *path, size_t *size, const volatile int *cancelled) {
+  enum { CHUNK = 16 * 1024, ALIGNMENT = 64 };
+  int fd = open(path, O_RDONLY);
+  if (fd < 0)
+    return NULL;
+
+  uint8_t *buffer = NULL;
+  off_t length = lseek(fd, 0, SEEK_END);
+  if (length <= 0 || (uintmax_t)length > SIZE_MAX - (ALIGNMENT - 1) ||
+      lseek(fd, 0, SEEK_SET) != 0)
+    goto failed;
+
+  // A short read can leave the next destination between cache lines.
+  buffer = memalign(ALIGNMENT, (size_t)length + ALIGNMENT - 1);
+  if (buffer == NULL)
+    goto failed;
+  for (size_t done = 0; done < (size_t)length;) {
+    if (cancelled != NULL && *cancelled)
+      goto failed;
+    size_t count = (size_t)length - done;
+    if (count > CHUNK)
+      count = CHUNK;
+    size_t aligned = (done + ALIGNMENT - 1) & ~(size_t)(ALIGNMENT - 1);
+    ssize_t n = read(fd, buffer + aligned, count);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      goto failed;
+    if (aligned != done)
+      memmove(buffer + done, buffer + aligned, (size_t)n);
+    done += (size_t)n;
+  }
+  close(fd);
+  *size = (size_t)length;
+  return buffer;
+
+failed:
+  close(fd);
+  free(buffer);
+  return NULL;
+}
+
+static void *readBufferedPNG(const char *path, size_t *size) {
   FILE *file = fopen(path, "rb");
   void *buffer;
   long fileSize;
-  int result;
 
   if (file == NULL) {
-    return -1;
+    return NULL;
   }
   if (fseek(file, 0, SEEK_END) != 0 || (fileSize = ftell(file)) <= 0 || fseek(file, 0, SEEK_SET) != 0) {
     fclose(file);
-    return -1;
+    return NULL;
   }
 
   buffer = malloc(fileSize);
   if (buffer == NULL || fread(buffer, 1, fileSize, file) != (size_t)fileSize) {
     free(buffer);
     fclose(file);
-    return -1;
+    return NULL;
   }
   fclose(file);
+  *size = (size_t)fileSize;
+  return buffer;
+}
 
+static int loadPNGTextureRGBAInternal(GSGLOBAL *gsGlobal, GSTEXTURE *texture,
+                                      const char *path, int upload, int fitVram,
+                                      int cover, const volatile int *cancelled) {
+  if (cancelled != NULL && *cancelled)
+    return -1;
+  size_t fileSize;
+  void *buffer = cover ? readCoverPNG(path, &fileSize, cancelled) : readBufferedPNG(path, &fileSize);
+  if (buffer == NULL)
+    return -1;
   if (cancelled != NULL && *cancelled) {
     free(buffer);
     return -1;
   }
-  result = gsKit_texture_png_mem(gsGlobal, texture, buffer, fileSize, 0, 0);
+  int result = gsKit_texture_png_mem(gsGlobal, texture, buffer, fileSize, 0, 0);
   if (result == 0 &&
       ((cancelled != NULL && *cancelled) ||
        (fitVram && fitTextureToVram(gsGlobal, texture) < 0) ||
@@ -1410,18 +1464,18 @@ static int loadPNGTextureRGBAInternal(GSGLOBAL *gsGlobal, GSTEXTURE *texture,
 }
 
 int loadPNGTextureRGBA(GSGLOBAL *gsGlobal, GSTEXTURE *texture, const char *path) {
-  return loadPNGTextureRGBAInternal(gsGlobal, texture, path, 1, 1, NULL);
+  return loadPNGTextureRGBAInternal(gsGlobal, texture, path, 1, 1, 0, NULL);
 }
 
 int decodePNGTextureRGBA(GSGLOBAL *gsGlobal, GSTEXTURE *texture, const char *path) {
-  return loadPNGTextureRGBAInternal(gsGlobal, texture, path, 0, 1, NULL);
+  return loadPNGTextureRGBAInternal(gsGlobal, texture, path, 0, 1, 0, NULL);
 }
 
 int decodePNGTextureForQuickPlay(GSTEXTURE *texture, const char *path) {
-  return loadPNGTextureRGBAInternal(NULL, texture, path, 0, 0, NULL);
+  return loadPNGTextureRGBAInternal(NULL, texture, path, 0, 0, 0, NULL);
 }
 
-int decodeCollectionPNGTextureRGBA(GSGLOBAL *gsGlobal, GSTEXTURE *texture,
-                                   const char *path, const volatile int *cancelled) {
-  return loadPNGTextureRGBAInternal(gsGlobal, texture, path, 0, 1, cancelled);
+int decodeCoverPNGTextureRGBA(GSGLOBAL *gsGlobal, GSTEXTURE *texture,
+                              const char *path, const volatile int *cancelled) {
+  return loadPNGTextureRGBAInternal(gsGlobal, texture, path, 0, 1, 1, cancelled);
 }
