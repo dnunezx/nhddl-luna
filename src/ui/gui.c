@@ -156,9 +156,8 @@ static void drawQuickMenuText(int x1, int y1, int x2, int y2,
 }
 
 #ifdef LUNA_ENABLE_PSXCORE
-static void drawGameModeToast(void) {
+static void drawGameModeToast(int left) {
   const char *label = targetFilterLabel(libraryPlatformFilter);
-  const int left = keepoutArea;
   const int top = 16;
   const int bottom = top + getFontLineHeight() + 16;
   const int textLeft = left + 12;
@@ -892,7 +891,15 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
 #endif
     gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
     if (!alphabet.open) drawLibraryFooter(titles->total > 0);
-    if (favoritesOnly && view != UI_VIEW_CLASSIC && !lunaNavIsCollection(view))
+    // Leave the right side for Scroll's counter and Orbit's random scan.
+    // Collections replaces its filter selector when the game list is on.
+    const int leftFavorites = favoritesOnly && (view == UI_VIEW_ORBS || view == UI_VIEW_ORBIT ||
+        (view == UI_VIEW_PSBBN && collectionGameListEnabled()));
+    const int favoritesLeft = keepoutArea + 8;
+    if (leftFavorites)
+      drawTextWindow(favoritesLeft, 8, gsGlobal->Width / 2, headerHeight, 0,
+                     HeaderTextColor, ALIGN_LEFT, lunaText("Favorites"));
+    else if (favoritesOnly && view == UI_VIEW_3D)
       drawTextWindow(20, 8, gsGlobal->Width - 20, headerHeight, 0,
                      HeaderTextColor, ALIGN_RIGHT, lunaText("Favorites"));
     gsKit_set_test(gsGlobal, GS_ZTEST_ON);
@@ -913,7 +920,8 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
 #ifdef LUNA_ENABLE_PSXCORE
     if (gameModeToastActive && !alphabet.open) {
       if ((uint32_t)(quickNow - gameModeToastStartMs) < GAME_MODE_TOAST_MS) {
-        drawGameModeToast();
+        drawGameModeToast(leftFavorites ? favoritesLeft + getLineWidth(lunaText("Favorites")) + 16
+                                        : keepoutArea);
         quickGlassVisible = 1;
       } else
         gameModeToastActive = 0;

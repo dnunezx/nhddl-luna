@@ -1844,7 +1844,7 @@ void drawOrbsView(TargetList *titles, int selectedTitleIdx,
   const int entryOffset = (1000 - entryProgress) * 28 / 1000;
   const int visualTitleIdx = lunaNavWrap(titles->total,
       selectedTitleIdx + visualFocus - ORBS_LOGO_CACHE_FOCUS);
-  char title[255];
+  char title[LIBRARY_TITLE_BYTES];
 
   drawSharedLibraryBackground(now);
   gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
@@ -1874,24 +1874,11 @@ void drawOrbsView(TargetList *titles, int selectedTitleIdx,
     const int i = carouselOrder[order];
     const int position = (i - ORBS_LOGO_CACHE_FOCUS) * 1000 + flowOffset;
     const int distance = abs(position);
-    const int targetIdx = lunaNavWrap(titles->total,
-        selectedTitleIdx + i - ORBS_LOGO_CACHE_FOCUS);
-    if (distance >= 2500)
-      continue;
-    int duplicate = 0;
-    for (int j = 0; j < ORBS_LOGO_CACHE_COUNT; j++) {
-      const int otherDistance = abs((j - ORBS_LOGO_CACHE_FOCUS) * 1000 + flowOffset);
-      const int otherTarget = lunaNavWrap(titles->total,
-          selectedTitleIdx + j - ORBS_LOGO_CACHE_FOCUS);
-      if (j != i && otherTarget == targetIdx &&
-          (otherDistance < distance || (otherDistance == distance && j < i))) {
-        duplicate = 1;
-        break;
-      }
-    }
-    if (duplicate)
+    if (distance >= 2500 || !isNearestTitleSlot(titles->total, ORBS_LOGO_CACHE_COUNT, i, position))
       continue;
 
+    const int targetIdx = lunaNavWrap(titles->total,
+        selectedTitleIdx + i - ORBS_LOGO_CACHE_FOCUS);
     const float focus = scrollCarouselFocus(position);
     const int edgeFade = distance <= 2000 ? 1000 : (2500 - distance) * 2;
     const int opacity = edgeFade * entryProgress / 1000;

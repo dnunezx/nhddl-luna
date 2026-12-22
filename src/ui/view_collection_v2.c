@@ -141,18 +141,10 @@ static void drawCollectionV2(TargetList *titles, int selectedTitleIdx, int flowO
   // Positive slots are behind focus. Paint far-to-near; position, rather than
   // the queued logical selection, determines the foreground during retargets.
   for (int cacheIdx = PSBBN_COVER_CACHE_COUNT - 1; cacheIdx >= 0; cacheIdx--) {
-    int targetIdx = lunaNavWrap(titles->total,selectedTitleIdx + cacheIdx - PSBBN_COVER_CACHE_FOCUS);
-    int duplicate = 0;
     int position = (cacheIdx - PSBBN_COVER_CACHE_FOCUS) * 1000 + flowOffset;
-    for (int other = 0; other < PSBBN_COVER_CACHE_COUNT; other++) {
-      if (other == cacheIdx || lunaNavWrap(titles->total,selectedTitleIdx + other - PSBBN_COVER_CACHE_FOCUS) != targetIdx)
-        continue;
-      int otherPosition = (other - PSBBN_COVER_CACHE_FOCUS) * 1000 + flowOffset;
-      if (abs(otherPosition) < abs(position) ||
-          (abs(otherPosition) == abs(position) && other < cacheIdx)) duplicate = 1;
-    }
     CollectionV2Pose pose;
-    if (duplicate || !collectionV2Pose(position / 1000.0f,gsGlobal->Width,gsGlobal->Height,&pose))
+    if (!isNearestTitleSlot(titles->total, PSBBN_COVER_CACHE_COUNT, cacheIdx, position) ||
+        !collectionV2Pose(position / 1000.0f,gsGlobal->Width,gsGlobal->Height,&pose))
       continue;
     if(optionsProgress>0 && cacheIdx<focusCacheIdx) {
       pose.x-=gsGlobal->Width*(24.0f/640)*optionsProgress;
@@ -165,9 +157,11 @@ static void drawCollectionV2(TargetList *titles, int selectedTitleIdx, int flowO
     } else if (collectionCoverMissing(cacheIdx)) {
       int cx = (int)(pose.x + pose.width*.5f), cy = (int)(pose.y + pose.height*.5f);
       drawGlassDiamond(cx,cy,pose.width / 12,4,HeaderTextColor);
-      if (abs(position) < 500)
+      if (abs(position) < 500) {
+        int targetIdx = lunaNavWrap(titles->total, selectedTitleIdx + cacheIdx - PSBBN_COVER_CACHE_FOCUS);
         drawTextWindow(pose.x,cy + 20,pose.x + pose.width,0,6,
             FontMainColor,ALIGN_HCENTER,getTargetByIdx(titles,targetIdx)->name);
+      }
     }
   }
   gsGlobal->PrimAlphaEnable = savedEnable;

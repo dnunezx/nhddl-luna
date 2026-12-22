@@ -5,6 +5,7 @@
 #include "ui/case_page.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static int pageBases[GRID_PAGE_BUFFERS];
 static int pageComplete[GRID_PAGE_BUFFERS];
@@ -566,6 +567,44 @@ static void drawCase(float x, float y, float width, float height,
   }
   caseDrawOpacity = 0x80;
 }
+// Prefer a title/subtitle break, then balance whole words across the two lines.
+// Keep the source intact for the marquee and never split a UTF-8 character.
+static int wrapCaseTitle(const char *name, float width, int limit) {
+  const float space = getLineWidth(" ");
+  if (width > 2 * limit + getLineWidth(" - ")) return 0;
+  size_t length = strlen(name);
+  if (length >= sizeof(lineBuffer)) return 0;
+  memcpy(lineBuffer, name, length + 1);
+  char *dash = strstr(lineBuffer, " - ");
+  if (dash && dash != lineBuffer && dash[3]) {
+    *dash = '\n';
+    if (getLineWidth(lineBuffer) <= limit && getLineWidth(dash + 3) <= limit) {
+      memmove(dash + 1, dash + 3, strlen(dash + 3) + 1);
+      return 1;
+    }
+    *dash = ' ';
+  }
+  if (width > 2 * limit + space) return 0;
+  char *best = NULL;
+  float first = 0, bestGap = width;
+  for (char *word = lineBuffer, *split; (split = strchr(word, ' ')); word = split + 1) {
+    *split = '\0';
+    first += getLineWidth(word);
+    *split = ' ';
+    if (first > limit) break;
+    float second = width - first - space;
+    float gap = fabsf(first - second);
+    if (first > 0 && second > 0 && second <= limit && gap < bestGap) {
+      best = split;
+      bestGap = gap;
+    }
+    first += space;
+  }
+  if (!best) return 0;
+  *best = '\n';
+  return 1;
+}
+
 void drawCaseGrid(TargetList *titles, int selectedTitleIdx, uint32_t frameNowMs) {
   if (caseGridStyle != ps1CaseStyle) resetCaseGrid();
   drawSharedLibraryBackground(frameNowMs);
@@ -687,6 +726,9 @@ void drawCaseGrid(TargetList *titles, int selectedTitleIdx, uint32_t frameNowMs)
   if (titleWidth <= titleRight - titleLeft) {
     drawTextWindow(titleLeft, top, titleRight, 0, 6,
                    titleColor, ALIGN_HCENTER, target->name);
+  } else if (wrapCaseTitle(target->name, titleWidth, titleRight - titleLeft)) {
+    drawTextWindow(titleLeft, top, titleRight, 0, 6,
+                   titleColor, ALIGN_HCENTER, lineBuffer);
   } else {
     int overflow = (int)(titleWidth - (titleRight - titleLeft) + 0.99f);
     uint32_t travelMs = (uint32_t)((uint64_t)overflow * 1000U /

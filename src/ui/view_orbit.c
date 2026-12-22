@@ -28,7 +28,6 @@ typedef struct {
 typedef struct {
   OrbitQuad quad;
   int cacheIdx;
-  int targetIdx;
   int depth;
   int emphasis;
   int visibility;
@@ -157,7 +156,7 @@ void drawOrbit(TargetList *titles, int selectedTitleIdx, GSTEXTURE **covers, int
   int order[PSBBN_COVER_CACHE_COUNT];
   int visualFocus = -1;
   int visualFocusDistance = 0x7FFFFFFF;
-  char selectedTitle[255];
+  char selectedTitle[LIBRARY_TITLE_BYTES];
   int cacheIdx;
   const int entryRadius = 700 + entryProgress * 300 / 1000;
   const int entrySize = 850 + entryProgress * 150 / 1000;
@@ -212,8 +211,6 @@ void drawOrbit(TargetList *titles, int selectedTitleIdx, GSTEXTURE **covers, int
     }
 #endif
     items[cacheIdx].cacheIdx = cacheIdx;
-    items[cacheIdx].targetIdx = lunaNavWrap(titles->total,
-        selectedTitleIdx + cacheIdx - PSBBN_COVER_CACHE_FOCUS);
     items[cacheIdx].depth = depth;
     items[cacheIdx].emphasis = (focusProgress > depthProgress) ? focusProgress : depthProgress;
     items[cacheIdx].visibility = (300 + (depthProgress * 700) / 1000) *
@@ -230,17 +227,18 @@ void drawOrbit(TargetList *titles, int selectedTitleIdx, GSTEXTURE **covers, int
     }
   }
 
-  // A short library wraps inside the ten-entry cache. Retain only the most
-  // forward occurrence of each title so the ring never shows duplicates.
-  for (cacheIdx = 0; cacheIdx < PSBBN_COVER_CACHE_COUNT; cacheIdx++) {
-    int prior;
-    for (prior = 0; prior < cacheIdx; prior++) {
-      if (!items[prior].drawable || items[prior].targetIdx != items[cacheIdx].targetIdx)
-        continue;
-      if (items[prior].depth >= items[cacheIdx].depth)
-        items[cacheIdx].drawable = 0;
-      else
-        items[prior].drawable = 0;
+  // On the ring, depth decides which repeat is visible. Walk just the
+  // repeated slots of short lists, keeping the first slot on a depth tie.
+  const int total = titles->total;
+  for (int first = 0; first < total && first + total < PSBBN_COVER_CACHE_COUNT; first++) {
+    int front = first;
+    for (int i = first + total; i < PSBBN_COVER_CACHE_COUNT; i += total) {
+      if (items[i].depth > items[front].depth) {
+        items[front].drawable = 0;
+        front = i;
+      } else {
+        items[i].drawable = 0;
+      }
     }
   }
 
@@ -352,7 +350,7 @@ void drawOrbit(TargetList *titles, int selectedTitleIdx, GSTEXTURE **covers, int
   }
 
   if (visualFocus >= 0) {
-    int focusTargetIdx = items[visualFocus].targetIdx;
+    int focusTargetIdx = lunaNavWrap(titles->total, selectedTitleIdx + visualFocus - PSBBN_COVER_CACHE_FOCUS);
     visibleTitleIndex = focusTargetIdx;
     int titleLeft = keepoutArea + 34;
     int titleRight = gsGlobal->Width - keepoutArea - 34;

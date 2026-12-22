@@ -26,9 +26,20 @@ int uiBorrowBackgroundWorkPages(GSTEXTURE *pages);
 int uiBorrowCubeGlassMaps(GSTEXTURE **bump, GSTEXTURE **reflection, u32 *workZ);
 void drawPSBBNFocusGlow(int left, int top, int rowRight, int textRight);
 int orbitVisibleTitleIndex(void);
+// Linear carousels repeat a game every 'total' slots, 1000 units per slot.
+// Only the nearest repeat on either side can win. Ties favor the lower slot.
+static inline int isNearestTitleSlot(int total, int slots, int slot, int position) {
+  if (total >= slots) return 1;
+  const int midpoint = total * 500;
+  if (slot >= total && position >= midpoint) return 0;
+  if (slot + total < slots && position < -midpoint) return 0;
+  return 1;
+}
+
 void drawPSBBNCover(GSTEXTURE *cover, float x1, float y1, float size, int cacheIdx,
                     int emphasis, int visibility, int z);
-void formatPSBBNTitle(const char *source, char *destination, int maxWidth);
+enum { LIBRARY_TITLE_BYTES = 255 };
+void formatPSBBNTitle(const char *source, char destination[LIBRARY_TITLE_BYTES], int maxWidth);
 void getClassicCoverSize(int square, int *width, int *height);
 
 #endif

@@ -13,6 +13,7 @@ Ps1CaseStyle getPs1CaseStyle(void);
 void calculateCoverArtGeometry(void);
 void setClassicArtOverlap(int overlap);
 void setCollectionGameList(int enabled);
+int collectionGameListEnabled(void);
 void setCollectionCoverEcho(int enabled);
 void releaseCollectionCornerArt(void);
 // titles is the active indexed list; flags use canonical Target.idx even in Favorites.

@@ -873,6 +873,36 @@ int drawText(int x, int y, int z, int maxWidth, int maxHeight, uint64_t color, c
   return (y + curHeight + font->lineHeight);
 }
 
+// Orbit and Scroll use unkerned library text. Remember the last complete
+// character that leaves room for "..." while testing the full title once.
+void formatPSBBNTitle(const char *source, char destination[LIBRARY_TITLE_BYTES], int maxWidth) {
+  static const BMFont *measuredFont;
+  static int dots;
+  if (measuredFont != font) {
+    const BMFontChar *dot = getGlyph('.');
+    dots = dot ? 3 * dot->xadvance : 0;
+    measuredFont = font;
+  }
+  const char *cursor = source;
+  size_t fit = 0;
+  int width = 0;
+  while (*cursor && *cursor != '\n') {
+    const BMFontChar *glyph = getGlyph(lunaUTF8Next(&cursor));
+    if (glyph) width += glyph->xadvance;
+    size_t bytes = cursor - source;
+    if (width > maxWidth || bytes >= LIBRARY_TITLE_BYTES) {
+      memcpy(destination, source, fit);
+      if (dots <= maxWidth) memcpy(destination + fit, "...", sizeof("..."));
+      else destination[0] = '\0';
+      return;
+    }
+    if (width + dots <= maxWidth && bytes <= LIBRARY_TITLE_BYTES - sizeof("...")) fit = bytes;
+  }
+  size_t bytes = cursor - source;
+  memcpy(destination, source, bytes);
+  destination[bytes] = '\0';
+}
+
 // Gets the line width for the first line in text
 float getLineWidth(const char *text) {
   float lineWidth = 0;

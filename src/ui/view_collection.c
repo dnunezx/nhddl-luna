@@ -33,6 +33,10 @@ void setCollectionGameList(int enabled) {
   collectionListTitle = NULL;
 }
 
+int collectionGameListEnabled(void) {
+  return collectionGameList;
+}
+
 static int collectionListScrollOffset(int overflow, uint32_t elapsed) {
   if(!lunaAnimationBlink())return 0;
   if (overflow <= 0)
@@ -469,23 +473,6 @@ static void drawCollectionEntryFade(int entryProgress) {
   gsKit_set_test(gsGlobal, GS_ZTEST_ON);
 }
 
-void formatPSBBNTitle(const char *source, char *destination, int maxWidth) {
-  size_t length;
-
-  snprintf(destination, 255, "%s", source);
-  if (getLineWidth(destination) <= maxWidth)
-    return;
-
-  length = strnlen(destination, 251);
-  while (length > 0) {
-    destination[length] = '\0';
-    if (getLineWidth(destination) + getLineWidth("...") <= maxWidth)
-      break;
-    length--;
-  }
-  strncat(destination, "...", 254 - strlen(destination));
-}
-
 #ifdef LUNA_CAMERA_ANIMATIONS
 static int drawCameraRevealAnchor(GSTEXTURE *destination, int cacheIdx,
                                   float x, float y, float size) {
@@ -553,7 +540,7 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
   int focalCenterX;
   int position[PSBBN_COVER_CACHE_COUNT];
   int distance[PSBBN_COVER_CACHE_COUNT];
-  int targetIndex[PSBBN_COVER_CACHE_COUNT];
+  int focusTargetIdx = -1;
   uint8_t drawable[PSBBN_COVER_CACHE_COUNT];
   uint8_t drawn[PSBBN_COVER_CACHE_COUNT] = {0};
   int visualFocus = -1;
@@ -586,18 +573,19 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
       int relativeIndex = cacheIdx - PSBBN_COVER_CACHE_FOCUS;
       position[cacheIdx] = relativeIndex * 1000 + flowOffset;
       distance[cacheIdx] = psbbnAbsolute(position[cacheIdx]);
-      targetIndex[cacheIdx] = lunaNavWrap(titles->total, selectedTitleIdx + relativeIndex);
-      drawable[cacheIdx] = 1;
+      drawable[cacheIdx] = isNearestTitleSlot(titles->total, PSBBN_COVER_CACHE_COUNT,
+                                             cacheIdx, position[cacheIdx]);
       if (distance[cacheIdx] < visualFocusDistance) {
         visualFocus = cacheIdx;
         visualFocusDistance = distance[cacheIdx];
       }
     }
+    focusTargetIdx = lunaNavWrap(titles->total, selectedTitleIdx + visualFocus - PSBBN_COVER_CACHE_FOCUS);
   }
   drawSharedLibraryBackground(frameNowMs);
   if (collectionCoverEcho && visualFocus >= 0)
     drawCollectionCornerArt(covers[visualFocus], visualFocus, entryProgress,
-                            getTargetByIdx(titles, targetIndex[visualFocus]));
+                            getTargetByIdx(titles, focusTargetIdx));
 
   // Dock the selector low on the left so the cover tail can recede through the
   // space it previously occupied without colliding with the words.
@@ -644,7 +632,7 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
     // Show the title only for a confirmed missing cover after the selection
     // settles. Fast scanning keeps it hidden between individual scan steps.
     if (!fastScrolling && flowOffset == 0 && collectionCoverMissing(visualFocus)) {
-      Target *focusTitle = getTargetByIdx(titles, targetIndex[visualFocus]);
+      Target *focusTitle = getTargetByIdx(titles, focusTargetIdx);
       int titleY = selectedY - getFontLineHeight() - 8;
       float titleWidth = getLineWidth(focusTitle->name);
       if (collectionVisibleTitle != focusTitle) {
@@ -685,22 +673,9 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
       collectionVisibleTitle = NULL;
     }
 
-    snprintf(focusCounter, sizeof(focusCounter), "%d/%d", targetIndex[visualFocus] + 1, titles->total);
+    snprintf(focusCounter, sizeof(focusCounter), "%d/%d", focusTargetIdx + 1, titles->total);
     drawTextWindow(selectedX + selectedSize - 58, favoritesTextY, counterRight, 0, 5,
                    GS_SETREG_RGBA(0xC8, 0xD4, 0xE8, 0x80), ALIGN_RIGHT, focusCounter);
-  }
-
-  // Small libraries wrap within the ten-entry cache. Keep only the closest
-  // occurrence of each title so a one-game collection never draws duplicates.
-  for (int cacheIdx = 0; cacheIdx < PSBBN_COVER_CACHE_COUNT; cacheIdx++) {
-    for (int priorIdx = 0; priorIdx < cacheIdx; priorIdx++) {
-      if (!drawable[priorIdx] || targetIndex[priorIdx] != targetIndex[cacheIdx])
-        continue;
-      if (distance[priorIdx] <= distance[cacheIdx])
-        drawable[cacheIdx] = 0;
-      else
-        drawable[priorIdx] = 0;
-    }
   }
 
   if (flowOffset != 0 && outgoingTitleIdx >= 0) {
@@ -783,7 +758,7 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
                                                       : PSBBN_COVER_BACKGROUND_Z);
   }
   if (collectionGameList && visualFocus >= 0)
-    drawCollectionGameList(titles, targetIndex[visualFocus], selectedTitleIdx,
+    drawCollectionGameList(titles, focusTargetIdx, selectedTitleIdx,
                            flowOffset, panelRight, psbbnFieldStableY(bottom), frameNowMs,
                            fastScrolling || flowOffset != 0 || entryProgress < 1000);
 
