@@ -42,7 +42,9 @@ typedef struct {
   u8 zso_cache;
   u8 fakemodule_flags;
   u8 padding;
+  u32 mediaLsnCount;
 } __attribute__((packed)) OplCdvdSettingsCommon;
+_Static_assert(sizeof(OplCdvdSettingsCommon) == 20, "OPL CDVD settings ABI changed");
 
 typedef struct {
   u8 frag_start;

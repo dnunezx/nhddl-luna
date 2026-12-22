@@ -146,7 +146,7 @@ static int loadPayloads(const LunaOplDevice *device) {
 
 static OplCdvdSettingsBdm *findCdvdSettings(void) {
   static const OplCdvdSettingsCommon marker = {
-      0x68, 0x68, 0x1234, 0x39393939, "DSKID", 16, 8, 16};
+      0x68, 0x68, 0x1234, 0x39393939, "DSKID", 16, 8, 16, 0x87654321};
   OplPayload *module = &payloads[PAYLOAD_CDVDMAN];
   for (size_t offset = 0; offset + sizeof(OplCdvdSettingsBdm) <= module->size;
        offset += 4) {
@@ -174,10 +174,13 @@ static int prepareDisc(Target *target, uint8_t compat, const LunaOplDevice *devi
   int iopFd = ps2sdk_get_iop_fd(fd);
   int fragments = 0;
   _off64_t fileSize = lseek64(fd, 0, SEEK_END);
-  if (fileSize < 17 * 2048 || fileSize % 2048) {
+  if (fileSize < 17 * 2048 || fileSize % 2048 || fileSize / 2048 > UINT32_MAX) {
     close(fd);
     return -EINVAL;
   }
+  // Some discs store raw game data beyond the ISO9660 volume. Keep the
+  // descriptor's size for layer detection and use the full image for reads.
+  settings->common.mediaLsnCount = (uint32_t)(fileSize / 2048);
   if (device->fileHandles) {
     OplPayload *transport = &payloads[PAYLOAD_EXTRA0 +
         (target->device->mode == MODE_UDPFS ? 2 : 0)];
