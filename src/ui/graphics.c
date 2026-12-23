@@ -453,7 +453,7 @@ void drawClassicLunaLogo(float centerX, float top, float width, int z, uint64_t 
 }
 
 void drawGameOptionsLogo(float centerX, float top, float width, int z, uint64_t color) {
-  drawStandardLunaLogo(&gameOptionsLogo, centerX, top, width, z, color);
+  drawStandardLunaLogo(&classicLogo, centerX, top, width, z, color);
 }
 
 // Draws the icon in [x1,y1],[x2,y2] window.

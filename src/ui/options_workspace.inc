@@ -302,7 +302,7 @@ static void optionsCubeLoop(OptionsMenuState *s) {
   LunaCubeHub hub={.title="Game Options",.labels=labels,.count=count,
     .submenus=submenus,.submenuCount=count,.confirmRow=-1,.context=s,
     .description=optionsCubeDescription,.subtitle=s->target->name,
-    .libraryFooter=1,.logo=CUBE_LOGO_SETTINGS,
+    .libraryFooter=1,.logo=CUBE_LOGO_CLASSIC,
     .background=optionsCubeBackground,.footer=optionsCubeFooter,
     .drawSubtitle=optionsCubeDrawSubtitle};
   uiCubeHubLoop(&s->selectedGameHubRow,NULL,&hub);

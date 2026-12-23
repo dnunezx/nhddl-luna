@@ -322,7 +322,9 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
   if(!cubePageSceneOnly) {
   /* Leave extra clearance for the wordmark's left edge on a CRT. */
   float logoX=fmaxf(56,60+m->contentOffsetX);
-  if(hub->logo!=CUBE_LOGO_DEFAULT)
+  if(hub->logo==CUBE_LOGO_CLASSIC)
+    drawGameOptionsLogo(cubeSX(logoX),cubeSY(20),cubeSX(78),6,cubeColor(185,210,235,text));
+  else if(hub->logo!=CUBE_LOGO_DEFAULT)
     drawSettingsLunaLogo(cubeSX(logoX-39),cubeSY(20),6,cubeColor(185,210,235,text),
                          hub->logo==CUBE_LOGO_SETTINGS_THEMED);
   else

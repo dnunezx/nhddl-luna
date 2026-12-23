@@ -155,7 +155,7 @@ int getIconWidth(IconType iconType);
 
 // Draws the icon at specified coordinates
 void drawIcon(float x, float y, int z, uint64_t color, IconType iconType);
-// Themed wordmark when selected; otherwise the standard Start-menu artwork.
+// Themed wordmark when selected; otherwise the smooth 78 x 12 wordmark.
 void drawLunaLogo(float centerX, float top, float width, int z, uint64_t color);
 void openLunaCredits(void);
 // Returns nonzero once the credits have settled on the closing card.
@@ -163,7 +163,7 @@ int drawLunaCredits(uint32_t elapsedMs);
 void closeLunaCredits(void);
 // Themed wordmark when selected; otherwise Classic's pixel-tuned artwork.
 void drawClassicLunaLogo(float centerX, float top, float width, int z, uint64_t color);
-// Standard Start-menu wordmark and tint, sampled directly at its 78 x 12 size.
+// Classic's pixel wordmark without theme overrides for Game Options and Start.
 void drawGameOptionsLogo(float centerX, float top, float width, int z, uint64_t color);
 // Native settings wordmark anchored at its left edge.
 void drawSettingsLunaLogo(float left, float top, int z, uint64_t color, int themed);
