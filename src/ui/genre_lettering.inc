@@ -7,7 +7,7 @@ static u32 genreLetteringClut[64] __attribute__((aligned(128)));
 static int genreLetteringReady;
 
 static void genreLetteringOpen(void) {
-  if(genreLetteringReady || lunaLanguage()!=LUNA_LANGUAGE_ENGLISH)return;
+  if(genreLetteringReady)return;
   for(int i=0;i<16;i++)genreLetteringClut[i]=0x00ffffffU|((u32)(i*128/15)<<24);
   for(int i=0;i<GENRE_LETTERING_COUNT;i++) {
     GSTEXTURE *texture=&genreLetteringTextures[i];
@@ -31,8 +31,7 @@ static void genreLetteringClose(void) {
   genreLetteringReady=0;
 }
 static int genreLetteringDraw(int genre,float cx,float cy,float size,uint64_t color) {
-  if(!genreLetteringReady || lunaLanguage()!=LUNA_LANGUAGE_ENGLISH ||
-     genre<0 || genre>=GENRE_LETTERING_COUNT)return 0;
+  if(!genreLetteringReady || genre<0 || genre>=GENRE_LETTERING_COUNT)return 0;
   GSTEXTURE *texture=&genreLetteringTextures[genre];
   float sx=gsGlobal->Width/640.0f,sy=gsGlobal->Height/480.0f;
   float unit=size/GENRE_LETTERING_INK_HEIGHT;

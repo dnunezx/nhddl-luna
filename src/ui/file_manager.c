@@ -2897,42 +2897,6 @@ static int storageSubmenuInput(void *context, int input) {
   return LUNA_CUBE_SUBMENU_STAY;
 }
 
-typedef struct {
-  int selected;
-  const char *status;
-  LunaCubePageFocus focus;
-} LanguageEditor;
-static void languageSubmenuBegin(void *context) {
-  LanguageEditor *editor=context;
-  editor->selected=lunaLanguage();
-  editor->status="Choose the language used throughout LUNA.";
-  editor->focus=(LunaCubePageFocus){.selected=-1,.glideMs=110};
-}
-static const char *languageSubmenuLabel(void *context,int row) {
-  (void)context;return lunaLanguageName((LunaLanguage)row);
-}
-static const char *languageSubmenuValue(void *context,int row) {
-  (void)context;return row==(int)lunaLanguage()?"Selected":"";
-}
-static void languageSubmenuDraw(void *context,float opacity) {
-  LanguageEditor *editor=context;
-  LunaCubePage page={.title="Language",.count=LUNA_LANGUAGE_COUNT,
-      .label=languageSubmenuLabel,.value=languageSubmenuValue,
-      .context=editor,.status=editor->status};
-  uiCubeSubmenuPageDraw(&page,editor->selected,&editor->focus,opacity);
-}
-static int languageSubmenuInput(void *context,int input) {
-  LanguageEditor *editor=context;
-  if(input&(PAD_CIRCLE|PAD_TRIANGLE))return LUNA_CUBE_SUBMENU_BACK;
-  if(input&PAD_UP)editor->selected=(editor->selected+LUNA_LANGUAGE_COUNT-1)%LUNA_LANGUAGE_COUNT;
-  else if(input&PAD_DOWN)editor->selected=(editor->selected+1)%LUNA_LANGUAGE_COUNT;
-  else if(input&PAD_CROSS) {
-    if(!lunaLanguageSave((LunaLanguage)editor->selected))return LUNA_CUBE_SUBMENU_BACK;
-    editor->status="Could not save language. Check LUNA's folder.";
-  }
-  return LUNA_CUBE_SUBMENU_STAY;
-}
-
 static const char *startMenuStatus(int hasLibrary) {
   int scanFailed = 0, scanIncomplete = 0;
   for (int source = 0; source < STORAGE_SOURCE_COUNT; source++) {
@@ -3037,15 +3001,12 @@ static int uiSystemSettingsLoop(int hasLibrary, Target *target) {
   int selected = 0;
   StorageEditor storage = {0};
   VmcEditor vmc = {0};
-  LanguageEditor language = {0};
   IgrReturnEditor igrReturn = {0};
-  const LunaCubeSubmenu submenus[6] = {
+  const LunaCubeSubmenu submenus[LUNA_SETTINGS_SUBMENU_COUNT] = {
     {.context=&vmc,.begin=vmcSubmenuBegin,.draw=vmcSubmenuDraw,
      .input=vmcSubmenuInput,.end=vmcSubmenuEnd},
     {.context=&storage,.begin=storageSubmenuBegin,.draw=storageSubmenuDraw,
      .input=storageSubmenuInput},
-    {.context=&language,.begin=languageSubmenuBegin,.draw=languageSubmenuDraw,
-     .input=languageSubmenuInput},
     uiDisplaySubmenu(),
     uiDefaultsSubmenu(target),
     {.context=&igrReturn,.begin=igrReturnSubmenuBegin,.draw=igrReturnSubmenuDraw,

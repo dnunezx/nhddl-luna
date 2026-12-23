@@ -69,13 +69,11 @@ static void ringLayoutInit(const RingMenu *menu) {
   }
 }
 static float ringTitleHeight(float size) {
-  if(lunaLanguage()!=LUNA_LANGUAGE_ENGLISH)return fmaxf(16,20*size*448/480);
   return fmaxf(24,36*size*448/480);
 }
 static void ringDraw(RingMenu *menu,int hasLibrary,const char *status) {
   const int previousTextLayout=setAuthoredTextLayout(1);
   static const char *labels[]={"Game Library","File Browser","Appearance","Settings","Apps"};
-  static const char *labelKeys[]={"Return to Library","File Explorer","Appearance","System Configuration","Apps"};
   static const char *details[]={"Other worlds await.","Discover what lies within.","Shape your atmosphere.","Fine-tune your system.","Access the unknown."};
   static const float widths[]={280,261,220,220,220};
   static const float slotAlpha[]={1,.4f,.3f,.3f,.3f};
@@ -118,12 +116,10 @@ static void ringDraw(RingMenu *menu,int hasLibrary,const char *status) {
     ringOpacity=appearance*slotAlpha[slot]*(ringCanOpen(i,hasLibrary)?1:.4f);
     float size=p.scale*(active?1.1f:1);
     float width=widths[slot]*size,height=ringTitleHeight(size);
-    const char *label=lunaText(labelKeys[i]);
-    int titleItem=lunaLanguage()==LUNA_LANGUAGE_ENGLISH?i:-1;
-    if(titleItem>=0) label=labels[i];
+    const char *label=labels[i];
     /* Front-facing floating text, white at the focal slot; no cards/icons. */
-    ringTitle(titleItem,p.x+1,p.y+1,width,height,ringColor(0,0,16,100),label);
-    ringTitle(titleItem,p.x,p.y,width,height,active?ringColor(255,255,255,128):ringColor(235,239,248,128),label);
+    ringTitle(i,p.x+1,p.y+1,width,height,ringColor(0,0,16,100),label);
+    ringTitle(i,p.x,p.y,width,height,active?ringColor(255,255,255,128):ringColor(235,239,248,128),label);
   }
   /* Use the same projected/bobbing point as the selected title, so its
    * description follows it throughout navigation instead of the screen. */

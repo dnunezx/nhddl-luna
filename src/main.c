@@ -281,7 +281,6 @@ int argInit(const char *bootPath) {
     return -EIO;
 
   lunaAppsConfigure(cwdPath);
-  lunaLanguageConfigure(cwdPath);
   lunaDisplayConfigure(cwdPath);
   quickPlayConfigure(cwdPath);
   rocketFavoritesConfigure(cwdPath);
@@ -334,7 +333,6 @@ int init(char *elfPath) {
   }
 
   lunaAppsConfigure(elfPath);
-  lunaLanguageConfigure(elfPath);
   lunaDisplayConfigure(elfPath);
   quickPlayConfigure(elfPath);
   rocketFavoritesConfigure(elfPath);

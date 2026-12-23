@@ -22,7 +22,7 @@ void uiCubeMenuHelpDraw(int left,int right,uint64_t color,const char *text);
 struct PromptBar;
 void uiCubeSubmenuFooterDraw(const struct PromptBar *bar,float opacity);
 enum { LUNA_CUBE_BACK, LUNA_CUBE_VMC, LUNA_CUBE_STORAGE,
-       LUNA_CUBE_LANGUAGE, LUNA_CUBE_EXIT, LUNA_CUBE_SHUTDOWN, LUNA_CUBE_DEFAULTS,
+       LUNA_CUBE_EXIT, LUNA_CUBE_SHUTDOWN, LUNA_CUBE_DEFAULTS,
        LUNA_CUBE_DISPLAY, LUNA_CUBE_IGR_RETURN, LUNA_CUBE_ABOUT };
 typedef struct {
   const char *title;
@@ -104,6 +104,7 @@ void uiCubeHubPageDraw(const LunaCubePage *page, int selected,
 void uiCubeSubmenuPageDraw(const LunaCubePage *page, int selected,
                          LunaCubePageFocus *focus, float opacity);
 void uiCubeSubmenuFocusDraw(int left, int top, int right, int bottom, float opacity);
+enum { LUNA_SETTINGS_SUBMENU_COUNT = 5 };
 int uiCubeSettingsLoop(int *selected, const char *status,
-                       const LunaCubeSubmenu submenus[6]);
+                       const LunaCubeSubmenu submenus[LUNA_SETTINGS_SUBMENU_COUNT]);
 #endif

@@ -126,9 +126,8 @@ static int libraryViewEntryProgress(int entryView, UILibraryView view,
 PromptBar uiLibraryPrompts(int canLaunch) {
   static ButtonPrompt prompts[5];
   int count = 0;
-  const int compact = canLaunch && lunaLanguage() == LUNA_LANGUAGE_PORTUGUESE;
-  prompts[count++] = (ButtonPrompt){ICON_CIRCLE, lunaText(compact ? "Layout" : "View")};
-  prompts[count++] = (ButtonPrompt){ICON_CROSS, canLaunch ? lunaText(compact ? "Play" : "Launch") : NULL};
+  prompts[count++] = (ButtonPrompt){ICON_CIRCLE, lunaText("View")};
+  prompts[count++] = (ButtonPrompt){ICON_CROSS, canLaunch ? lunaText("Launch") : NULL};
   prompts[count++] = (ButtonPrompt){ICON_START, lunaText("Menu")};
   if (canLaunch) prompts[count++] = (ButtonPrompt){ICON_L2, "A-Z"};
   prompts[count++] = (ButtonPrompt){ICON_R2, lunaText("More")};

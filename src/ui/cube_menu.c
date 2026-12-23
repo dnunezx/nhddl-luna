@@ -428,15 +428,16 @@ int uiCubeHubLoop(int *selected,const char *status,const LunaCubeHub *hub) {
 }
 
 int uiCubeSettingsLoop(int *selected,const char *status,
-                       const LunaCubeSubmenu submenus[6]) {
+                       const LunaCubeSubmenu submenus[LUNA_SETTINGS_SUBMENU_COUNT]) {
   static const char *const labels[]={"Memory Cards","Storage",
-    "Language","Display","Defaults","PS2 IGR Return","About LUNA","Exit LUNA","Power Off"};
-  static const int actions[]={LUNA_CUBE_VMC,LUNA_CUBE_STORAGE,LUNA_CUBE_LANGUAGE,
+    "Display","Defaults","PS2 IGR Return","About LUNA","Exit LUNA","Power Off"};
+  static const int actions[]={LUNA_CUBE_VMC,LUNA_CUBE_STORAGE,
       LUNA_CUBE_DISPLAY,LUNA_CUBE_DEFAULTS,LUNA_CUBE_IGR_RETURN,
       LUNA_CUBE_ABOUT,LUNA_CUBE_EXIT,LUNA_CUBE_SHUTDOWN};
   const int count=sizeof(actions)/sizeof(actions[0]);
   const LunaCubeHub hub={.title="System Configuration",.labels=labels,.count=count,
-    .submenus=submenus,.submenuCount=6,.confirmRow=count-1,.confirmText="Power off the console?",
+    .submenus=submenus,.submenuCount=LUNA_SETTINGS_SUBMENU_COUNT,
+    .confirmRow=count-1,.confirmText="Power off the console?",
     .logo=CUBE_LOGO_SETTINGS,.scrollable=1,.roomierLayout=1};
   int row=uiCubeHubLoop(selected,status,&hub);
   return row<0?LUNA_CUBE_BACK:actions[row];
