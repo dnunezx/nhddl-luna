@@ -426,7 +426,6 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
   int classicArtOverlap = 0;
   int ambientEnabled = 0;
   uint32_t enabledViews = UI_VIEW_DEFAULT_MASK;
-  uint32_t classicArtDueMs = 0;
   LunaNavRepeatState classicRepeat = {0};
   LunaScrollFast scrollFast = {0};
   int entryView = -1;
@@ -625,7 +624,6 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
         isDiscUninitialized = 1;
         classicArtRequestedIdx = selectedTitleIdx;
         classicArtSubmittedIdx = -1;
-        classicArtDueMs = uiNowMs() + CLASSIC_ART_SETTLE_MS;
       }
     }
 
@@ -643,8 +641,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
 
     if (view == UI_VIEW_CLASSIC && classicArtRequestedIdx == selectedTitleIdx &&
         classicArtSubmittedIdx != selectedTitleIdx && !classicEntryFirstFramePending &&
-        !classicNavHeld &&
-        (int32_t)(uiNowMs() - classicArtDueMs) >= 0) {
+        !classicNavHeld) {
       if (requestClassicArt(curTarget->device, curTarget->id) == 0) {
         classicArtSubmittedIdx = selectedTitleIdx;
       } else {
@@ -1482,7 +1479,6 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
         classicDisplayedCoverAvailable = 0;
         classicDisplayedDiscAvailable = 0;
         classicArtRequestedIdx = selectedTitleIdx;
-        classicArtDueMs = uiNowMs();
         // Start decoding on entry; requestClassicArt keeps a matching prefetch.
         if (requestClassicArt(curTarget->device, curTarget->id) == 0)
           classicArtSubmittedIdx = selectedTitleIdx;
