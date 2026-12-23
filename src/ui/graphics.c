@@ -1401,7 +1401,7 @@ failed:
 }
 
 // Match fileXio's 16 KiB transfer buffer and keep DMA destinations aligned.
-static void *readCoverPNG(const char *path, size_t *size, const volatile int *cancelled) {
+static void *readAlignedPNG(const char *path, size_t *size, const volatile int *cancelled) {
   enum { CHUNK = 16 * 1024, ALIGNMENT = 64 };
   int fd = open(path, O_RDONLY);
   if (fd < 0)
@@ -1469,11 +1469,11 @@ static void *readBufferedPNG(const char *path, size_t *size) {
 
 static int loadPNGTextureRGBAInternal(GSGLOBAL *gsGlobal, GSTEXTURE *texture,
                                       const char *path, int upload, int fitVram,
-                                      int cover, const volatile int *cancelled) {
+                                      int directRead, const volatile int *cancelled) {
   if (cancelled != NULL && *cancelled)
     return -1;
   size_t fileSize;
-  void *buffer = cover ? readCoverPNG(path, &fileSize, cancelled) : readBufferedPNG(path, &fileSize);
+  void *buffer = directRead ? readAlignedPNG(path, &fileSize, cancelled) : readBufferedPNG(path, &fileSize);
   if (buffer == NULL)
     return -1;
   if (cancelled != NULL && *cancelled) {
@@ -1493,12 +1493,13 @@ static int loadPNGTextureRGBAInternal(GSGLOBAL *gsGlobal, GSTEXTURE *texture,
   return result;
 }
 
+// Disc labels and game logos use the same aligned reads as library covers.
 int loadPNGTextureRGBA(GSGLOBAL *gsGlobal, GSTEXTURE *texture, const char *path) {
-  return loadPNGTextureRGBAInternal(gsGlobal, texture, path, 1, 1, 0, NULL);
+  return loadPNGTextureRGBAInternal(gsGlobal, texture, path, 1, 1, 1, NULL);
 }
 
 int decodePNGTextureRGBA(GSGLOBAL *gsGlobal, GSTEXTURE *texture, const char *path) {
-  return loadPNGTextureRGBAInternal(gsGlobal, texture, path, 0, 1, 0, NULL);
+  return loadPNGTextureRGBAInternal(gsGlobal, texture, path, 0, 1, 1, NULL);
 }
 
 int decodePNGTextureForQuickPlay(GSTEXTURE *texture, const char *path) {
