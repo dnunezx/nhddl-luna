@@ -62,6 +62,7 @@ struct udprdma_socket {
     uint32_t rx_received;       /* Bytes received so far */
     uint16_t rx_seq_nr_expected; /* Next expected sequence number */
     uint8_t rx_window_count;    /* Packets received since last window ACK */
+    uint8_t rx_nack_sent;       /* 1 = NACK already sent for rx_seq_nr_expected */
 
     /* RX app header state */
     void *rx_hdr_buffer;        /* App header receive buffer (NULL = not configured) */
@@ -190,6 +191,7 @@ static int _ist(udp_socket_t *udp_socket, void *arg, const uint8_t *hdr, uint16_
                         }
 
                         s->rx_seq_nr_expected = (base_hdr.seq_nr + 1) & 0xFFF;
+                        s->rx_nack_sent = 0;  /* New expected seq, reset NACK guard */
 
                         /* Complete when FIN received or buffer full */
                         if ((data_hdr.flags & UDPRDMA_DF_FIN) ||
@@ -200,8 +202,15 @@ static int _ist(udp_socket_t *udp_socket, void *arg, const uint8_t *hdr, uint16_
                             s->rx_window_count = 0;
                             SetEventFlag(s->event_flag, EF_RX_WINDOW);
                         }
-                    } else {
-                        /* Out of order - signal NACK needed */
+                    } else if (base_hdr.seq_nr == ((s->rx_seq_nr_expected - 1) & 0xFFF)) {
+                        /* A lost cumulative ACK makes the server replay its window.
+                         * ACK only the last accepted packet in the replay. Earlier
+                         * duplicates must not consume the server's retry budget. */
+                        SetEventFlag(s->event_flag, EF_RX_WINDOW);
+                    } else if (!s->rx_nack_sent &&
+                               ((base_hdr.seq_nr - s->rx_seq_nr_expected) & 0xFFF) < 0x800) {
+                        /* Only a forward gap in 12-bit sequence space needs a NACK. */
+                        s->rx_nack_sent = 1;
                         SetEventFlag(s->event_flag, EF_RX_NACK);
                     }
                 }
@@ -599,7 +608,8 @@ int udprdma_recv(udprdma_socket_t *socket, void *buffer, uint32_t size, uint32_t
             return result;
         }
 
-        if (evf_bits & EF_RX_NACK) {
+        /* The missing packet may have arrived before this thread woke up. */
+        if ((evf_bits & EF_RX_NACK) && socket->rx_nack_sent) {
             _send_ack(socket, 0);
             continue;
         }
@@ -639,6 +649,7 @@ void udprdma_set_rx_buffer(udprdma_socket_t *socket, void *buffer, uint32_t size
     socket->rx_buffer_size = size;
     socket->rx_received = 0;
     socket->rx_window_count = 0;
+    socket->rx_nack_sent = 0;
 }
 
 void udprdma_set_rx_app_header(udprdma_socket_t *socket, void *hdr_buf, uint32_t hdr_size)
