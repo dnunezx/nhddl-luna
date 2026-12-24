@@ -3,6 +3,7 @@
 
 #include "target.h"
 #include "ui/animation.h"
+#include "ui/menu_accent.h"
 #include <stdint.h>
 
 enum {
@@ -12,9 +13,14 @@ enum {
 };
 enum { LUNA_CUBE_FINISH_CLEAR, LUNA_CUBE_FINISH_FROSTED, LUNA_CUBE_FINISH_COUNT };
 enum { LUNA_CUBE_GLOW_ORIGINAL, LUNA_CUBE_GLOW_SOFT, LUNA_CUBE_GLOW_OFF, LUNA_CUBE_GLOW_COUNT };
+enum {
+  LUNA_CUBE_MOTION_ORIGINAL, LUNA_CUBE_MOTION_NEXUS, LUNA_CUBE_MOTION_LUNAR_ORBIT,
+  LUNA_CUBE_MOTION_DNA, LUNA_CUBE_MOTION_ZERO_GRAVITY, LUNA_CUBE_MOTION_WAVE,
+  LUNA_CUBE_MOTION_MAGNETIC, LUNA_CUBE_MOTION_COUNT
+};
 
 typedef struct LunaMenuCubes {
-  uint32_t color, finish, glow;
+  uint32_t color, finish, glow, motion;
 } LunaMenuCubes;
 
 enum {
@@ -39,6 +45,7 @@ typedef struct {
   LunaAnimations animations;
   LunaMenuCubes menuCubes;
   uint32_t themeBase; // Reset target only. Never overwrite individual settings at load.
+  uint32_t menuAccent;
 } LunaAppearance;
 
 // Always fills settings, including legacy/default fallback on read errors.

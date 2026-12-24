@@ -18,6 +18,7 @@
 #include "ui/file_manager.h"
 #include "ui/ring_menu.h"
 #include "ui/cube_menu.h"
+#include "ui/menu_text.h"
 #include "ui/appearance.h"
 #include "vmc_storage.h"
 #include "storage.h"
@@ -100,6 +101,15 @@ enum {
   QUICK_ACTION_COUNT
 };
 
+// Read-only input hint for the selector. Each view still schedules its own
+// movement, including frame-counted repeats and artwork-driven transitions.
+static int libraryFocusRepeat;
+int uiLibraryFocusRepeating(void) { return libraryFocusRepeat; }
+
+// A new library or view can inherit static selectors from an earlier visit.
+static uint32_t libraryFocusGeneration;
+uint32_t uiLibraryFocusGeneration(void) { return libraryFocusGeneration; }
+
 static int libraryQuickActionCount(UILibraryView view) {
   return view == UI_VIEW_ORBIT ? QUICK_ACTION_COUNT : QUICK_RANDOM;
 }
@@ -140,18 +150,30 @@ static void drawLibraryFooter(int canLaunch) {
                 uiLibraryPrompts(canLaunch));
 }
 
-static void drawQuickMenuText(int x1, int y1, int x2, int y2,
-                              uint64_t color, uint8_t alignment,
-                              const char *text) {
-  if (getGlassColorPreset() == GLASS_COLOR_CYBER)
-    color = glassPresetColor(color & 255, (color >> 8) & 255,
-                             (color >> 16) & 255, (color >> 24) & 255);
-  if (uiUndergroundIsGlass(getGlassColorPreset()))
-    color = uiUndergroundTextColor(color);
-  // Keep labels distinct from any artwork visible through the glass.
-  drawQuickMenuTextWindow(x1 + 1, y1 + 2, x2 + 1, y2 + 2, 0, ColorBlack,
-                 alignment, text);
-  drawQuickMenuTextWindow(x1, y1, x2, y2, 0, color, alignment, text);
+// The R2 panel accepts shortcuts directly. Show the pressed action during
+// its existing exit slide, without adding a cursor or a second input step.
+typedef struct {
+  LunaMenuFocus focus;
+  int action;
+} QuickFeedback;
+
+static void libraryStatus(int left,int y,int right,const char *text) {
+  int width=uiMenuInkWidth(text,right-left);
+  uiMenuInkDraw(left+(right-left-width)/2,y,right,7,text,0,LUNA_INK_LABEL,1);
+}
+
+// Translations can provide a second line of instructions below the status.
+static void libraryStatusLines(int top,const char *text) {
+  const int left=keepoutArea+24,right=gsGlobal->Width-left;
+  while(text && *text) {
+    char line[256];
+    size_t length=strcspn(text,"\n");
+    snprintf(line,sizeof(line),"%.*s",(int)length,text);
+    libraryStatus(left,top,right,line);
+    if(!text[length])break;
+    text+=length+1;
+    top+=getFontLineHeight();
+  }
 }
 
 #ifdef LUNA_ENABLE_PSXCORE
@@ -160,20 +182,27 @@ static void drawGameModeToast(int left) {
   const int top = 16;
   const int bottom = top + getFontLineHeight() + 16;
   const int textLeft = left + 12;
-  const int right = textLeft + getQuickMenuTextWidth(label) + 1 + 12;
+  const int right = textLeft + uiMenuInkWidth(label,gsGlobal->Width-textLeft-24) + 1 + 12;
   gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
   uiCubeQuickMenuGlassDraw(left, top, right, bottom);
-  drawQuickMenuText(textLeft, top + 8, right - 12, bottom - 8,
-                    FontMainColor, ALIGN_LEFT | ALIGN_VCENTER, label);
+  uiMenuInkDraw(textLeft,top+8,right-12,7,label,0,LUNA_INK_LABEL,1);
   gsKit_set_test(gsGlobal, GS_ZTEST_ON);
 }
 #endif
 
 #include "library_alphabet.inc"
 
+static int quickActionEnabled(int action,int total) {
+  return action==QUICK_SHOW_FAVORITES || action==QUICK_GENRES ||
+#ifdef LUNA_ENABLE_PSXCORE
+         action==QUICK_SWITCH_GAMES ||
+#endif
+         (total>0 && (action!=QUICK_RANDOM || total>1));
+}
+
 static void drawLibraryQuickMenu(int progress, UILibraryView view,
                                  int favoritesOnly, int isFavorite,
-                                 int total, const char *title) {
+                                 int total, const char *title, QuickFeedback *feedback) {
   if (progress <= 0) return;
 #ifdef LUNA_ENABLE_PSXCORE
   char switchGamesLabel[128];
@@ -204,22 +233,29 @@ static void drawLibraryQuickMenu(int progress, UILibraryView view,
   gsKit_prim_sprite(gsGlobal, 0, 0, gsGlobal->Width, gsGlobal->Height, 0,
                     glassPresetColor(0x00, 0x04, 0x0A, (0x14 * progress) / 1000));
   uiCubeQuickMenuGlassDraw(left, top, right, top + height);
-  drawQuickMenuText(left + 16, top + 10, right - 16,
-                 top + rowHeight + 10, FontMainColor,
-                 ALIGN_LEFT | ALIGN_VCENTER,
-                 total > 0 ? title : lunaText(favoritesOnly ? "No favorites yet" : "No games for this console."));
+  uiMenuInkDraw(left+16,top+15,right-16,7,
+      total>0?title:lunaText(favoritesOnly?"No favorites yet":"No games for this console."),
+      0,LUNA_INK_HEADING,1);
+  int action=feedback->action;
+  if(action>=0 && action<count && quickActionEnabled(action,total) && left<gsGlobal->Width) {
+    int x=left+16+getIconWidth(icons[action])+10;
+    int y=top+(action+1)*rowHeight+13;
+    int width=uiMenuInkWidth(labels[action],right-16-x);
+    int edge=right<gsGlobal->Width?right:gsGlobal->Width;
+    // Keep the plane in the panel's moving coordinate system.
+    uiMenuFocusFollow(&feedback->focus,(x+width*.5f)*640.f/gsGlobal->Width,
+                      (y+getFontLineHeight()*.5f)*480.f/gsGlobal->Height);
+    gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(left,edge-1,top,top+height-1));
+    uiMenuRowFocusRepeat(&feedback->focus,action,0,x,y,width,getFontLineHeight(),1);
+    gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(0,gsGlobal->Width-1,0,gsGlobal->Height-1));
+  }
   for (int i = 0; i < count; i++) {
     int y = top + (i + 1) * rowHeight + 8;
-    int enabled = i == QUICK_SHOW_FAVORITES || i == QUICK_GENRES ||
-#ifdef LUNA_ENABLE_PSXCORE
-                  i == QUICK_SWITCH_GAMES ||
-#endif
-                  (total > 0 && (i != QUICK_RANDOM || total > 1));
+    int enabled=quickActionEnabled(i,total);
     drawIconWindow(left + 16, y, 0, y + rowHeight, 0,
                    enabled ? FontMainColor : HeaderTextColor, ALIGN_VCENTER, icons[i]);
-    drawQuickMenuText(left + 16 + getIconWidth(icons[i]) + 10, y,
-                   right - 16, y + rowHeight,
-                   enabled ? FontMainColor : HeaderTextColor, ALIGN_VCENTER, labels[i]);
+    uiMenuInkDraw(left+16+getIconWidth(icons[i])+10,y+5,right-16,7,labels[i],0,
+                  enabled?LUNA_INK_LABEL:LUNA_INK_DISABLED,1);
   }
   gsKit_set_test(gsGlobal, GS_ZTEST_ON);
 }
@@ -463,6 +499,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
   libraryBackground = loadLibraryBackground(curTarget);
   LunaAppearance libraryAppearance;
   loadAppearance(curTarget,&libraryAppearance);
+  uiMenuAccentSet((LunaMenuAccent)libraryAppearance.menuAccent);
   uiCubeMenuSetAppearance(&libraryAppearance.menuCubes);
   lunaAnimationApply(&libraryAppearance.animations,uiNowMs());
   lunaSpaceSetSpeed(libraryAppearance.spaceSpeed);
@@ -547,6 +584,9 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
   int optionsTriangleHeld = 0;
   int forceViewSwitch = 0;
   LunaQuickMenu quickMenu = {0};
+  QuickFeedback feedback = {.action=-1};
+  libraryFocusRepeat=0;
+  ++libraryFocusGeneration;
   LibraryAlphabet alphabet = {0};
   int quickPreviousInput = 0;
   int quickDeferredAction = -1;
@@ -587,9 +627,8 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
 #endif
     if (titles->total == 0) {
       drawSharedLibraryBackground(uiNowMs());
-      drawTextWindow(20, headerHeight, gsGlobal->Width - 20,
-                     gsGlobal->Height - footerHeight, 6, HeaderTextColor,
-                     ALIGN_CENTER, favoritesOnly ?
+      libraryStatusLines((headerHeight+gsGlobal->Height-footerHeight)/2-getFontLineHeight(),
+                         favoritesOnly ?
                          lunaText("NO FAVORITES IN THIS DISPLAY\nSelect changes favorites; L3 changes platform") :
                          lunaText("NO GAMES IN THIS DISPLAY\nPress L3 to change platform"));
       goto library_view_drawn;
@@ -823,7 +862,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
                               flowOffset, psbbnOutgoingTitleIdx, favoritesOnly,
                               collectionScan.active,
                               collectionEntryProgress,
-                              collectionEntryFade, now, nextViewLabel);
+                              collectionEntryFade, now, 0);
       } else if (view == UI_VIEW_ORBIT) {
         optionsLibrary.flow=flowOffset; optionsLibrary.now=now;
         optionsLibrary.entry=libraryViewEntryProgress(entryView,view,entryStartMs,entryDurationMs,now);
@@ -893,11 +932,9 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
         (view == UI_VIEW_PSBBN && collectionGameListEnabled()));
     const int favoritesLeft = keepoutArea + 8;
     if (leftFavorites)
-      drawTextWindow(favoritesLeft, 8, gsGlobal->Width / 2, headerHeight, 0,
-                     HeaderTextColor, ALIGN_LEFT, lunaText("Favorites"));
+      uiMenuInkDraw(favoritesLeft,8,gsGlobal->Width/2,7,lunaText("Favorites"),0,LUNA_INK_LABEL,1);
     else if (favoritesOnly && view == UI_VIEW_3D)
-      drawTextWindow(20, 8, gsGlobal->Width - 20, headerHeight, 0,
-                     HeaderTextColor, ALIGN_RIGHT, lunaText("Favorites"));
+      uiMenuInkDraw(20,8,gsGlobal->Width-20,7,lunaText("Favorites"),1,LUNA_INK_LABEL,1);
     gsKit_set_test(gsGlobal, GS_ZTEST_ON);
     uint32_t quickNow = uiNowMs();
     uint32_t quickElapsed = quickNow - quickMenuFrameMs;
@@ -912,11 +949,11 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     int quickGlassVisible = quickMenuProgress > 0;
     drawLibraryQuickMenu(quickMenuProgress, view,
                          favoritesOnly, titles->total > 0 && allFavoriteFlags[favoriteIndex],
-                         titles->total, curTarget->name);
+                         titles->total, curTarget->name, &feedback);
 #ifdef LUNA_ENABLE_PSXCORE
     if (gameModeToastActive && !alphabet.open) {
       if ((uint32_t)(quickNow - gameModeToastStartMs) < GAME_MODE_TOAST_MS) {
-        drawGameModeToast(leftFavorites ? favoritesLeft + getLineWidth(lunaText("Favorites")) + 16
+        drawGameModeToast(leftFavorites ? favoritesLeft + uiMenuInkWidth(lunaText("Favorites"),gsGlobal->Width/2-favoritesLeft) + 16
                                         : keepoutArea);
         quickGlassVisible = 1;
       } else
@@ -1012,6 +1049,9 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     int quickWasCaptured = quickMenu.captured;
     int quickWasOpen = quickMenu.open;
     int quickPressed = input & ~quickPreviousInput;
+    const int directions=PAD_LEFT|PAD_RIGHT|PAD_UP|PAD_DOWN|LIBRARY_PAGE_BUTTONS;
+    libraryFocusRepeat=!quickMenu.captured && !alphabet.open && !alphabet.waitRelease &&
+        (input&directions)!=0 && (input&directions)==(quickPreviousInput&directions);
     quickPreviousInput = input;
     if (alphabet.waitRelease) {
       if (!input) alphabet.waitRelease = 0;
@@ -1045,6 +1085,8 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     quickAction = lunaQuickMenuUpdate(&quickMenu, (input & LIBRARY_QUICK_BUTTON) != 0,
                                      input != 0, libraryQuickActionCount(view),
                                      quickShortcut, uiNowMs());
+    if(!quickWasOpen && quickMenu.open)feedback=(QuickFeedback){.action=-1};
+    if(quickAction>=0)feedback=(QuickFeedback){.action=quickAction};
     if (openAlphabet || (!quickWasOpen && (quickMenu.open || quickAction >= 0))) {
       // Freeze the visible title, including during a scan or cover glide.
       if (titles->total > 0 && lunaNavIsCollection(view) && collectionVisualTitleIdx >= 0)
@@ -1364,6 +1406,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
       view = lunaNavNextView(view, enabledViews);
       if (view == previousView)
         continue;
+      ++libraryFocusGeneration;
     restart_library_view:
 #ifdef LUNA_CAMERA_ANIMATIONS
       if (!libraryListChanged && previousView == UI_VIEW_PSBBN &&
@@ -1606,6 +1649,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
       // copies after it returns without changing the selected game or view.
       LunaAppearance appearance;
       loadAppearance(curTarget,&appearance);
+      uiMenuAccentSet((LunaMenuAccent)appearance.menuAccent);
       uiCubeMenuSetAppearance(&appearance.menuCubes);
       classicArtOverlap=appearance.classicOverlap;
       libraryBackground=appearance.background;glassColorSetting=appearance.glassColor;
@@ -1675,11 +1719,13 @@ exit:
 }
 // Displays Game ID and launches the title
 #ifdef LUNA_ENABLE_PSXCORE
-static void drawPsxLaunchMessage(const char *message,const char *footer) {
+static void drawPsxLaunchMessage(const char *message,const char *footer,int progress) {
   gsKit_TexManager_nextFrame(gsGlobal);
   gsKit_set_test(gsGlobal,GS_ZTEST_OFF);
   drawSharedLibraryBackground(uiNowMs());
-  drawTextWindow(keepoutArea+24,gsGlobal->Height/3,
+  if(progress)libraryStatusLines(gsGlobal->Height/3,message);
+  // Keep complete multiline errors and card instructions visible.
+  else drawTextWindow(keepoutArea+24,gsGlobal->Height/3,
                  gsGlobal->Width-keepoutArea-24,0,0,HeaderTextColor,ALIGN_HCENTER,message);
   if(footer && footer[0])
     drawPromptTextWindow(keepoutArea+24,gsGlobal->Height-footerHeight-30,
@@ -1697,7 +1743,7 @@ static int psxPrepareProgress(uint64_t completed,uint64_t total) {
     lunaText("Validating PS1 game..."),(unsigned)(completed*100/total),
     (unsigned)(completed>>20),(unsigned)(total>>20));
   else snprintf(message,sizeof(message),"%s",lunaText("Preparing PS1 game..."));
-  drawPsxLaunchMessage(message,lunaText("Press Triangle to cancel"));
+  drawPsxLaunchMessage(message,lunaText("Press Triangle to cancel"),1);
   return (readInput()&PAD_TRIANGLE)!=0;
 }
 static void drawPsxDiscDirection(int x,int y,unsigned direction) {
@@ -1731,7 +1777,7 @@ static void drawPsxDiscSwapMessage(const Target *target,int startDisc) {
   gsGlobal->PrimAlphaEnable=GS_SETTING_ON;
   uiCubePanelGlassDraw(panelLeft,panelTop,panelRight,panelBottom,0,0x78);
   snprintf(text,sizeof(text),"%s %d",lunaText("Start disc"),startDisc+1);
-  drawPsxSwapHeading(left,top,right,1.3f,text);
+  libraryStatus(left,top,right,text);
   top+=line+2;
   drawPsxSwapHeading(left,top,right,1.1f,lunaText("To swap discs in-game:"));
   top+=line;
@@ -1767,8 +1813,7 @@ static void drawPsxDiscSwapMessage(const Target *target,int startDisc) {
     gsKit_prim_sprite(gsGlobal,slotLeft+3,y,slotRight-3,y+line,0,
       glassPresetColor(0x0A,0x14,0x2A,0x60));
     drawPsxDiscDirection(x,y+(line-26)/2,i);
-    drawTextLineScaled(x+38,y+(line-(int)(getFontLineHeight()*1.15f))/2,
-      slotRight-10,0,1.15f,ColorSelectedText,text);
+    uiMenuInkDraw(x+38,y+(line-getFontLineHeight())/2,slotRight-10,7,text,0,LUNA_INK_LABEL,1);
   }
   const ButtonPrompt actions[]={{ICON_CROSS,lunaText("Launch")},{ICON_TRIANGLE,lunaText("Return")}};
   drawPromptBar(left,panelBottom-48,right,panelBottom-12,0,
@@ -1784,7 +1829,7 @@ int uiLaunchPs1Cards(Target *target, const struct LunaPsxVmcSettings *selection,
     int result=getTitleLaunchArguments(&saved,target);
     if(result) {
       while(saved.first){Argument *next=saved.first->next;free(saved.first->arg);free(saved.first->value);free(saved.first);saved.first=next;}
-      for(;;){drawPsxLaunchMessage(lunaText("Could not read PS1 game settings."),lunaText("Press Triangle to return"));if(readInput()&PAD_TRIANGLE)return 0;}
+      for(;;){drawPsxLaunchMessage(lunaText("Could not read PS1 game settings."),lunaText("Press Triangle to return"),0);if(readInput()&PAD_TRIANGLE)return 0;}
     }
     arguments=&saved;
   }
@@ -1802,7 +1847,7 @@ int uiLaunchPs1Cards(Target *target, const struct LunaPsxVmcSettings *selection,
     int result=lunaPsxPrepareTitleCards(target,selection,createCards,codeValidation,options.ps1HdtvFix,startDisc<0?4:startDisc,error,sizeof(error),psxPrepareProgress);
     if(!result)lunaPsxExecute();
     for(;;) {
-      drawPsxLaunchMessage(error,result==1?NULL:lunaText("Press Triangle to return"));
+      drawPsxLaunchMessage(error,result==1?NULL:lunaText("Press Triangle to return"),0);
       int input=readInput();
       if(input&PAD_TRIANGLE)return 0;
       if(result==1 && (input&PAD_SQUARE)){createCards=1;break;}

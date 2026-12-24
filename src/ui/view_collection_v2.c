@@ -2,6 +2,7 @@
 #include "ui/view_internal.h"
 #include "ui/collection_v2.h"
 #include "ui/language.h"
+#include "ui/library_focus.h"
 #include <gsInline.h>
 #include <math.h>
 #include <stdio.h>
@@ -103,15 +104,9 @@ static void drawCollectionV2(TargetList *titles, int selectedTitleIdx, int flowO
   int lineHeight = getFontLineHeight();
   int collectionY = psbbnFieldStableY(gsGlobal->Height / 2 - lineHeight / 2);
   int favoritesY = psbbnFieldStableY(collectionY + lineHeight + 10);
-  const char *collectionLabel = lunaText("Collection");
-  const char *favoritesLabel = lunaText("Favorites");
-  int activeY = favoritesOnly ? favoritesY : collectionY;
-  int activeRight = left + getLineWidth(favoritesOnly ? favoritesLabel : collectionLabel);
-  drawPSBBNFocusGlow(left, activeY, right, activeRight);
-  drawTextWindow(left, collectionY, right, 0, 6,
-                 favoritesOnly ? HeaderTextColor : FontMainColor, ALIGN_LEFT, collectionLabel);
-  drawTextWindow(left, favoritesY, right, 0, 6,
-                 favoritesOnly ? FontMainColor : HeaderTextColor, ALIGN_LEFT, favoritesLabel);
+  static LibraryFocus tabs;
+  libraryTabs(&tabs,frameNowMs,favoritesOnly,lunaText("Collection"),left,collectionY,
+              left,favoritesY,right);
   if (titles->total <= 0) {
     drawTextWindow(gsGlobal->Width / 3,headerHeight,gsGlobal->Width - keepoutArea,
         gsGlobal->Height-footerHeight,6,HeaderTextColor,ALIGN_CENTER,
@@ -159,8 +154,8 @@ static void drawCollectionV2(TargetList *titles, int selectedTitleIdx, int flowO
       drawGlassDiamond(cx,cy,pose.width / 12,4,HeaderTextColor);
       if (abs(position) < 500) {
         int targetIdx = lunaNavWrap(titles->total, selectedTitleIdx + cacheIdx - PSBBN_COVER_CACHE_FOCUS);
-        drawTextWindow(pose.x,cy + 20,pose.x + pose.width,0,6,
-            FontMainColor,ALIGN_HCENTER,getTargetByIdx(titles,targetIdx)->name);
+        libraryTitle((int)pose.x,cy+20,(int)(pose.x+pose.width),6,
+                     getTargetByIdx(titles,targetIdx)->name,pose.opacity);
       }
     }
   }
@@ -173,9 +168,9 @@ static void drawCollectionV2(TargetList *titles, int selectedTitleIdx, int flowO
       (flowOffset >= 500 ? -1 : flowOffset < -500 ? 1 : 0));
   char counter[32];
   snprintf(counter,sizeof(counter),"%d/%d",visual + 1,titles->total);
-  drawTextWindow(gsGlobal->Width / 2,gsGlobal->Height-footerHeight-getFontLineHeight()-12,
-      gsGlobal->Width-keepoutArea-gsGlobal->Width*COLLECTION_V2_LEFT_SHIFT/640,
-      0,6,FontMainColor,ALIGN_RIGHT,counter);
+  drawLibraryCounter(gsGlobal->Width / 2,gsGlobal->Height-footerHeight-getFontLineHeight()-12,
+      gsGlobal->Width-keepoutArea-gsGlobal->Width*COLLECTION_V2_LEFT_SHIFT/640, 6,
+      COUNTER_GAME, ALIGN_RIGHT, 1, counter);
 }
 
 void drawPSBBNCollectionV2(TargetList *titles, int selectedTitleIdx, int flowOffset,

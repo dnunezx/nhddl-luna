@@ -1,6 +1,7 @@
 // Original LUNA code: Danny Nunez (dnunezx) 2026
 #include "ui/view_internal.h"
 #include "ui/language.h"
+#include "ui/library_focus.h"
 #include "ui/ambient_orbs.h"
 #ifdef LUNA_CAMERA_ANIMATIONS
 #include "ui/camera_transitions.h"
@@ -156,7 +157,6 @@ void drawOrbit(TargetList *titles, int selectedTitleIdx, GSTEXTURE **covers, int
   int order[PSBBN_COVER_CACHE_COUNT];
   int visualFocus = -1;
   int visualFocusDistance = 0x7FFFFFFF;
-  char selectedTitle[LIBRARY_TITLE_BYTES];
   int cacheIdx;
   const int entryRadius = 700 + entryProgress * 300 / 1000;
   const int entrySize = 850 + entryProgress * 150 / 1000;
@@ -356,20 +356,14 @@ void drawOrbit(TargetList *titles, int selectedTitleIdx, GSTEXTURE **covers, int
     int titleRight = gsGlobal->Width - keepoutArea - 34;
     int titleY = bottom - getFontLineHeight() * 2 - 2;
 
-    formatPSBBNTitle(getTargetByIdx(titles, focusTargetIdx)->name,
-                     selectedTitle, titleRight - titleLeft);
-    drawTextWindow(titleLeft, titleY, titleRight, 0, 8,
+    const char *title = getTargetByIdx(titles,focusTargetIdx)->name;
+    float opacity = 1;
 #ifdef LUNA_CAMERA_ANIMATIONS
-                   channelOrbitColor(FontMainColor), ALIGN_HCENTER, selectedTitle);
-#else
-                   FontMainColor, ALIGN_HCENTER, selectedTitle);
+    if (channelActive) opacity = channelOpacity;
 #endif
+    libraryTitle(titleLeft,titleY,titleRight,8,title,opacity);
     snprintf(lineBuffer, sizeof(lineBuffer), "%d/%d", focusTargetIdx + 1, titles->total);
-    drawTextWindow(titleLeft, titleY + getFontLineHeight(), titleRight, 0, 8,
-#ifdef LUNA_CAMERA_ANIMATIONS
-                   channelOrbitColor(HeaderTextColor), ALIGN_HCENTER, lineBuffer);
-#else
-                   HeaderTextColor, ALIGN_HCENTER, lineBuffer);
-#endif
+    drawLibraryCounter(titleLeft, titleY + getFontLineHeight(), titleRight, 8,
+                       COUNTER_GAME, ALIGN_HCENTER, opacity, lineBuffer);
   }
 }

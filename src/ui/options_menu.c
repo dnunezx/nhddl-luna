@@ -71,6 +71,7 @@ typedef struct {
   int selectedGameHubRow;
   int selectedGameRow;
   int workspaceRows[GAME_DISCS + 1];
+  int workspaceFirst[GAME_DISCS + 1];
   uint32_t savedAt;
   const LunaOptionsScene *scene;
   LunaOptionsReveal transition;
@@ -265,9 +266,17 @@ static int uiVMCPickerLoop(Target *target,ArgumentList *arguments,LunaGameOption
 static int editGameInput(OptionsMenuState *state, int input) {
   if (state->gameSection == GAME_HUB)
     return 0;
+  // Navigate the same rows the current page describes, including dynamic
+  // cheat lists and virtual card assignments. Only value choices cycle.
+  if(input&(PAD_UP|PAD_DOWN)) {
+    int last=owRowCount(state,state->gameSection)-1;
+    if(input&PAD_UP) {
+      if(state->selectedGameRow>0)state->selectedGameRow--;
+    } else if(state->selectedGameRow<last)state->selectedGameRow++;
+    return 0;
+  }
   if (state->target->platform == TARGET_PS1) {
     if (state->gameSection == GAME_DISCS) {
-      if(input & (PAD_UP|PAD_DOWN)) {state->selectedGameRow ^= 1;return 0;}
       if(!state->selectedGameRow && (input & (PAD_CROSS|PAD_CIRCLE|PAD_LEFT|PAD_RIGHT))) {
         unsigned count=state->target->discs?state->target->discs->count:1;
         int disc=state->gameOptions.ps1StartDisc;
@@ -297,10 +306,6 @@ static int editGameInput(OptionsMenuState *state, int input) {
       return 0;
     }
 #ifdef LUNA_ENABLE_PSXCORE
-    // Navigation never depends on successful storage IO.
-    int count=owRowCount(state,GAME_MEMORY_CARDS);
-    if (input & PAD_UP) { state->selectedGameRow = (state->selectedGameRow + count - 1) % count; return 0; }
-    if (input & PAD_DOWN) { state->selectedGameRow = (state->selectedGameRow + 1) % count; return 0; }
     if (!state->ps1CardsReady) {
       if ((input & (PAD_CROSS | PAD_CIRCLE | PAD_START)) &&
           uiPs1VmcRetry(state->target, state->vmcStatus)) loadPs1Cards(state);
@@ -325,10 +330,7 @@ static int editGameInput(OptionsMenuState *state, int input) {
   }
 
   if (state->gameSection == GAME_CHEATS) {
-    int count = 3 + state->cheatFile.entryCount;
-    if (input & PAD_UP) state->selectedGameRow = (state->selectedGameRow + count - 1) % count;
-    else if (input & PAD_DOWN) state->selectedGameRow = (state->selectedGameRow + 1) % count;
-    else if (input & (PAD_CROSS | PAD_CIRCLE)) {
+    if (input & (PAD_CROSS | PAD_CIRCLE)) {
       int row = state->selectedGameRow;
       if (row == 0 && (!state->cheatLoadResult || state->cheats.enabled)) {
         state->cheats.enabled = !state->cheats.enabled;
@@ -341,17 +343,6 @@ static int editGameInput(OptionsMenuState *state, int input) {
         state->cheatsChanged |= lunaCheatToggle(&state->cheats, state->cheatFile.entries[row - 3].id);
       }
     }
-    return 0;
-  }
-  int count = state->gameSection == GAME_MEMORY_CARDS &&
-              !gameVMCEnabled(state->titleArguments) ? 3 :
-              gameSectionRowCount(state, state->gameSection);
-  if (input & PAD_UP) {
-    state->selectedGameRow = (state->selectedGameRow + count - 1) % count;
-    return 0;
-  }
-  if (input & PAD_DOWN) {
-    state->selectedGameRow = (state->selectedGameRow + 1) % count;
     return 0;
   }
   if (state->gameSection == GAME_VIDEO_OUT) {
@@ -649,7 +640,8 @@ static int uiArgumentListLoop(OptionsMenuState *state) {
   const char *saveError = NULL;
   int changed = 0;
   Argument *curArgument = titleArguments->first;
-  LunaCubePageFocus focus={.selected=-1,.glideMs=110};
+  LunaCubePageFocus focus={.selected=-1};
+  int previous=pollInput(),frames=0;
   while (1) {
     LunaCubePage page={.title="Launch arguments",.sectionTitle="Game Options",
         .subtitle=target->name,.count=titleArguments->total,
@@ -661,7 +653,9 @@ static int uiArgumentListLoop(OptionsMenuState *state) {
     gsKit_set_test(gsGlobal, GS_ZTEST_ON);
     presentOptionsFrame();
 
-    int input = waitForInput(-1);
+    int held=pollInput(),input=held&~previous;previous=held;
+    focus.repeated=uiMenuRepeatInput(held,input,&frames,gsGlobal->Mode==GS_MODE_PAL?50:60);
+    input|=focus.repeated;
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) return changed;
     if (!curArgument)
       continue;
@@ -682,12 +676,12 @@ static int uiArgumentListLoop(OptionsMenuState *state) {
         curArgument->isDisabled = oldDisabled;
         curArgument->isGlobal = oldGlobal;
       } else changed = 1;
-    } else if (input & PAD_UP) {
-      selectedArgIdx = (selectedArgIdx - 1 + titleArguments->total) % titleArguments->total;
-      curArgument = (curArgument->prev) ? curArgument->prev : titleArguments->last;
-    } else if (input & PAD_DOWN) {
-      selectedArgIdx = (selectedArgIdx + 1) % titleArguments->total;
-      curArgument = (curArgument->next) ? curArgument->next : titleArguments->first;
+    } else if ((input & PAD_UP) && curArgument->prev) {
+      selectedArgIdx--;
+      curArgument = curArgument->prev;
+    } else if ((input & PAD_DOWN) && curArgument->next) {
+      selectedArgIdx++;
+      curArgument = curArgument->next;
     }
   }
 }

@@ -1,6 +1,7 @@
 #include "ui/display_menu.h"
 #include "display.h"
 #include "ui/graphics.h"
+#include "ui/menu_text.h"
 #include "ui/language.h"
 #include "ui/pad.h"
 #include "ui/ui.h"
@@ -18,7 +19,7 @@ static int requestedMode = -1;
 static void displayBegin(void *context) {
   DisplayEditor *state = context;
   state->selected = lunaDisplayMode();
-  state->focus = (LunaCubePageFocus){.selected=-1,.glideMs=110};
+  state->focus = (LunaCubePageFocus){.selected=-1};
 }
 static const char *displayLabel(void *context, int row) {
   (void)context;
@@ -44,9 +45,11 @@ static void displayDraw(void *context, float opacity) {
 static int displayInput(void *context, int input) {
   DisplayEditor *state = context;
   if (input & (PAD_CIRCLE | PAD_TRIANGLE | PAD_START)) return LUNA_CUBE_SUBMENU_BACK;
-  if (input & PAD_UP) state->selected = (state->selected + LUNA_DISPLAY_COUNT - 1) % LUNA_DISPLAY_COUNT;
-  else if (input & PAD_DOWN) state->selected = (state->selected + 1) % LUNA_DISPLAY_COUNT;
-  else if (input & PAD_CROSS) {
+  if (input & PAD_UP) {
+    if (state->selected > 0) state->selected--;
+  } else if (input & PAD_DOWN) {
+    if (state->selected + 1 < LUNA_DISPLAY_COUNT) state->selected++;
+  } else if (input & PAD_CROSS) {
     requestedMode = state->selected;
     return LUNA_CUBE_SUBMENU_DONE;
   }
@@ -63,10 +66,15 @@ static void displayMessage(const char *title, const char *detail,
   gsKit_clear(gsGlobal,BGColor);
   gsKit_set_test(gsGlobal,GS_ZTEST_OFF);
   int line = getFontLineHeight(), top = gsGlobal->Height / 4;
-  drawTextWindow(32,top,gsGlobal->Width-32,top+line,6,FontMainColor,
-                 ALIGN_HCENTER,lunaText(title));
-  drawTextWindow(32,top+line*2,gsGlobal->Width-32,top+line*4,6,HeaderTextColor,
-                 ALIGN_HCENTER,lunaText(detail));
+  int width=uiMenuInkWidth(lunaText(title),gsGlobal->Width-64);
+  uiMenuInkDraw((gsGlobal->Width-width)/2,top,gsGlobal->Width-32,7,lunaText(title),0,LUNA_INK_HEADING,1);
+  if(confirmation) {
+    width=uiMenuInkWidth(lunaText(detail),gsGlobal->Width-64);
+    uiMenuInkDraw((gsGlobal->Width-width)/2,top+line*2,gsGlobal->Width-32,7,lunaText(detail),0,LUNA_INK_LABEL,1);
+  } else {
+    drawTextWindow(32,top+line*2,gsGlobal->Width-32,top+line*4,6,ErrorTextColor,
+                   ALIGN_HCENTER,lunaText(detail));
+  }
   drawTextWindow(32,top+line*5,gsGlobal->Width-32,top+line*6,6,HeaderTextColor,
                  ALIGN_HCENTER,status);
   const ButtonPrompt prompts[] = {{ICON_CROSS,lunaText(confirmation ? "Keep" : "Continue")},

@@ -1,7 +1,7 @@
-/* Apps use the standard Settings cube hub, with opt-in scrolling. */
+/* Keep the Apps hub window when returning from shortcut options and pickers. */
 typedef struct {
   LunaApps *apps;
-  int selected,action,loadError;
+  int selected,firstRow,action,loadError;
   char status[160];
 } AppsMenu;
 
@@ -117,52 +117,62 @@ static int appFileMatches(const char *name) {
   size_t length=strlen(name);
   return length>4 && !strcasecmp(name+length-4,".elf");
 }
+static void appPickerStep(FileMenuWindow *window,BrowserPane *pane) {
+  fileMenuStep(window,pane);
+  // Sorting restores a name in the unfiltered directory. Locate that
+  // same entry in the ELF-only list before exposing it to the controls.
+  BrowserEntry *highlight=browserPaneEntry(pane,pane->selected);
+  pane->visibleCount=0;
+  for(int i=0;i<pane->count;i++) {
+    BrowserEntry *entry=&pane->entries[i];
+    if(!entry->isDirectory && !appFileMatches(entry->name))continue;
+    if(entry==highlight)pane->selected=pane->visibleCount;
+    pane->visible[pane->visibleCount++]=i;
+  }
+  pane->selected=fileMenuMove(pane->selected,pane->visibleCount,0);
+}
 static int pickElfFile(char *path,size_t size,const char *title,int (*rootAllowed)(const char *)) {
   BrowserRoot *roots=calloc(BROWSER_MAX_ROOTS,sizeof(*roots));
   BrowserPane *pane=calloc(1,sizeof(*pane));
   if(!roots || !pane){free(roots);free(pane);return 0;}
-  pane->root=-1;int rootCount=collectRoots(roots),previous=pollInput(),result=0;
+  pane->root=-1;int rootCount=collectRoots(roots),result=0;
   if(rootAllowed) {
     int kept=0;
     for(int i=0;i<rootCount;i++)
       if(rootAllowed(roots[i].path))roots[kept++]=roots[i];
     rootCount=kept;
   }
-  BrowserSelector selector={.selected=-1};char status[160]="";
+  FileMenuWindow window={0};
+  fileMenuSwitch(&window,0);
+  char status[160]="";
   for(;;) {
-    if(pane->root>=0) {
-      browserPaneStep(pane);pane->visibleCount=0;
-      for(int i=0;i<pane->count;i++)if(pane->entries[i].isDirectory || appFileMatches(pane->entries[i].name))
-        pane->visible[pane->visibleCount++]=i;
-      if(pane->selected>=pane->visibleCount)pane->selected=pane->visibleCount?pane->visibleCount-1:0;
-    }
+    if(pane->root>=0)appPickerStep(&window,pane);
     int total=pane->root<0?rootCount:pane->visibleCount;
     int *selected=pane->root<0?&pane->rootSelected:&pane->selected;
     drawBrowserFrameSelected(lunaText(title),
         pane->root<0?lunaText("Devices"):pane->path,status,
         PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_CIRCLE,lunaText("Back")),
         total,*selected,pane->root<0?rootRow:appPickerRow,
-        pane->root<0?(void *)roots:(void *)pane,&selector);
-    int held=pollInput(),input=held&~previous;previous=held;
+        pane->root<0?(void *)roots:(void *)pane,&window.list);
+    int input=fileMenuInput(&window.list);
     if(input&PAD_TRIANGLE)break;
     if(input&PAD_CIRCLE) {
       if(pane->root<0)break;
-      if(!strcmp(pane->path,roots[pane->root].path)){browserPaneDestroy(pane);pane->root=-1;}
-      else if(!browserPaneUp(pane,roots[pane->root].path))snprintf(status,sizeof(status),"%s",lunaText("Could not open this folder."));
+      if(!strcmp(pane->path,roots[pane->root].path))fileMenuRoots(&window,pane);
+      else if(!fileMenuUp(&window,pane,roots[pane->root].path))snprintf(status,sizeof(status),"%s",lunaText("Could not open this folder."));
     } else if((input&(PAD_UP|PAD_DOWN|PAD_L2|PAD_R2)) && total) {
-      int step=input&(PAD_L2|PAD_R2)?LUNA_MENU_VISIBLE_ROWS:1;
-      *selected+=input&(PAD_UP|PAD_L2)?-step:step;
-      if(*selected<0)*selected=0;
-      if(*selected>=total)*selected=total-1;
+      int step=input&(PAD_L2|PAD_R2)?LUNA_MENU_PANEL_ROWS:1;
+      *selected=fileMenuMove(*selected,total,input&(PAD_UP|PAD_L2)?-step:step);
+      pane->restoreName[0]='\0';
+      window.restore=0;
     } else if(input&PAD_CROSS) {
       if(pane->root<0 && total) {
-        int root=pane->rootSelected;
-        if(browserPaneOpen(pane,roots[root].path)){pane->root=root;status[0]=0;}
+        if(fileMenuOpen(&window,pane,roots))status[0]=0;
         else snprintf(status,sizeof(status),"%s",lunaText("Could not open this device."));
       } else {
         BrowserEntry *entry=browserPaneEntry(pane,pane->selected);
         if(entry && entry->isDirectory) {
-          if(!browserPaneEnter(pane,entry->name))snprintf(status,sizeof(status),"%s",lunaText("Could not open this folder."));
+          if(!fileMenuEnter(&window,pane,entry->name))snprintf(status,sizeof(status),"%s",lunaText("Could not open this folder."));
         } else if(entry && !pane->scanning) {
           if(rootAllowed)result=joinPath(path,size,pane->path,entry->name);
           else {
@@ -180,21 +190,43 @@ static int pickElfFile(char *path,size_t size,const char *title,int (*rootAllowe
 static int appPickFile(char *path,size_t size) {
   return pickElfFile(path,size,"Choose application",NULL);
 }
-static int appOptionRow(int index,char *name,size_t size,char *detail,size_t detailSize,void *context) {
-  (void)context;static const char *const labels[]={"Rename","Move up","Move down","Locate ELF","Remove from Apps"};
-  snprintf(name,size,"%s",lunaText(labels[index]));if(detailSize)detail[0]=0;return 1;
+static const char *appOptionLabel(void *context,int index) {
+  (void)context;
+  static const char *const labels[]={"Rename","Move up","Move down","Locate ELF","Remove from Apps"};
+  return labels[index];
+}
+static int appOptionDisabled(void *context,int row) {
+  AppsMenu *menu=context;
+  return (row==1 && menu->selected==0) || (row==2 && menu->selected+1>=menu->apps->count);
 }
 static void appOptions(AppsMenu *menu) {
-  int selected=0,action=-1;
+  int selected=0,action=-1,frames=0,previous=pollInput();
+  LunaCubePageFocus focus={.selected=-1};
+  LunaCubePage page={.title="App options",.sectionTitle="Apps",.count=5,
+      .subtitle=menu->apps->items[menu->selected].name,.label=appOptionLabel,
+      .context=menu,.disabled=appOptionDisabled,.libraryFooter=1};
   for(;;) {
-    drawFileManagerList(lunaText("App options"),menu->apps->items[menu->selected].name,"",5,selected,NULL,
-        appOptionRow,NULL,PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_CIRCLE,lunaText("Back")));
-    int input=waitForInput(-1);
-    if(input&(PAD_CIRCLE|PAD_TRIANGLE))return;
-    if(input&PAD_UP)selected=(selected+4)%5;
-    else if(input&PAD_DOWN)selected=(selected+1)%5;
-    else if(input&PAD_CROSS){action=selected;break;}
+    gsKit_TexManager_nextFrame(gsGlobal);
+    gsKit_clear(gsGlobal,BGColor);
+    gsKit_set_test(gsGlobal,GS_ZTEST_OFF);
+    drawBrowserSheetBackground();
+    uiCubePanelGlassDraw(gsGlobal->Width*22/640,gsGlobal->Height*99/480,
+        gsGlobal->Width*518/640,gsGlobal->Height*383/480,4,0);
+    uiCubeSubmenuPageDraw(&page,selected,&focus,1);
+    drawBrowserPageFooter(PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_CIRCLE,lunaText("Back")));
+    presentBrowserFrame();
+    int held=pollInput(),input=held&~previous;previous=held;
+    focus.repeated=uiMenuRepeatInput(held,input,&frames,gsGlobal->Mode==GS_MODE_PAL?50:60);
+    input|=focus.repeated;
+    if(input&(PAD_CIRCLE|PAD_TRIANGLE))break;
+    if(input&PAD_UP){if(selected>0)selected--;}
+    else if(input&PAD_DOWN){if(selected+1<page.count)selected++;}
+    else if((input&PAD_CROSS) && !appOptionDisabled(menu,selected)){action=selected;break;}
   }
+  uiCubePanelGlassClose();
+  uiMenuFocusClose();
+  uiMenuTextClose();
+  if(action<0)return;
   LunaApps *backup=malloc(sizeof(*backup));if(!backup)return;
   memcpy(backup,menu->apps,sizeof(*backup));
   int index=menu->selected,changed=0;
@@ -268,7 +300,7 @@ static void uiAppsLoop(void) {
     if(!menu->apps->count)labels[0]="Add app";
     LunaCubeHub hub={.title="Apps",.labels=labels,.count=menu->apps->count?menu->apps->count:1,
       .confirmRow=-1,.context=menu,.description=appHubDescription,.input=appHubInput,
-      .footer=appHubFooter,.scrollable=1,.literalLabels=menu->apps->count!=0};
+      .footer=appHubFooter,.scrollable=1,.firstRow=&menu->firstRow,.literalLabels=menu->apps->count!=0};
     menu->action=APP_ACTION_LAUNCH;
     int row=uiCubeHubLoop(&menu->selected,NULL,&hub);
     if(row<0)break;

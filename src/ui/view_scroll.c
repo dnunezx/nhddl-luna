@@ -2,6 +2,7 @@
 // LUNA visual rendering extracted from gui.c.
 #include "ui/view_internal.h"
 #include "ui/language.h"
+#include "ui/library_focus.h"
 #include "ui/view_scroll.h"
 #include "ui/ambient_orbs.h"
 #include "ui/neo.h"
@@ -1851,8 +1852,8 @@ void drawOrbsView(TargetList *titles, int selectedTitleIdx,
   gsKit_prim_sprite(gsGlobal, 0, 0, width, height, 1,
                     glassPresetColor(0x00, 0x02, 0x0C, 0x30));
   snprintf(lineBuffer, sizeof(lineBuffer), "%d/%d", visualTitleIdx + 1, titles->total);
-  drawTextWindow(width - 116, headerHeight - getFontLineHeight(),
-                 width - keepoutArea - 8, 0, 7, FontMainColor, ALIGN_RIGHT, lineBuffer);
+  drawLibraryCounter(width - 116, headerHeight - getFontLineHeight(),
+                     width - keepoutArea - 8, 7, COUNTER_GAME, ALIGN_RIGHT, 1, lineBuffer);
 
   // Back-to-front order preserves depth as both rows slide horizontally.
   int carouselOrder[ORBS_LOGO_CACHE_COUNT];
@@ -1918,7 +1919,11 @@ void drawOrbsView(TargetList *titles, int selectedTitleIdx,
       drawScrollTexture(orbsLogoTextures[i], logoX - logoWidth * 0.5f,
                          logoY - logoHeight * 0.5f, logoWidth, logoHeight,
                          logoBrightness, 40, -1);
-    else {
+    else if (i == visualFocus) {
+      int limit = (int)logoWidth-8, left = (int)logoX-limit/2;
+      libraryTitle(left,(int)logoY-getFontLineHeight()/2,left+limit,40,
+                   target->name,logoBrightness/128.f);
+    } else {
       formatPSBBNTitle(target->name, title, (int)logoWidth - 8);
       drawTextWindow((int)(logoX - logoWidth * 0.5f),
                      (int)logoY - getFontLineHeight() / 2,

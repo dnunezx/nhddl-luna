@@ -27,7 +27,7 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
 void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **covers,
                          int flowOffset, int outgoingTitleIdx, int favoritesOnly, int fastScrolling,
                          int entryProgress, int entryFade, uint32_t frameNowMs,
-                         const char *nextViewLabel);
+                         int offsetX16);
 void drawPSBBNCollectionV2(TargetList *titles, int selectedTitleIdx, int flowOffset,
                            int favoritesOnly, int entryProgress, uint32_t frameNowMs);
 void drawPSBBNCollectionV2Options(TargetList *titles, int selectedTitleIdx, int flowOffset,

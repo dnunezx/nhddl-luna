@@ -22,9 +22,11 @@ static void drawOptionsLibraryScene(void *context, float progress) {
   beginOptionsLibraryBackground(uiNowMs(),s->view==UI_VIEW_ORBIT);
   // The library moves out intact; it does not crossfade with the workspace.
   if (pose<1) {
+  // Scissors use framebuffer pixels and don't inherit the GS vertex offset.
+  int offsetX16=(int)lroundf(offsetX*16.0f);
 #ifndef LUNA_CAMERA_ANIMATIONS
   int savedOffsetX=gsGlobal->OffsetX;
-  gsGlobal->OffsetX+=(int)lroundf(offsetX*16.0f);
+  gsGlobal->OffsetX+=offsetX16;
 #endif
   switch (s->view) {
     case UI_VIEW_COLLECTION_V2:
@@ -34,7 +36,7 @@ static void drawOptionsLibraryScene(void *context, float progress) {
       drawCaseGrid(s->titles,s->selected,s->now); break;
     case UI_VIEW_PSBBN:
       drawPSBBNCollection(s->titles,s->selected,psbbnCoverTextures,s->flow,s->outgoing,
-          s->favorites,s->fast,s->entry,s->fade,s->now,s->nextLabel); break;
+          s->favorites,s->fast,s->entry,s->fade,s->now,offsetX16); break;
     case UI_VIEW_ORBIT:
       drawOrbit(s->titles,s->selected,psbbnCoverTextures,s->flow,0,s->entry,s->now,s->nextLabel); break;
     case UI_VIEW_ORBS:

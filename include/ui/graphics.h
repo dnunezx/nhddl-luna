@@ -27,7 +27,6 @@ static const uint64_t ErrorTextColor = GS_SETREG_RGBA(0xF0, 0x58, 0x78, 0x80);
 
 // Initialized in gui.c
 extern GSGLOBAL *gsGlobal;
-extern GSTEXTURE *gridSelector;
 
 // Loads a PNG file through LUNA's RGBA-normalizing decoder.
 int loadPNGTextureRGBA(GSGLOBAL *gsGlobal, GSTEXTURE *texture, const char *path);
@@ -132,9 +131,6 @@ void drawTextLineNative(int x, int y, int right, int z,
 void drawTextLineScaledCrisp(int x, int y, int right, int z, float scale,
                            uint64_t color, const char *text);
 
-// Draws a single line shifted left within a clipped horizontal window.
-int drawTextMarquee(int x1, int y, int x2, int z, uint64_t color, const char *text, int scrollX);
-
 // Frees memory used by the font
 void closeFont();
 
@@ -155,18 +151,14 @@ int getIconWidth(IconType iconType);
 
 // Draws the icon at specified coordinates
 void drawIcon(float x, float y, int z, uint64_t color, IconType iconType);
-// Themed wordmark when selected; otherwise the smooth 78 x 12 wordmark.
-void drawLunaLogo(float centerX, float top, float width, int z, uint64_t color);
+// Native header wordmark, centered in the library and Start ring or
+// left-aligned on menu pages. Color supplies the existing fade alpha.
+void drawLunaLogo(float centerX, float top, int z, uint64_t color, int themed);
+void drawSettingsLunaLogo(float left, float top, int z, uint64_t color, int themed);
 void openLunaCredits(void);
 // Returns nonzero once the credits have settled on the closing card.
 int drawLunaCredits(uint32_t elapsedMs);
 void closeLunaCredits(void);
-// Themed wordmark when selected; otherwise Classic's pixel-tuned artwork.
-void drawClassicLunaLogo(float centerX, float top, float width, int z, uint64_t color);
-// Classic's pixel wordmark without theme overrides for Game Options and Start.
-void drawGameOptionsLogo(float centerX, float top, float width, int z, uint64_t color);
-// Native settings wordmark anchored at its left edge.
-void drawSettingsLunaLogo(float left, float top, int z, uint64_t color, int themed);
 void drawIconScaled(float x, float y, int z, uint64_t color, IconType iconType, float scale);
 
 // Draws the icon in [x1,y1],[x2,y2] window.
@@ -175,6 +167,11 @@ void drawIconWindow(int x1, int y1, int x2, int y2, int z, uint64_t color, uint8
 // Temporarily use linear filtering for scaled text in this window.
 int drawSmoothTextWindow(int x1, int y1, int x2, int y2, int z, float scale,
                          uint64_t color, uint8_t alignment, const char *text);
+
+// Standalone library position and page counts, anchored to the existing row.
+typedef enum { COUNTER_GAME, COUNTER_PAGE } LibraryCounter;
+void drawLibraryCounter(int left, int top, int right, int z, LibraryCounter kind,
+                        uint8_t alignment, float opacity, const char *text);
 
 // Compact button labels and plain-text footer instructions.
 // Retains the caller's palette, alignment and opacity.
@@ -192,10 +189,12 @@ void drawPromptBarTransition(int left, int top, int right, int bottom, int z,
 void drawMenuPromptBar(MenuPromptTransition *state, int left, int top, int right,
                        int bottom, int z, uint64_t color, PromptBar bar, float opacity);
 
-// Quiet selection plate with the Options menu's leading accent.
-void drawMenuRowSelector(int left, int top, int right);
-
+// Menu panels can slide by a fraction of a row and fade with their contents.
+void drawMenuScrollbar(int x, int top, int bottom, int total, float first,
+                       int visible, int z, float opacity);
 // Proportional glass rail for list viewports; hidden when all rows fit.
+void drawListScrollbarFade(int x, int top, int bottom, int total, int first,
+                           int visible, int z, float opacity);
 void drawListScrollbar(int x, int top, int bottom, int total, int first,
                        int visible, int z);
 

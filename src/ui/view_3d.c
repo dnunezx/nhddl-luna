@@ -2,6 +2,8 @@
 // Original LUNA code: Danny Nunez (dnunezx) 2026
 #include "ui/view_internal.h"
 #include "ui/language.h"
+#include "ui/library_focus.h"
+#include "ui/menu_accent.h"
 #include "ui/case_page.h"
 #include <math.h>
 #include <stdio.h>
@@ -372,6 +374,11 @@ static void drawCaseShimmer(const CaseGeometry *g, int z, float phase,
   }
 }
 
+static uint64_t caseSelectionColor(int alpha) {
+  const float *rgb = uiMenuAccentRGB(0);
+  return GS_SETREG_RGBA((int)(rgb[0]*255),(int)(rgb[1]*255),(int)(rgb[2]*255),alpha);
+}
+
 static void drawCaseContact(float x, float foot, float width, float height,
                             float slope, int z, int selected) {
   CasePoint a = {x, foot - width * 0.5f * slope};
@@ -398,7 +405,7 @@ static void drawCaseContact(float x, float foot, float width, float height,
   }
   if (selected)
     gsKit_prim_line(gsGlobal, a.x - 2, a.y + 1, b.x + 2, b.y + 1,
-        z + 2, caseColor(glassPresetColor(0x70, 0xC8, 0xFF, 0x50)));
+        z + 2, caseColor(caseSelectionColor(0x50)));
 }
 
 // A closed case with a genuinely projected front, top, and right side.
@@ -445,7 +452,7 @@ static void drawCase(float x, float y, float width, float height,
   if (selected) {
     caseOutline(shadow, left - 4, top - 4, right - left + 8,
         bottom - top + 8, radius + 3);
-    caseFace(shadow, z - 3, glassPresetColor(0x28, 0x88, 0xD8, 0x24));
+    caseFace(shadow, z - 3, caseSelectionColor(0x24));
   }
   CasePoint footLeft = projectCase(&g, 0, height, 0);
   CasePoint footRight = projectCase(&g, width, height, 0);
@@ -558,7 +565,7 @@ static void drawCase(float x, float y, float width, float height,
   if (selected) {
     caseOutline(shadow, left - 2, top - 2, right - left + 4,
         bottom - top + 4, radius + 2);
-    uint64_t glow = caseColor(glassPresetColor(0x70, 0xC8, 0xFF, 0x70));
+    uint64_t glow = caseColor(caseSelectionColor(0x70));
     for (int i = 0; i < 8; i++) {
       int j = (i + 1) & 7;
       gsKit_prim_line(gsGlobal, shadow[i].x, shadow[i].y,
@@ -569,36 +576,37 @@ static void drawCase(float x, float y, float width, float height,
 }
 // Prefer a title/subtitle break, then balance whole words across the two lines.
 // Keep the source intact for the marquee and never split a UTF-8 character.
-static int wrapCaseTitle(const char *name, float width, int limit) {
-  const float space = getLineWidth(" ");
-  if (width > 2 * limit + getLineWidth(" - ")) return 0;
+static int wrapCaseTitle(const char *name, int width, int limit) {
+  if (width > 2 * limit + uiMenuInkFullWidth(" - ")) return 0;
   size_t length = strlen(name);
   if (length >= sizeof(lineBuffer)) return 0;
   memcpy(lineBuffer, name, length + 1);
   char *dash = strstr(lineBuffer, " - ");
   if (dash && dash != lineBuffer && dash[3]) {
     *dash = '\n';
-    if (getLineWidth(lineBuffer) <= limit && getLineWidth(dash + 3) <= limit) {
+    if (uiMenuInkFullWidth(lineBuffer) <= limit && uiMenuInkFullWidth(dash + 3) <= limit) {
       memmove(dash + 1, dash + 3, strlen(dash + 3) + 1);
       return 1;
     }
     *dash = ' ';
   }
-  if (width > 2 * limit + space) return 0;
+  if (width > 2 * limit + uiMenuInkFullWidth(" ")) return 0;
   char *best = NULL;
-  float first = 0, bestGap = width;
+  int bestGap = width;
+  // The ink at a word boundary can extend past the pen. Measure each
+  // complete line independently so neither gets an ellipsis after the split.
   for (char *word = lineBuffer, *split; (split = strchr(word, ' ')); word = split + 1) {
     *split = '\0';
-    first += getLineWidth(word);
+    int first = uiMenuInkFullWidth(lineBuffer);
     *split = ' ';
     if (first > limit) break;
-    float second = width - first - space;
-    float gap = fabsf(first - second);
+    int second = uiMenuInkFullWidth(split + 1);
+    int gap = first > second ? first - second : second - first;
     if (first > 0 && second > 0 && second <= limit && gap < bestGap) {
       best = split;
       bestGap = gap;
     }
-    first += space;
+    if (first >= second) break;
   }
   if (!best) return 0;
   *best = '\n';
@@ -718,19 +726,18 @@ void drawCaseGrid(TargetList *titles, int selectedTitleIdx, uint32_t frameNowMs)
     infoVisibility *= 1.0f - caseMotionEase(frameNowMs, caseExitStartMs, 0,
                                            CASE_EXIT_PREVIEW_MS);
   float pagePreviewVisibility = lunaCasePagePreviewVisibility(&casePage, pageNow) / 1000.0f;
-  caseDrawOpacity = (int)(0x80 * infoVisibility * pagePreviewVisibility);
-  uint64_t titleColor = caseColor(HeaderTextColor);
-  uint64_t infoColor = caseColor(FontMainColor);
+  float titleOpacity = infoVisibility * pagePreviewVisibility;
   caseDrawOpacity = 0x80;
-  float titleWidth = getLineWidth(target->name);
+  int titleWidth = uiMenuInkFullWidth(target->name);
   if (titleWidth <= titleRight - titleLeft) {
-    drawTextWindow(titleLeft, top, titleRight, 0, 6,
-                   titleColor, ALIGN_HCENTER, target->name);
+    libraryTitle(titleLeft,top,titleRight,6,target->name,titleOpacity);
   } else if (wrapCaseTitle(target->name, titleWidth, titleRight - titleLeft)) {
-    drawTextWindow(titleLeft, top, titleRight, 0, 6,
-                   titleColor, ALIGN_HCENTER, lineBuffer);
+    char *second = strchr(lineBuffer,'\n');
+    *second++ = 0;
+    libraryTitle(titleLeft,top,titleRight,6,lineBuffer,titleOpacity);
+    libraryTitle(titleLeft,top+getFontLineHeight(),titleRight,6,second,titleOpacity);
   } else {
-    int overflow = (int)(titleWidth - (titleRight - titleLeft) + 0.99f);
+    int overflow = titleWidth - (titleRight - titleLeft);
     uint32_t travelMs = (uint32_t)((uint64_t)overflow * 1000U /
                                    CASE_TITLE_SCROLL_SPEED);
     if (travelMs == 0) travelMs = 1;
@@ -748,8 +755,7 @@ void drawCaseGrid(TargetList *titles, int selectedTitleIdx, uint32_t frameNowMs)
         scrollX = overflow - (int)((uint64_t)(phase - travelMs -
                   CASE_TITLE_END_PAUSE_MS) * overflow / travelMs);
     }
-    drawTextMarquee(titleLeft, top, titleRight, 6, titleColor,
-                    target->name, scrollX);
+    uiMenuInkMarquee(titleLeft,top,titleRight,6,target->name,scrollX,titleOpacity);
   }
   // Leave two title lines free above the large selected case.
   float previewTop = top + getFontLineHeight() * 2 + 16;
@@ -780,12 +786,12 @@ void drawCaseGrid(TargetList *titles, int selectedTitleIdx, uint32_t frameNowMs)
         caseTurn[slot], caseExitActive || casePage.stage != CASE_PAGE_IDLE ? -1.0f : shimmerPhase,
         previewEntry * pagePreviewVisibility, previewEntry, jewel);
   }
-  snprintf(lineBuffer, sizeof(lineBuffer), "%d / %d", selectedTitleIdx + 1, titles->total);
-  drawTextWindow(infoLeft, previewTop + previewAreaHeight + previewWidth * 0.16f + 10, right, 0,
-      6, infoColor, ALIGN_HCENTER, lineBuffer);
-  snprintf(lineBuffer, sizeof(lineBuffer), "%d / %d",
+  snprintf(lineBuffer, sizeof(lineBuffer), "%d/%d", selectedTitleIdx + 1, titles->total);
+  drawLibraryCounter(infoLeft, previewTop + previewAreaHeight + previewWidth * 0.16f + 10, right,
+      6, COUNTER_GAME, ALIGN_HCENTER, titleOpacity, lineBuffer);
+  snprintf(lineBuffer, sizeof(lineBuffer), "%d/%d",
       pageBase / CASE_GRID_PAGE_SIZE + 1,
       (titles->total + CASE_GRID_PAGE_SIZE - 1) / CASE_GRID_PAGE_SIZE);
-  drawTextWindow(left, bottom + 6, gridRight, 0, 6,
-      infoColor, ALIGN_HCENTER, lineBuffer);
+  drawLibraryCounter(left, bottom + 6, gridRight, 6,
+      COUNTER_PAGE, ALIGN_HCENTER, titleOpacity, lineBuffer);
 }

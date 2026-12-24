@@ -162,13 +162,19 @@ static void crystalRender(const CubeGlass *s,CubeVec camera) {
   cubeTarget(1);cubeBlit(&cubeWork[0],0,0,1,1,1,2);
 }
 
-/* Each 256-wide background page holds four half-size CT32 tiles. Its
- * companion Z16 allocation fits one temporary tile and its local Z16.
- * Render all rows before compositing so overlapping cubes sample the
- * untouched background. Restore the full pages for the submenu pane. */
+/* Finish each layer on screen before the next crystal samples it. The
+ * target switch and texture bind flush the GS texture cache, so all
+ * layers can reuse the same half-size work tiles and local depth buffer. */
+static void crystalComposite(const CubeGlass *s,CubeVec camera) {
+  if(s->fade<=0)return;
+  crystalRender(s,camera);
+  cubeTarget(-1);
+  cubeBlit(&cubeWork[1],0,0,1,1,s->fade,1);
+}
+
 static int crystalDrawScene(CubeGlass *scene,const int *order,int count,CubeVec camera,
                             int focus,float pane) {
-  if(!crystalReady || !cubeWorkReady || count>8 ||
+  if(!crystalReady || !cubeWorkReady || count>CUBE_DRAW_CAPACITY ||
      !bindTextureSafe(gsGlobal,crystalBump) || !bindTextureSafe(gsGlobal,crystalReflection))
     return 0;
   GSTEXTURE saved[2]={cubeWork[0],cubeWork[1]};
@@ -177,20 +183,19 @@ static int crystalDrawScene(CubeGlass *scene,const int *order,int count,CubeVec 
   for(int i=0;i<2;i++) {
     cubeWork[i].Width/=2;cubeWork[i].Height/=2;cubeWork[i].TBW/=2;
   }
-  u32 bytes=cubeWork[0].Width*cubeWork[0].Height*4;
   cubeWork[0].Vram=crystalScratch;
-  for(int i=0;i<count;i++) {
-    if(scene[i].fade<=0 || (i==focus && pane>=1))continue;
-    cubeWork[1].Vram=saved[i/4].Vram+(i%4)*bytes;
-    crystalRender(&scene[i],camera);
+  // Only the expanding submenu portal takes priority over physical depth.
+  int portal=pane>0 && focus>=0 && focus<count?focus:-1;
+  for(int k=0;k<count;k++) {
+    int i=order[k];
+    if(i!=portal)crystalComposite(&scene[i],camera);
   }
-  cubeTarget(-1);
+  if(portal>=0 && pane<1)crystalComposite(&scene[portal],camera);
+
+  // Keep the selection outlines out of the refracted image, focus last.
   for(int k=0;k<=count;k++) {
     int i=k<count?order[k]:focus;
     if(i<0 || i>=count || (i==focus && (k<count || pane>=1)) || scene[i].fade<=0)continue;
-    cubeRenderScene=&scene[i];
-    cubeWork[1].Vram=saved[i/4].Vram+(i%4)*bytes;
-    cubeBlit(&cubeWork[1],0,0,1,1,scene[i].fade,1);
     float highlight=scene[i].highlight;
     if(i==focus)scene[i].highlight*=1-pane;
     cubeGlassHighlight(&scene[i],camera);

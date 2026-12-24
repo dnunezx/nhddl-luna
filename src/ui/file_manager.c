@@ -2,6 +2,7 @@
 #include "ui/file_manager.h"
 #include "ui/ring_menu.h"
 #include "ui/cube_menu.h"
+#include "ui/menu_text.h"
 #include "ui/display_menu.h"
 #include "ui/appearance_menu.h"
 #include "ui/appearance.h"
@@ -16,6 +17,7 @@
 #include "ui/animation.h"
 #include "vmc_create.h"
 #include "vmc_storage.h"
+#include "save_manager.h"
 #include "ui/game_options.h"
 #include "ui/space_flight.h"
 #include "ui/neo.h"
@@ -53,7 +55,6 @@
 #define COPY_MAX_DEPTH 16
 #define FILE_MANAGER_GLASS_MARGIN 8
 #define FILE_MANAGER_NAME_MAX 255
-#define BROWSER_SELECTOR_GLIDE_MS 110
 static void addAppShortcut(const char *path,char *status,size_t size);
 
 #define PROMPT_TEXT(text) ((PromptBar){text, NULL, 0})
@@ -94,9 +95,112 @@ static FileManagerLayout fileManagerLayout(void) {
   layout.paneBottom = layout.summaryTop - 6;
   layout.listBottom = layout.paneBottom - 4;
   layout.rowStep = line + 6;
-  layout.visible = 1 + (layout.listBottom - layout.listTop - line) / layout.rowStep;
-  if (layout.visible < 1) layout.visible = 1;
+  int available=layout.listBottom-layout.listTop-line;
+  layout.visible=uiMenuPanelRows(1+available/layout.rowStep);
+  if(layout.visible>1)layout.rowStep=(available/(layout.visible-1))&~1;
   return layout;
+}
+
+typedef struct {
+  int selected,first;
+  int initialized,held,frames,repeated;
+  LunaCubePageFocus pageFocus;
+} BrowserSelector;
+
+static void fileMenuResume(BrowserSelector *selector) {
+  selector->held=pollInput();
+  selector->initialized=1;
+  selector->frames=selector->repeated=0;
+}
+
+static int fileMenuInput(BrowserSelector *selector) {
+  if(!selector->initialized)fileMenuResume(selector);
+  int held=pollInput(),pressed=held&~selector->held;
+  selector->held=held;
+  selector->repeated=uiMenuRepeatInput(held,pressed,&selector->frames,
+                                      gsGlobal->Mode==GS_MODE_PAL?50:60);
+  return pressed|selector->repeated;
+}
+
+static int fileMenuMove(int selected,int count,int delta) {
+  selected+=delta;
+  if(selected<0 || count<=0)return 0;
+  return selected<count?selected:count-1;
+}
+
+static void fileMenuFocus(BrowserSelector *selector,int selected,int left,int top,
+                          int right,const char *text) {
+  int width=uiMenuInkWidth(text,right-left);
+  uiMenuRowFocusRepeat(&selector->pageFocus.menuFocus,selected,selector->repeated,
+                       left,top,width,getFontLineHeight(),1);
+}
+
+static void fileMenuClip(int left,int top,int right,int bottom) {
+  gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(left,right-1,top,bottom-1));
+}
+
+static void fileMenuUnclip(void) {
+  fileMenuClip(0,0,gsGlobal->Width,gsGlobal->Height);
+}
+
+static void fileMenuHeading(int left,int top,int right,const char *text) {
+  int width=uiMenuInkWidth(text,right-left);
+  uiMenuInkDraw(left+(right-left-width)/2,top,right,6,text,0,LUNA_INK_HEADING,1);
+}
+
+// Match the pane's bounded directory history. Retain the parent window
+// until the incremental scan has restored the selected name after sorting.
+typedef struct {
+  BrowserSelector list;
+  int roots,parents[BROWSER_HISTORY_MAX],restore;
+} FileMenuWindow;
+
+static void fileMenuSwitch(FileMenuWindow *window,int first) {
+  window->list=(BrowserSelector){.selected=-1,.first=first};
+  window->restore=first;
+  fileMenuResume(&window->list);
+}
+
+static void fileMenuStep(FileMenuWindow *window,BrowserPane *pane) {
+  browserPaneStep(pane);
+  if(window->restore && !pane->scanning) {
+    window->list.first=window->restore;
+    window->list.pageFocus.menuFocus=(LunaMenuFocus){0};
+    window->restore=0;
+  }
+}
+
+static void fileMenuRoots(FileMenuWindow *window,BrowserPane *pane) {
+  browserPaneDestroy(pane);
+  pane->root=-1;
+  fileMenuSwitch(window,window->roots);
+  window->restore=0;
+}
+
+static int fileMenuOpen(FileMenuWindow *window,BrowserPane *pane,const BrowserRoot *roots) {
+  int root=pane->rootSelected;
+  if(!browserPaneOpen(pane,roots[root].path))return 0;
+  pane->root=root;
+  window->roots=window->list.first;
+  fileMenuSwitch(window,0);
+  return 1;
+}
+
+static int fileMenuEnter(FileMenuWindow *window,BrowserPane *pane,const char *name) {
+  int depth=pane->historyCount;
+  if(!browserPaneEnter(pane,name))return 0;
+  if(depth==BROWSER_HISTORY_MAX)
+    memmove(window->parents,window->parents+1,(depth-1)*sizeof(*window->parents));
+  window->parents[pane->historyCount-1]=window->list.first;
+  fileMenuSwitch(window,0);
+  return 1;
+}
+
+static int fileMenuUp(FileMenuWindow *window,BrowserPane *pane,const char *root) {
+  int depth=pane->historyCount;
+  if(!browserPaneUp(pane,root))return 0;
+  fileMenuSwitch(window,depth?window->parents[depth-1]:0);
+  return 1;
 }
 
 // Modal surfaces reuse the live browser without flipping the frame underneath.
@@ -108,6 +212,7 @@ static struct {
   const CopyQueue *queue;
   const int *trayCollapsed;
   const int *move;
+  FileMenuWindow window;
 } fileManagerScene;
 static MenuPromptTransition fileFooterTransitions[5];
 
@@ -116,39 +221,6 @@ static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
     const char *status, PromptBar footer, int progressPercent);
 static void fileManagerFitText(const char *text, int width,
     char *out, size_t capacity, int tail);
-
-typedef struct {
-  int selected;
-  int wordOnly;
-  int first;
-  int fromY;
-  int toY;
-  uint32_t startMs;
-  LunaCubePageFocus pageFocus;
-} BrowserSelector;
-
-static int browserSelectorProgress(const BrowserSelector *menu, uint32_t now) {
-  uint32_t elapsed = lunaAnimationElapsed(LUNA_ANIM_DIALOG,now - menu->startMs);
-  return elapsed >= BROWSER_SELECTOR_GLIDE_MS ? 1000 :
-      lunaNavEase((int)(elapsed * 1000U / BROWSER_SELECTOR_GLIDE_MS));
-}
-
-static int browserSelectorY(BrowserSelector *menu, int selected, int first, int y) {
-  uint32_t now = uiNowMs();
-  int progress = browserSelectorProgress(menu, now);
-  if (menu->selected < 0 || menu->first != first) {
-    menu->fromY = menu->toY = y * 256;
-    menu->selected = selected;
-    menu->first = first;
-  } else if (menu->selected != selected) {
-    menu->fromY += (menu->toY - menu->fromY) * progress / 1000;
-    menu->toY = y * 256;
-    menu->startMs = now;
-    menu->selected = selected;
-    progress = lunaAnimationInstant(LUNA_ANIM_DIALOG)?1000:0;
-  }
-  return (menu->fromY + (menu->toY - menu->fromY) * progress / 1000) / 256;
-}
 
 static void (*browserBackdrop)(void *);
 static void *browserBackdropContext;
@@ -161,8 +233,7 @@ void uiFileManagerSetBackdrop(void (*draw)(void *), void *context) {
   browserBackdropContext=context;
 }
 
-static void drawBrowserSheetPanel(int panelLeft, int panelTop,
-                                   int panelRight, int panelBottom) {
+static void drawBrowserSheetBackground(void) {
   int width = gsGlobal->Width;
   int height = gsGlobal->Height;
   if (browserBackdrop) {
@@ -181,15 +252,15 @@ static void drawBrowserSheetPanel(int panelLeft, int panelTop,
   }
   gsKit_prim_sprite(gsGlobal, 0, 0, width, height, 0,
                     glassPresetColor(0x02, 0x07, 0x16, 0x38));
-  uiCubePanelGlassDraw(panelLeft, panelTop, panelRight, panelBottom, 2, 0x54);
 }
 
 static void drawBrowserSheet(int fileManager) {
   int margin = fileManager ? FILE_MANAGER_GLASS_MARGIN : 30;
-  drawBrowserSheetPanel(margin, fileManager ? FILE_MANAGER_GLASS_MARGIN : 78,
+  drawBrowserSheetBackground();
+  uiCubePanelGlassDraw(margin, fileManager ? FILE_MANAGER_GLASS_MARGIN : 78,
                        gsGlobal->Width - margin,
                        fileManager ? gsGlobal->Height - FILE_MANAGER_GLASS_MARGIN
-                                   : gsGlobal->Height - footerHeight + 3);
+                                   : gsGlobal->Height - footerHeight + 3, 2, 0x54);
 }
 
 static void presentBrowserFrame(void) {
@@ -217,10 +288,7 @@ static void drawFileManagerModal(int left, int top, int right, int bottom,
   uiCubePanelGlassDraw(left, top, right, bottom, 12, 0x7C);
   uint64_t edge = glassPresetColor(0x89, 0xAE, 0xC6, 0x40);
   int line = getFontLineHeight();
-  char fitted[PATH_MAX + 64];
-  fileManagerFitText(title, right - left - 28, fitted, sizeof(fitted), 0);
-  drawTextWindow(left + 14, top + 10, right - 14, top + 10 + line, 14,
-                 HeaderTextColor, ALIGN_LEFT, fitted);
+  uiMenuInkDraw(left+14,top+10,right-14,14,title,0,LUNA_INK_HEADING,1);
   gsKit_prim_sprite(gsGlobal, left + 12, top + line + 19,
                     right - 12, top + line + 20, 13, edge);
 }
@@ -260,45 +328,17 @@ static void drawFileManagerWrapped(const char *text, int left, int top,
   }
 }
 
-static void drawBrowserRow(int y, int selected, const char *name,
-                           const char *detail, int right, int selectorY,
-                           int selectorRight,int detailWidth) {
-  int left = keepoutArea + 30;
-  if (selected) {
-    if (selectorY >= 0) {
-      if (selectorRight <= 0) {
-        selectorRight = left + 36 + (int)getLineWidth(name);
-        if (selectorRight > right - detailWidth)
-          selectorRight = right - detailWidth;
-      }
-      drawMenuRowSelector(left, selectorY, selectorRight);
-    } else {
-      drawPSBBNFocusGlow(left, y, right, right - 12);
-    }
-    if (detail != NULL)
-      drawPSBBNFocusGlow(right - detailWidth, selectorY >= 0 ? selectorY : y,
-                          right, right - 12);
-  }
-  uiCubeMenuTextDraw(left + 18, y, right - detailWidth - 10,
-                 0, selected ? (selectorY >= 0 ? GS_SETREG_RGBA(0xF0, 0xFA, 0xFF, 0x80)
-                                                : FontMainColor) : HeaderTextColor,
-                 name,0);
-  if (detail != NULL)
-    uiCubeMenuTextDraw(right - detailWidth, y, right - 12,
-                   0, selected ? ColorSelectedText : FontMainColor,
-                   detail,1);
-}
-
 typedef struct {
   int (*row)(int, char *, size_t, char *, size_t, void *);
   void *context;
-  char name[PATH_MAX + 3], detail[32];
+  char name[PATH_MAX + 3], detail[96];
 } BrowserPageRows;
 
 static const char *browserPageLabel(void *context,int index) {
   BrowserPageRows *rows=context;
   rows->name[0]=rows->detail[0]=0;
-  rows->row(index,rows->name,sizeof(rows->name),rows->detail,sizeof(rows->detail),rows->context);
+  if(!rows->row(index,rows->name,sizeof(rows->name),rows->detail,sizeof(rows->detail),rows->context))
+    rows->name[0]=rows->detail[0]=0;
   return rows->name;
 }
 
@@ -327,16 +367,19 @@ static void drawBrowserFrameSelected(const char *heading, const char *path,
                              int (*row)(int, char *, size_t, char *, size_t,
                                         void *), void *context,
                              BrowserSelector *selector) {
+  BrowserSelector local={.selected=-1};
+  if(!selector)selector=&local;
+  else if(!selector->initialized)fileMenuResume(selector);
+  if(selector->selected<0 || count<=0)
+    selector->pageFocus=(LunaCubePageFocus){.selected=-1};
+  selector->selected=selected;
+  selector->pageFocus.repeated=selector->repeated;
+  BrowserPageRows rows={.row=row,.context=context};
   if(browserPageSection) {
-    BrowserPageRows rows={.row=row,.context=context};
-    LunaCubePageFocus localFocus={.selected=-1,.glideMs=BROWSER_SELECTOR_GLIDE_MS};
-    LunaCubePageFocus *focus=selector?&selector->pageFocus:&localFocus;
-    if(selector && selector->selected<0)*focus=localFocus;
     LunaCubePage page={.title=heading,.subtitle=path,.sectionTitle=browserPageSection,
         .count=count,.label=browserPageLabel,.value=browserPageValue,
-        .context=&rows,.status=status,.libraryFooter=1};
-    uiCubeHubPageDraw(&page,selected,focus);
-    if(selector)selector->selected=selected;
+        .context=&rows,.status=status,.libraryFooter=1,.browserLayout=1,.firstRow=&selector->first};
+    uiCubeHubPageDraw(&page,selected,&selector->pageFocus);
     drawBrowserPageFooter(footer);
     presentBrowserFrame();
     return;
@@ -347,41 +390,43 @@ static void drawBrowserFrameSelected(const char *heading, const char *path,
   int rowStep = lineHeight + lineHeight / 3;
   int listTop = 112;
   int listBottom = gsGlobal->Height - footerHeight - lineHeight;
-  int visible = uiMenuVisibleRows(1 + (listBottom - listTop - lineHeight) / rowStep);
-  int first = uiMenuFirstRow(selector && selector->selected >= 0 ? selector->first : 0,
-                             visible, selected, count);
+  int visible = uiMenuPanelRows(1 + (listBottom - listTop - lineHeight) / rowStep);
+  int first = uiMenuFirstRow(selector->first,visible,selected,count);
+  selector->first=first;
   int rowRight = right - (count > visible ? 14 : 0);
   int detailWidth=0;
   for(int index=first;index<count&&index<first+visible;index++) {
-    char name[PATH_MAX+3],detail[32];
-    if(row(index,name,sizeof(name),detail,sizeof(detail),context)&&detail[0]) {
-      int width=(int)ceilf(getLineDrawWidth(detail))+14;
+    const char *detail=browserPageValue(&rows,index);
+    if(detail[0]) {
+      int width=uiMenuInkWidth(detail,rowRight-left)+14;
       if(width>detailWidth)detailWidth=width;
     }
   }
   if(detailWidth>(rowRight-left-36)/2)detailWidth=(rowRight-left-36)/2;
-  int selectorY = selector != NULL
-      ? browserSelectorY(selector, selected, first,
-                           listTop + (selected - first) * rowStep) : -1;
   gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
   drawBrowserSheet(0);
-  drawTextWindow(left, headerHeight - lineHeight, right, headerHeight + 2,
-                 0, HeaderTextColor, ALIGN_HCENTER, heading);
+  fileMenuHeading(left,headerHeight-lineHeight,right,heading);
+  char trail[PATH_MAX+8];
+  fileManagerFitText(path?path:"",right-left-16,trail,sizeof(trail),1);
   drawTextWindow(left + 8, 82, right - 8, 82 + lineHeight,
-                 0, FontMainColor, ALIGN_LEFT, path);
+                 0, FontMainColor, ALIGN_LEFT, trail);
+  int nameRight=rowRight-detailWidth-10;
+  if(selected>=0 && selected<count) {
+    fileMenuClip(left,82+lineHeight,rowRight,listBottom);
+    fileMenuFocus(selector,selected,left+18,listTop+(selected-first)*rowStep,
+                  nameRight,browserPageLabel(&rows,selected));
+    fileMenuUnclip();
+  }
   for (int index = first; index < count && index < first + visible; index++) {
-    char name[PATH_MAX + 3];
-    char detail[32];
-    if (!row(index, name, sizeof(name), detail, sizeof(detail), context))
-      continue;
-    drawBrowserRow(listTop + (index - first) * rowStep,
-                   index == selected, name, detail[0] ? detail : NULL,
-                   rowRight, selectorY,
-                   selector != NULL && !selector->wordOnly ? rowRight : 0,detailWidth);
+    int y=listTop+(index-first)*rowStep;
+    const char *name=browserPageLabel(&rows,index);
+    uiMenuInkDraw(left+18,y,nameRight,7,name,0,LUNA_INK_LABEL,1);
+    if(rows.detail[0])
+      uiMenuInkDraw(rowRight-detailWidth,y,rowRight-12,7,rows.detail,1,LUNA_INK_LABEL,1);
   }
   drawListScrollbar(right - 6, listTop, listTop + visible * rowStep,
                      count, first, visible, 6);
-  if (count == 0)
+  if (count == 0 && row)
     drawTextWindow(left + 18, listTop, right, listTop + lineHeight,
                    0, HeaderTextColor, ALIGN_LEFT, lunaText("Nothing to show"));
   drawTextWindow(left + 18, listBottom, right, gsGlobal->Height - footerHeight,
@@ -500,28 +545,36 @@ static int joinPath(char *destination, size_t capacity,
   return written >= 0 && (size_t)written < capacity;
 }
 
-// The PS1 VMC picker uses a bounded, synchronous listing.
+// VMC pickers update their path before opening a folder. Never leave rows
+// from the previous path selectable after an open or read error.
 static int loadDirectory(const char *path, BrowserEntry *entries,
                          int *count, int *truncated) {
-  DIR *directory = opendir(path);
-  if (directory == NULL)
-    return 0;
   clearEntries(entries, *count);
   *count = 0;
   *truncated = 0;
-  struct dirent *item;
-  while ((item = readdir(directory)) != NULL) {
-    char child[PATH_MAX + 1];
+  DIR *directory = opendir(path);
+  if (directory == NULL)
+    return 0;
+  for (;;) {
+    errno = 0;
+    struct dirent *item = readdir(directory);
+    if (!item) {
+      if (!errno) break;
+      clearEntries(entries, *count);
+      *count = 0;
+      closedir(directory);
+      return 0;
+    }
+    char child[LUNA_VMC_PATH];
     struct stat info;
     BrowserEntry *entry;
-    if (!strcmp(item->d_name, ".") || !strcmp(item->d_name, ".."))
+    if (!item->d_name[0] || !strcmp(item->d_name, ".") || !strcmp(item->d_name, "..") ||
+        strpbrk(item->d_name, "/\\:"))
       continue;
     if (*count == BROWSER_MAX_ENTRIES) {
       *truncated = 1;
       break;
     }
-    if (!joinPath(child, sizeof(child), path, item->d_name))
-      continue;
     entry = &entries[*count];
     entry->name = strdup(item->d_name);
     if (entry->name == NULL) {
@@ -529,7 +582,7 @@ static int loadDirectory(const char *path, BrowserEntry *entries,
       break;
     }
     entry->isDirectory = item->d_type == DT_DIR;
-    entry->hasSize = stat(child, &info) == 0;
+    entry->hasSize = joinPath(child, sizeof(child), path, item->d_name) && stat(child, &info) == 0;
     if (entry->hasSize) {
       entry->isDirectory = entry->isDirectory || S_ISDIR(info.st_mode);
       entry->size = (uint64_t)info.st_size;
@@ -569,11 +622,18 @@ static int pathWithin(const char *path, const char *folder) {
          (path[length] == '\0' || path[length] == '/');
 }
 
-static void drawFileManagerSelection(int x1, int y, int x2,
-                                     int lineHeight, int active);
+static void fileMenuAction(int left,int y,int right,const char *name,int destructive) {
+  if(destructive)uiCubeMenuTextDraw(left,y,right,14,ErrorTextColor,name,0);
+  else uiMenuInkDraw(left,y,right,14,name,0,LUNA_INK_LABEL,1);
+}
+
+typedef struct {
+  BrowserSelector list;
+  int destructiveFrom; // First destructive row, or -1 for ordinary lists.
+} FileModal;
 
 static void drawFileManagerList(const char *title, const char *subtitle,
-    const char *notice, int count, int selected, int *firstRow,
+    const char *notice, int count, int selected, FileModal *modal,
     int (*row)(int, char *, size_t, char *, size_t, void *),
     void *context, PromptBar help) {
   int left = keepoutArea + 32, right = gsGlobal->Width - left;
@@ -588,19 +648,24 @@ static void drawFileManagerList(const char *title, const char *subtitle,
   y += line + 8;
   drawFileManagerWrapped(notice, left + 16, y, right - 16, 2, HeaderTextColor);
   y += 2 * line + 12;
-  int visible = uiMenuVisibleRows(1 + (bottom - 2 * line - 28 - y) / step);
-  int first = uiMenuFirstRow(firstRow ? *firstRow : 0, visible, selected, count);
-  if (firstRow) *firstRow = first;
+  int visible = uiMenuPanelRows(1 + (bottom - 2 * line - 28 - y) / step);
+  int first = uiMenuFirstRow(modal ? modal->list.first : 0, visible, selected, count);
   int rowRight = right - 10 - (count > visible ? 14 : 0);
+  char name[PATH_MAX+16],detail[PATH_MAX+16];
+  if(modal) {
+    modal->list.first=first;
+    if(!modal->list.initialized)fileMenuResume(&modal->list);
+    if(selected>=0 && selected<count && row(selected,name,sizeof(name),detail,sizeof(detail),context)) {
+      fileMenuClip(left+6,y-10,rowRight,bottom-line-16);
+      fileMenuFocus(&modal->list,selected,left+18,y+(selected-first)*step,rowRight-8,name);
+      fileMenuUnclip();
+    }
+  }
   for (int i = first; i < count && i < first + visible; i++) {
-    char name[PATH_MAX + 16], detail[PATH_MAX + 16];
     if (!row(i, name, sizeof(name), detail, sizeof(detail), context)) continue;
     int rowY = y + (i - first) * step;
-    if (i == selected) drawFileManagerSelection(left + 10, rowY, rowRight, line, 1);
-    fileManagerFitText(name, rowRight - left - 26, fitted, sizeof(fitted), 0);
-    drawTextWindow(left + 18, rowY, rowRight - 8, rowY + line, 14,
-                   i == selected ? ColorSelectedText : FontMainColor,
-                   ALIGN_LEFT, fitted);
+    fileMenuAction(left+18,rowY,rowRight-8,name,
+                   modal && modal->destructiveFrom>=0 && i>=modal->destructiveFrom);
   }
   drawListScrollbar(right - 16, y, y + (visible - 1) * step + line,
                      count, first, visible, 14);
@@ -648,12 +713,21 @@ static int keyboardClosestKey(int row, int center) {
   return closest;
 }
 
+static const char *keyboardLabel(int row,int key,int lowerCase,char label[2]) {
+  label[0]=keyboardRows[row][key];
+  label[1]='\0';
+  if(lowerCase && label[0]>='A' && label[0]<='Z')label[0]+='a'-'A';
+  return label[0]==' '?lunaText("Space"):label;
+}
+
 static int editBrowserText(const char *title, char *name, size_t capacity,
                            size_t maxLength, int allowEmpty) {
   int selectedRow = KEYBOARD_LETTER_ROW, selectedKey = 0;
   int selectedCenter = keyboardKeyCenter(selectedRow, selectedKey);
   int lowerCase = 0;
   char message[96] = "";
+  LunaMenuFocus keyFocus={0};
+  pollInput();
   if (maxLength >= capacity)
     maxLength = capacity - 1;
   while (1) {
@@ -670,7 +744,7 @@ static int editBrowserText(const char *title, char *name, size_t capacity,
     if(browserPageSection) {
       LunaCubePageFocus focus={.selected=-1};
       LunaCubePage page={.title=title,.sectionTitle=browserPageSection,
-          .count=-1,.libraryFooter=1};
+          .count=-1,.libraryFooter=1,.browserLayout=1};
       uiCubeHubPageDraw(&page,0,&focus);
     } else drawFileManagerModal(left, top, right, bottom, title);
     int fieldTop = top + (browserPageSection ? 12 : line + 32);
@@ -684,23 +758,26 @@ static int editBrowserText(const char *title, char *name, size_t capacity,
     int messageTop = editTop - line - 4;
     int step = (messageTop - 4 - gridTop - line) / (KEYBOARD_ROWS - 1);
     int cell = (right - left - 28) / KEYBOARD_COLUMNS;
+    int spaceX=left+14+keyboardKeyLeft(KEYBOARD_ROWS-1,0)*cell/2;
+    int spaceY=gridTop+(KEYBOARD_ROWS-1)*step;
+    gsKit_prim_sprite(gsGlobal,spaceX+1,spaceY,spaceX+KEYBOARD_SPACE_WIDTH*cell-3,spaceY+line,14,
+                      glassPresetColor(0x06,0x12,0x22,0x70));
+    int keyX=left+14+keyboardKeyLeft(selectedRow,selectedKey)*cell/2;
+    int keyWidth=keyboardKeyWidth(selectedRow,selectedKey)*cell;
+    char label[2];
+    int width=uiMenuInkWidth(keyboardLabel(selectedRow,selectedKey,lowerCase,label),keyWidth);
+    fileMenuClip(left+4,fieldTop+line+12,right-4,messageTop);
+    uiMenuRowFocusRepeat(&keyFocus,selectedRow*KEYBOARD_COLUMNS+selectedKey,0,
+                         keyX+(keyWidth-width)/2,gridTop+selectedRow*step,width,line,1);
+    fileMenuUnclip();
     for (int row = 0; row < KEYBOARD_ROWS; row++) {
       int y = gridTop + row * step;
       for (int key = 0; keyboardRows[row][key]; key++) {
         int x = left + 14 + keyboardKeyLeft(row, key) * cell / 2;
         int end = x + keyboardKeyWidth(row, key) * cell;
-        int selected = row == selectedRow && key == selectedKey;
-        char label[2] = {keyboardRows[row][key], '\0'};
-        if (lowerCase && label[0] >= 'A' && label[0] <= 'Z')
-          label[0] += 'a' - 'A';
-        if (label[0] == ' ')
-          gsKit_prim_sprite(gsGlobal, x + 1, y, end - 3, y + line, 14,
-                            glassPresetColor(0x06, 0x12, 0x22, 0x70));
-        if (selected)
-          drawFileManagerSelection(x + 1, y, end - 3, line, 1);
-        drawTextWindow(x, y, end, y + line, 15,
-                       selected ? ColorSelectedText : FontMainColor, ALIGN_CENTER,
-                       label[0] == ' ' ? lunaText("Space") : label);
+        const char *text=keyboardLabel(row,key,lowerCase,label);
+        int glyphWidth=uiMenuInkWidth(text,end-x);
+        uiMenuInkDraw(x+(end-x-glyphWidth)/2,y,end,15,text,0,LUNA_INK_LABEL,1);
       }
     }
     char fitted[128];
@@ -710,7 +787,6 @@ static int editBrowserText(const char *title, char *name, size_t capacity,
     const ButtonPrompt edit[] = {
         {ICON_CROSS, lunaText("Type")}, {ICON_SQUARE, lunaText("Space")},
         {ICON_TRIANGLE, lunaText("Delete")}, {ICON_R1, lunaText("Case")}};
-    // This editor waits for input after presenting a single frame.
     drawPromptBar(left + 14, editTop, right - 14, editTop + line, 15,
                   FooterTextColor, (PromptBar){NULL, edit, 4});
     PromptBar done = PROMPT_TWO(ICON_START, lunaText("Save"), ICON_CIRCLE, lunaText("Cancel"));
@@ -721,7 +797,8 @@ static int editBrowserText(const char *title, char *name, size_t capacity,
       drawPromptBar(left + 14, bottom - line - 12, right - 14,
                     bottom - 8, 14, FooterTextColor, done);
     presentBrowserFrame();
-    int input = waitForInput(-1);
+    // Keep the glow live without repeating character insertion or deletion.
+    int input = readInput();
     if (input & PAD_CIRCLE)
       return 0;
     if (input & PAD_START) {
@@ -867,12 +944,13 @@ static void showFileDetails(const BrowserRoot *roots, int rootCount,
   int pathTop = top + 7 * line + 44;
   int visible = (bottom - line - 24 - pathTop) / line;
   if (visible < 1) visible = 1;
+  BrowserSelector scrolling={0};
+  fileMenuResume(&scrolling);
   while (1) {
     drawFileManagerModal(left, top, right, bottom, lunaText("File details"));
     int y = top + line + 28;
     char fitted[128];
-    drawTextWindow(left + 16, y, right - 16, y + line, 14,
-                   ColorSelectedText, ALIGN_LEFT, kind);
+    uiMenuInkDraw(left+16,y,right-16,14,kind,0,LUNA_INK_HEADING,1);
     y += line + 8;
     drawTextWindow(left + 16, y, right - 16, y + line, 14,
                    HeaderTextColor, ALIGN_LEFT, lunaText("SIZE"));
@@ -900,7 +978,7 @@ static void showFileDetails(const BrowserRoot *roots, int rootCount,
     drawFileManagerModalHelp(left, right, bottom, PROMPT_TWO(
         ICON_DPAD, lunaText("Scroll path"), ICON_CIRCLE, lunaText("Back")));
     presentBrowserFrame();
-    int input = waitForInput(-1);
+    int input = fileMenuInput(&scrolling);
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) return;
     if ((input & PAD_DOWN) && scroll + visible < lines) scroll++;
     if ((input & PAD_UP) && scroll > 0) scroll--;
@@ -956,8 +1034,10 @@ static const char *fileActionLabel(int action) {
 static int chooseFileAction(const BrowserPane *pane, const CopyQueue *queue,
                             int folderMenu) {
   int page = folderMenu ? FILE_ACTION_FOLDER_MENU : 0;
-  int selected = 0, first = 0;
-  int saved[2] = {0, 0};
+  int selected = 0;
+  int saved[2] = {0, 0},savedFirst[2]={0,0};
+  BrowserSelector selector={0};
+  fileMenuResume(&selector);
   const BrowserEntry *entry = pane->root >= 0 ?
       browserPaneEntry(pane, pane->selected) : NULL;
   while (1) {
@@ -1021,40 +1101,40 @@ static int chooseFileAction(const BrowserPane *pane, const CopyQueue *queue,
     int left = keepoutArea + 10, right = gsGlobal->Width - left;
     int width = (right - left) * 3 / 5;
     int line = getFontLineHeight(), step = line + 8;
-    int maxRows = uiMenuVisibleRows((gsGlobal->Height - 48 - 2 * line - 48) / step);
+    int maxRows = uiMenuPanelRows((gsGlobal->Height - 48 - 2 * line - 48) / step);
     int rows = menu.count < maxRows ? menu.count : maxRows;
     int height = 2 * line + 48 + rows * step;
     FileManagerLayout layout = fileManagerLayout();
     int focus = pane->root < 0 ? pane->rootSelected : pane->selected;
-    int top = layout.listTop + (focus % layout.visible) * layout.rowStep - 8;
+    int top = layout.listTop + (focus-fileManagerScene.window.list.first) * layout.rowStep - 8;
     if (top + height > gsGlobal->Height - 24) top = gsGlobal->Height - 24 - height;
     if (top < 24) top = 24;
     int x = right - width - 12, bottom = top + height;
     drawFileManagerModal(x, top, x + width, bottom, title);
-    first = uiMenuFirstRow(first, rows, selected, menu.count);
+    int first = uiMenuFirstRow(selector.first, rows, selected, menu.count);
+    selector.first=first;
     int rowRight = x + width - 8 - (menu.count > rows ? 14 : 0);
+    fileMenuClip(x+4,top+line+20,rowRight,bottom-line-16);
+    fileMenuFocus(&selector,selected,x+16,top+line+30+(selected-first)*step,
+                  rowRight-20,fileActionLabel(menu.actions[selected]));
+    fileMenuUnclip();
     for (int i = first; i < menu.count && i < first + rows; i++) {
       int y = top + line + 30 + (i - first) * step;
       int action = menu.actions[i];
-      if (i == selected) drawFileManagerSelection(x + 8, y, rowRight, line, 1);
       int submenu = action == FILE_ACTION_FOLDER_MENU ||
           action == FILE_ACTION_SORT_MENU || action == FILE_ACTION_SELECTION_MENU;
-      char label[160];
-      fileManagerFitText(fileActionLabel(action), rowRight - x - 36, label, sizeof(label), 0);
-      uint64_t color = action == FILE_ACTION_DELETE || action == FILE_ACTION_DELETE_MARKED ?
-          ErrorTextColor : i == selected ? ColorSelectedText : FontMainColor;
-      drawTextWindow(x + 16, y, rowRight - 20, y + line, 14, color, ALIGN_LEFT, label);
+      fileMenuAction(x+16,y,rowRight-20,fileActionLabel(action),
+                     action==FILE_ACTION_DELETE || action==FILE_ACTION_DELETE_MARKED);
       const char *detail = submenu ? ">" :
           page == FILE_ACTION_SORT_MENU && action - FILE_ACTION_SORT_NAME == (int)pane->sort ? "*" : "";
-      drawTextWindow(rowRight - 20, y, rowRight - 6, y + line, 14,
-                     HeaderTextColor, ALIGN_RIGHT, detail);
+      uiMenuInkDraw(rowRight-20,y,rowRight-6,14,detail,1,LUNA_INK_LABEL,1);
     }
     drawListScrollbar(x + width - 14, top + line + 30,
                        top + line + 30 + rows * step, menu.count, first, rows, 14);
     drawFileManagerModalHelp(x, x + width, bottom, PROMPT_TWO(
         ICON_CROSS, lunaText("Select"), ICON_CIRCLE, lunaText("Back")));
     presentBrowserFrame();
-    int input = waitForInput(-1);
+    int input = fileMenuInput(&selector);
     if (input & PAD_TRIANGLE) return -1;
     if (input & (PAD_CIRCLE | PAD_LEFT)) {
       if (!page || (folderMenu && page == FILE_ACTION_FOLDER_MENU)) return -1;
@@ -1062,16 +1142,20 @@ static int chooseFileAction(const BrowserPane *pane, const CopyQueue *queue,
           (page == FILE_ACTION_SELECTION_MENU && saved[1] >= 0)) {
         page = FILE_ACTION_FOLDER_MENU; selected = saved[1];
       } else { page = 0; selected = saved[0]; }
-      first = 0;
-    } else if (input & PAD_UP) selected = (selected + menu.count - 1) % menu.count;
-    else if (input & PAD_DOWN) selected = (selected + 1) % menu.count;
+      selector=(BrowserSelector){.first=savedFirst[page==FILE_ACTION_FOLDER_MENU]};
+      fileMenuResume(&selector);
+    } else if (input & PAD_UP) selected = fileMenuMove(selected,menu.count,-1);
+    else if (input & PAD_DOWN) selected = fileMenuMove(selected,menu.count,1);
     else if (input & (PAD_CROSS | PAD_RIGHT)) {
       int action = menu.actions[selected];
       if (action == FILE_ACTION_FOLDER_MENU || action == FILE_ACTION_SORT_MENU ||
           action == FILE_ACTION_SELECTION_MENU) {
         if (!page) { saved[0] = selected; saved[1] = -1; }
         else if (page == FILE_ACTION_FOLDER_MENU) saved[1] = selected;
-        page = action; selected = 0; first = 0;
+        savedFirst[page==FILE_ACTION_FOLDER_MENU]=first;
+        page = action; selected = 0;
+        selector=(BrowserSelector){0};
+        fileMenuResume(&selector);
       } else if (input & PAD_CROSS) {
         return action;
       }
@@ -1081,10 +1165,9 @@ static int chooseFileAction(const BrowserPane *pane, const CopyQueue *queue,
 
 static void selectPaneEntry(BrowserPane *pane, const char *name) {
   if (!browserPaneRefresh(pane, name)) {
-    browserPaneDestroy(pane);
-    pane->root = -1;
+    fileMenuRoots(&fileManagerScene.window,pane);
     pane->selected = 0;
-  }
+  } else fileMenuSwitch(&fileManagerScene.window,fileManagerScene.window.list.first);
 }
 
 static void renamePaneEntry(BrowserPane *pane, const BrowserRoot *roots,
@@ -1169,15 +1252,6 @@ static void drawFileManagerPane(int x1, int y1, int x2, int y2, int active) {
                     glassPresetColor(0x08, 0x19, 0x2C, active ? 0x38 : 0x24));
   gsKit_prim_sprite(gsGlobal, x1, y1, x2, y1 + 1, 4,
                     glassPresetColor(0x78, 0x9A, 0xB0, 0x30));
-}
-
-static void drawFileManagerSelection(int x1, int y, int x2,
-                                     int lineHeight, int active) {
-  gsKit_prim_sprite(gsGlobal, x1, y - 3, x2, y + lineHeight + 3, 4,
-                    glassPresetColor(0x26, 0x61, 0x88, active ? 0x60 : 0x24));
-  if (active)
-    gsKit_prim_sprite(gsGlobal, x1, y - 3, x1 + 2, y + lineHeight + 3, 5,
-                      glassPresetColor(0xA0, 0xDA, 0xF0, 0x78));
 }
 
 static void drawFileManagerItemIcon(int x, int y, int root, int directory,
@@ -1295,6 +1369,17 @@ static int fileManagerTrayWidth(int target) {
   return width;
 }
 
+static int fileManagerDetail(const BrowserEntry *entry,char *detail,size_t size,int available) {
+  detail[0]='\0';
+  if(!entry)snprintf(detail,size,"%s",lunaText("Drive"));
+  else if(!entry->isDirectory && entry->hasSize)
+    snprintf(detail,size,entry->size>=1048576?"%llu MB":"%llu KB",
+             (unsigned long long)(entry->size>=1048576?entry->size/1048576:(entry->size+1023)/1024));
+  int width=detail[0]?(int)getLineWidth(detail)+10:0;
+  if(width>available/3){detail[0]='\0';return 0;}
+  return width;
+}
+
 static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
                                  const BrowserPane *browser, const CopyQueue *queue,
                                  int trayCollapsed, const char *status, PromptBar footer,
@@ -1309,12 +1394,13 @@ static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
   int x1 = left + 10;
   int x2 = browserRight - 10 - (total > layout.visible ? 14 : 0);
   int selected = browser->root < 0 ? browser->rootSelected : browser->selected;
-  int first = selected / layout.visible * layout.visible;
+  BrowserSelector *selector=&fileManagerScene.window.list;
+  int first=uiMenuFirstRow(selector->first,layout.visible,selected,total);
+  selector->first=first;
   char text[PATH_MAX + 160], fitted[PATH_MAX + 160], summary[128];
   gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
   drawBrowserSheet(1);
-  drawTextWindow(left, headerHeight - line, right, headerHeight + 2,
-                 0, HeaderTextColor, ALIGN_HCENTER, lunaText("File Explorer"));
+  fileMenuHeading(left,headerHeight-line,right,lunaText("File Explorer"));
   drawFileManagerPane(left, layout.paneTop, browserRight, layout.paneBottom, 1);
   // A quiet parent trail and a stronger current folder form one location header.
   const char *folder = lunaText("Drives");
@@ -1347,43 +1433,33 @@ static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
     fileManagerFitText(current, x2 - x1, fitted, sizeof(fitted), 0);
     folder = fitted;
   }
-  drawTextWindow(x1 + 4, layout.paneTop + line + 6, x2 - 4,
-                 layout.paneTop + 2 * line + 6, 5,
-                 FontMainColor, ALIGN_LEFT, folder);
+  uiMenuInkDraw(x1+4,layout.paneTop+line+6,x2-4,5,folder,0,LUNA_INK_HEADING,1);
   gsKit_prim_sprite(gsGlobal, x1, layout.listTop - 3, browserRight - 10,
                     layout.listTop - 2, 4,
                     glassPresetColor(0x78, 0x9A, 0xB0, 0x24));
+  int isRoot=browser->root<0;
+  int nameLeft=x1+(isRoot?23:43);
+  char detail[48];
+  if(selected>=0 && selected<total) {
+    const BrowserEntry *item=isRoot?NULL:browserPaneEntry(browser,selected);
+    int width=fileManagerDetail(item,detail,sizeof(detail),x2-nameLeft);
+    fileMenuClip(x1,layout.listTop-2,x2,layout.listBottom);
+    fileMenuFocus(selector,selected,nameLeft,layout.listTop+(selected-first)*layout.rowStep,
+                  x2-width-4,isRoot?roots[selected].label:item->name);
+    fileMenuUnclip();
+  } else selector->pageFocus.menuFocus=(LunaMenuFocus){0};
   for (int index = first; index < total && index < first + layout.visible; index++) {
-    char name[PATH_MAX + 16], detail[48] = "";
     int y = layout.listTop + (index - first) * layout.rowStep;
-    int isRoot = browser->root < 0, directory = 0, marked = 0;
-    if (isRoot) {
-      snprintf(name, sizeof(name), "%s", roots[index].label);
-      snprintf(detail, sizeof(detail), "%s", lunaText("Drive"));
-    } else {
-      const BrowserEntry *entry = browserPaneEntry(browser, index);
-      directory = entry->isDirectory;
+    const BrowserEntry *entry=isRoot?NULL:browserPaneEntry(browser,index);
+    if (!isRoot) {
       char path[PATH_MAX + 1];
-      marked = joinPath(path, sizeof(path), browser->path, entry->name) &&
+      int marked = joinPath(path, sizeof(path), browser->path, entry->name) &&
                queueFind(queue, path) >= 0;
-      snprintf(name, sizeof(name), "%s", entry->name);
-      if (!directory && entry->hasSize)
-        snprintf(detail, sizeof(detail), entry->size >= 1048576 ? "%llu MB" : "%llu KB",
-                 (unsigned long long)(entry->size >= 1048576 ?
-                   entry->size / 1048576 : (entry->size + 1023) / 1024));
+      if(marked || index==selected)drawFileManagerMark(x1,y+(line-12)/2,marked);
     }
-    if (index == selected)
-      drawFileManagerSelection(x1 - 4, y, x2 + 4, line, 1);
-    if (!isRoot && (marked || index == selected))
-      drawFileManagerMark(x1, y + (line - 12) / 2, marked);
-    drawFileManagerItemIcon(x1 + (isRoot ? 0 : 20), y, isRoot, directory, index == selected);
-    int nameLeft = x1 + (isRoot ? 23 : 43);
-    int detailWidth = detail[0] ? (int)getLineWidth(detail) + 10 : 0;
-    if (detailWidth > (x2 - nameLeft) / 3) { detail[0] = '\0'; detailWidth = 0; }
-    fileManagerFitText(name, x2 - nameLeft - detailWidth - 4, fitted, sizeof(fitted), 0);
-    drawTextWindow(nameLeft, y, x2 - detailWidth - 4, y + line, 5,
-                   index == selected ? ColorSelectedText : FontMainColor,
-                   ALIGN_LEFT, fitted);
+    drawFileManagerItemIcon(x1+(isRoot?0:20),y,isRoot,entry && entry->isDirectory,index==selected);
+    int detailWidth=fileManagerDetail(entry,detail,sizeof(detail),x2-nameLeft);
+    uiMenuInkDraw(nameLeft,y,x2-detailWidth-4,5,isRoot?roots[index].label:entry->name,0,LUNA_INK_LABEL,1);
     if (detail[0])
       drawTextWindow(x2 - detailWidth, y, x2, y + line, 5,
                      HeaderTextColor, ALIGN_RIGHT, detail);
@@ -1399,8 +1475,7 @@ static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
     // Avoid squeezing text while the drawer is entering or leaving.
     if (trayWidth >= target && trayWidth >= 90 && queue->count) {
       int tx1 = trayLeft + 10, tx2 = right - 10, y = layout.paneTop + 8;
-      fileManagerFitText(lunaText("Selected items"), tx2 - tx1, fitted, sizeof(fitted), 0);
-      drawTextWindow(tx1, y, tx2, y + line, 5, FontMainColor, ALIGN_LEFT, fitted);
+      uiMenuInkDraw(tx1,y,tx2,5,lunaText("Selected items"),0,LUNA_INK_HEADING,1);
       y += line + 5;
       fileManagerFitText(fileManagerScene.move && *fileManagerScene.move ?
           lunaText("Ready to move") : lunaText("Ready to copy"), tx2 - tx1, fitted, sizeof(fitted), 0);
@@ -1459,9 +1534,11 @@ static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
     int y = gsGlobal->Height - footerHeight - 5;
     gsKit_prim_sprite(gsGlobal, left + 8, y, right - 8, y + 3, 5,
                       glassPresetColor(0x28, 0x38, 0x50, 0x60));
-    if (filled > 0)
+    if (filled > 0) {
+      const float *accent=uiMenuAccentRGB(0);
       gsKit_prim_sprite(gsGlobal, left + 8, y, left + 8 + filled, y + 3, 5,
-                        glassPresetColor(0x7C, 0xD8, 0xF0, 0x70));
+                        GS_SETREG_RGBA((int)(accent[0]*255),(int)(accent[1]*255),(int)(accent[2]*255),0x70));
+    }
   }
   drawFileManagerFooter(left, right, footer);
 }
@@ -1884,28 +1961,33 @@ static int chooseConflict(const char *name, int samePath,
                            int existingDirectory) {
   int selected = 0;
   int count = samePath ? 2 : 3;
+  FileModal modal={.destructiveFrom=2};
   while (1) {
     drawFileManagerList(lunaText("Name conflict"), name,
         lunaText("The destination already contains this name."),
-        count, selected, NULL, conflictRow, NULL,
+        count, selected, &modal, conflictRow, NULL,
         PROMPT_TWO(ICON_CROSS, lunaText("Choose"), ICON_CIRCLE, lunaText("Cancel")));
-    int input = waitForInput(-1);
+    int input = fileMenuInput(&modal.list);
     if (input & (PAD_CIRCLE | PAD_TRIANGLE))
       return -1;
     if (input & PAD_UP)
-      selected = (selected + count - 1) % count;
+      selected = fileMenuMove(selected,count,-1);
     else if (input & PAD_DOWN)
-      selected = (selected + 1) % count;
+      selected = fileMenuMove(selected,count,1);
     else if (input & PAD_CROSS) {
       if (selected != 2)
         return selected;
-      drawFileManagerList(lunaText("Confirm Replace"), name,
-          existingDirectory ? lunaText("The existing folder and its contents will be removed.") :
-                              lunaText("The existing file will be removed."),
-          1, 0, NULL, replaceConfirmRow, NULL,
-          PROMPT_TWO(ICON_CROSS, lunaText("Replace"), ICON_CIRCLE, lunaText("Cancel")));
-      return (waitForInput(PAD_CROSS | PAD_CIRCLE | PAD_TRIANGLE) & PAD_CROSS) ?
-             2 : -1;
+      FileModal confirm={.destructiveFrom=0};
+      for(;;) {
+        drawFileManagerList(lunaText("Confirm Replace"), name,
+            existingDirectory ? lunaText("The existing folder and its contents will be removed.") :
+                                lunaText("The existing file will be removed."),
+            1, 0, &confirm, replaceConfirmRow, NULL,
+            PROMPT_TWO(ICON_CROSS, lunaText("Replace"), ICON_CIRCLE, lunaText("Cancel")));
+        int pressed=fileMenuInput(&confirm.list);
+        if(pressed&(PAD_CIRCLE|PAD_TRIANGLE))return -1;
+        if(pressed&PAD_CROSS)return 2;
+      }
     }
   }
 }
@@ -1952,8 +2034,7 @@ static void drawTransferReview(const BrowserRoot *roots, int rootCount,
   y += line + 6;
   snprintf(text, sizeof(text), "%s", roots[browser->root].label);
   fileManagerFitText(text, right - left - 32, fitted, sizeof(fitted), 0);
-  drawTextWindow(left + 16, y, right - 16, y + line, 14,
-                 ColorSelectedText, ALIGN_LEFT, fitted);
+  uiMenuInkDraw(left+16,y,right-16,14,fitted,0,LUNA_INK_HEADING,1);
   y += line + 4;
   const char *relative = browser->path + strlen(roots[browser->root].path);
   while (*relative == '/') relative++;
@@ -2146,17 +2227,18 @@ static int queueRow(int index, char *name, size_t nameSize,
 }
 
 static void reviewQueue(CopyQueue *queue) {
-  int selected = 0, first = 0;
+  int selected = 0;
+  FileModal modal={.destructiveFrom=-1};
   while (queue->count > 0) {
     char status[96];
     snprintf(status, sizeof(status), lunaText("%d items queued. Square removes the highlighted mark."), queue->count);
     drawFileManagerList(lunaText("Review tray"), queue->items[selected].path,
-        status, queue->count, selected, &first, queueRow, queue,
+        status, queue->count, selected, &modal, queueRow, queue,
         PROMPT_TWO(ICON_SQUARE, lunaText("Unmark"), ICON_CIRCLE, lunaText("Back")));
-    int input = waitForInput(-1);
+    int input = fileMenuInput(&modal.list);
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) return;
-    if (input & PAD_UP) selected = (selected + queue->count - 1) % queue->count;
-    else if (input & PAD_DOWN) selected = (selected + 1) % queue->count;
+    if (input & PAD_UP) selected = fileMenuMove(selected,queue->count,-1);
+    else if (input & PAD_DOWN) selected = fileMenuMove(selected,queue->count,1);
     else if (input & PAD_SQUARE) {
       queueRemove(queue, selected);
       if (selected >= queue->count) selected = queue->count - 1;
@@ -2251,16 +2333,17 @@ static void deleteItems(const BrowserRoot *roots, int rootCount,
         markEntry(browser, &single, browser->selected, 0) != 1) return;
   }
   if (!items->count) return;
-  int selected = 0, first = 0, confirmed = 0;
+  int selected = 0, confirmed = 0;
+  FileModal modal={.destructiveFrom=0};
   while (1) {
     snprintf(status, statusSize, lunaText("Permanently delete %d items? This cannot be undone."), items->count);
     drawFileManagerList(lunaText("Delete items"), items->items[selected].path,
-        status, items->count, selected, &first, queueRow, items,
+        status, items->count, selected, &modal, queueRow, items,
         PROMPT_TWO(ICON_CROSS, lunaText("Delete permanently"), ICON_CIRCLE, lunaText("Cancel")));
-    int input = waitForInput(-1);
+    int input = fileMenuInput(&modal.list);
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) break;
-    if (input & PAD_UP) selected = (selected + items->count - 1) % items->count;
-    else if (input & PAD_DOWN) selected = (selected + 1) % items->count;
+    if (input & PAD_UP) selected = fileMenuMove(selected,items->count,-1);
+    else if (input & PAD_DOWN) selected = fileMenuMove(selected,items->count,1);
     else if (input & PAD_CROSS) { confirmed = 1; break; }
   }
   if (!confirmed) {
@@ -2347,12 +2430,13 @@ static void viewTextFile(const char *path, char *status, size_t statusSize) {
   int visible = (bottom - top) / lineHeight;
   if (visible < 1) visible = 1;
   int first = 0;
+  BrowserSelector scrolling={0};
+  fileMenuResume(&scrolling);
   while (1) {
     char position[120];
     gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
     drawBrowserSheet(1);
-    drawTextWindow(left, 22, right, 50, 0, HeaderTextColor,
-                   ALIGN_HCENTER, lunaText("Text viewer"));
+    fileMenuHeading(left,22,right,lunaText("Text viewer"));
     drawTextWindow(left + 8, 73, right - 8, 100, 0, HeaderTextColor,
                    ALIGN_LEFT, path);
     for (int row = 0; row < visible && (uint32_t)(first + row) < file.rowCount; row++) {
@@ -2372,7 +2456,7 @@ static void viewTextFile(const char *path, char *status, size_t statusSize) {
     drawMenuPromptBar(&fileFooterTransitions[3],left + 8, gsGlobal->Height - footerHeight, right - 8,
         gsGlobal->Height - 8, 0, FooterTextColor, (PromptBar){NULL, controls, 4},1);
     presentBrowserFrame();
-    int input = readInput();
+    int input = fileMenuInput(&scrolling);
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) break;
     if (input & PAD_UP) first--;
     else if (input & PAD_DOWN) first++;
@@ -2424,18 +2508,17 @@ static void uiFileManagerLoop(void) {
   fileManagerScene.trayCollapsed = &trayCollapsed;
   fileManagerScene.move = &queuedMove;
   memset(&fileManagerTray, 0, sizeof(fileManagerTray));
-  int previousHeld = pollInput();
+  FileMenuWindow *window=&fileManagerScene.window;
+  fileMenuSwitch(window,0);
   char status[160];
   status[0] = '\0';
   while (1) {
     BrowserPane *pane = browser;
-    if (pane->root >= 0) browserPaneStep(pane);
+    if (pane->root >= 0) fileMenuStep(window,pane);
     if (!strcmp(status, lunaText("Loading details for sorting; folders first.")) &&
         !pane->scanning && pane->metadataNext > pane->count) status[0] = '\0';
     drawFileManagerFrame(roots, rootCount, browser, &queue, trayCollapsed, status, (PromptBar){0}, -1);
-    int held = pollInput();
-    int input = held & ~previousHeld;
-    previousHeld = held;
+    int input=fileMenuInput(&window->list);
     if (input & (PAD_UP | PAD_DOWN | PAD_CIRCLE)) status[0] = '\0';
     if ((input & PAD_CIRCLE) && pane->root < 0) break;
     if (!queue.count) queuedMove = 0;
@@ -2444,8 +2527,7 @@ static void uiFileManagerLoop(void) {
       continue;
     }
     if (input & PAD_L1) {
-      browserPaneDestroy(pane);
-      pane->root = -1;
+      fileMenuRoots(window,pane);
       status[0] = '\0';
       continue;
     }
@@ -2456,7 +2538,7 @@ static void uiFileManagerLoop(void) {
         if (markEntry(pane, &single, pane->selected, 0) == 1) {
           if (!confirmTrayReplacement(&queue, single.items[0].path)) {
             queueClear(&single);
-            previousHeld = pollInput();
+            fileMenuResume(&window->list);
             continue;
           }
           queueClear(&queue);
@@ -2495,15 +2577,19 @@ static void uiFileManagerLoop(void) {
       else if (action == FILE_ACTION_REFRESH) {
         if (!browserPaneRefresh(pane, NULL))
           snprintf(status, sizeof(status), "%s", lunaText("Could not open this folder."));
+        else fileMenuSwitch(window,window->list.first);
       } else if (action == FILE_ACTION_FILTER) {
         char filter[BROWSER_FILTER_MAX + 1];
         snprintf(filter, sizeof(filter), "%s", pane->filter);
         if (editBrowserText(lunaText("Filter names"), filter, sizeof(filter), BROWSER_FILTER_MAX, 1)) {
           browserPaneFilter(pane, filter);
+          fileMenuSwitch(window,0);
           status[0] = '\0';
         }
-      } else if (action == FILE_ACTION_CLEAR_FILTER) browserPaneFilter(pane, "");
-      else if (action >= FILE_ACTION_SORT_NAME && action <= FILE_ACTION_SORT_DATE) {
+      } else if (action == FILE_ACTION_CLEAR_FILTER) {
+        browserPaneFilter(pane,"");
+        fileMenuSwitch(window,0);
+      } else if (action >= FILE_ACTION_SORT_NAME && action <= FILE_ACTION_SORT_DATE) {
         browserPaneSort(pane, (BrowserSort)(action - FILE_ACTION_SORT_NAME));
         snprintf(status, sizeof(status), "%s", action == FILE_ACTION_SORT_NAME ?
             lunaText("Sorted by name; folders first.") :
@@ -2511,46 +2597,39 @@ static void uiFileManagerLoop(void) {
       } else if (action == FILE_ACTION_MARK_ALL || action == FILE_ACTION_INVERT) {
         markListed(pane, &queue, action == FILE_ACTION_INVERT, status, sizeof(status));
       }
-      previousHeld = pollInput();
+      fileMenuResume(&window->list);
       if (action != FILE_ACTION_OPEN) continue;
       input = PAD_CROSS;
     }
     if (input & PAD_CIRCLE) {
       if (pane->root >= 0) {
         if (!strcmp(pane->path, roots[pane->root].path)) {
-          browserPaneDestroy(pane);
-          pane->root = -1;
-        } else if (!browserPaneUp(pane, roots[pane->root].path))
+          fileMenuRoots(window,pane);
+        } else if (!fileMenuUp(window,pane,roots[pane->root].path))
           snprintf(status, sizeof(status), "%s", lunaText("Could not open this folder."));
       }
     } else if (input & (PAD_UP | PAD_DOWN)) {
       int total = pane->root < 0 ? rootCount : pane->visibleCount;
       int *focus = pane->root < 0 ? &pane->rootSelected : &pane->selected;
-      if (total > 0) {
-        if (held & PAD_L2) {
-          *focus += (input & PAD_UP ? -1 : 1) * fileManagerLayout().visible;
-          if (*focus < 0) *focus = 0;
-          if (*focus >= total) *focus = total - 1;
-        } else *focus = (*focus + (input & PAD_UP ? total - 1 : 1)) % total;
-      }
+      int step=window->list.held&PAD_L2?fileManagerLayout().visible:1;
+      *focus=fileMenuMove(*focus,total,input&PAD_UP?-step:step);
+      window->restore=0;
       pane->restoreName[0] = '\0';
     } else if (input & PAD_CROSS) {
       if (pane->root < 0 && rootCount > 0) {
-        int root = pane->rootSelected;
-        if (browserPaneOpen(pane, roots[root].path)) {
-          pane->root = root;
+        if (fileMenuOpen(window,pane,roots)) {
           status[0] = '\0';
         } else snprintf(status, sizeof(status), "%s", lunaText("Could not open this device."));
       } else {
         BrowserEntry *entry = browserPaneEntry(pane, pane->selected);
         if (entry && entry->isDirectory) {
-          if (!browserPaneEnter(pane, entry->name))
+          if (!fileMenuEnter(window,pane,entry->name))
             snprintf(status, sizeof(status), "%s", lunaText("Could not open this folder."));
           else status[0] = '\0';
         } else if (entry) {
           if (lunaFileKind(entry->name) == LUNA_FILE_OTHER) showFileDetails(roots, rootCount, pane, 0);
           else openPaneFile(pane, 0, status, sizeof(status));
-          previousHeld = pollInput();
+          fileMenuResume(&window->list);
         }
       }
     } else if (input & PAD_SQUARE) {
@@ -2572,11 +2651,11 @@ static void uiFileManagerLoop(void) {
         queueClear(&queue);
         snprintf(status, sizeof(status), "%s", lunaText("Tray cleared."));
       } else snprintf(status, sizeof(status), "%s", lunaText("Queue kept."));
-      previousHeld = pollInput();
+      fileMenuResume(&window->list);
     } else if (input & PAD_START) {
       runCopyQueue(roots, rootCount, browser, &queue, trayCollapsed,
                    queuedMove, status, sizeof(status));
-      previousHeld = pollInput();
+      fileMenuResume(&window->list);
     }
   }
   memset(&fileManagerScene, 0, sizeof(fileManagerScene));
@@ -2674,15 +2753,15 @@ static int storageRow(int index, char *name, size_t nameSize,
 typedef struct {
   StorageSettings settings;
   char status[160];
-  int selected;
-  BrowserSelector selector;
+  int selected, first;
+  LunaMenuFocus focus;
 } StorageEditor;
 
 static void storageSubmenuBegin(void *context) {
   StorageEditor *editor = context;
   editor->settings = STORAGE_SETTINGS;
-  editor->selected = 0;
-  editor->selector = (BrowserSelector){.selected = -1};
+  editor->selected = editor->first = 0;
+  editor->focus = (LunaMenuFocus){0};
   snprintf(editor->status, sizeof(editor->status), "%s",
            lunaText("Select a source to enable or disable it."));
 }
@@ -2699,47 +2778,51 @@ static void storageSubmenuDraw(void *context, float opacity) {
   int left = storageX(32), right = storageX(506);
   int line = getFontLineHeight(), step = line + line / 3;
   int top = storageY(127), bottom = storageY(370);
-  int visible = uiMenuVisibleRows(1 + (bottom - top - line) / step);
+  int visible = uiMenuPanelRows(1 + (bottom - top - line) / step);
   int rows = storageRowCount(&editor->settings);
-  int first = uiMenuFirstRow(editor->selector.first, visible, editor->selected, rows);
+  int first = uiMenuFirstRow(editor->first, visible, editor->selected, rows);
+  editor->first = first;
   uint64_t ink = storageInk(HeaderTextColor, opacity);
-  uint64_t bright = storageInk(GS_SETREG_RGBA(0xF0, 0xFA, 0xFF, 0x80), opacity);
-  drawTextWindow(left, storageY(22), right, storageY(22) + line, 6, ink,
-                 ALIGN_LEFT, lunaText("System Configuration"));
-  drawTextWindow(left, storageY(50), right, storageY(50) + line, 6,
-                 storageInk(GS_SETREG_RGBA(255, 255, 255, 128), opacity),
-                 ALIGN_LEFT, lunaText("Storage Devices"));
+  uiMenuPageTitle("System Configuration", "Storage Devices", opacity);
   /* The expanded crystal supplies the pane's glass and rim. */
   gsKit_prim_sprite(gsGlobal,storageX(22),storageY(99),storageX(518),storageY(383),5,
       glassPresetColor(5,13,34,(int)(48*opacity)));
   drawTextWindow(left, storageY(100), right, storageY(100) + line, 6, ink,
                  ALIGN_LEFT, lunaText("Choose devices for your library."));
-  int focusY = browserSelectorY(&editor->selector, editor->selected, first,
-                                top + (editor->selected - first) * step);
-  uiCubeSubmenuFocusDraw(left-4,focusY-1,right-10,focusY+line+2,opacity);
+  char name[PATH_MAX+3],detail[96];
+  int content=right-left-16;
   int detailWidth=0,maxLabel=0;
   for(int index=first;index<rows&&index<first+visible;index++) {
-    char name[PATH_MAX+3],detail[32];
     storageRow(index,name,sizeof(name),detail,sizeof(detail),&editor->settings);
-    int width=(int)ceilf(getLineDrawWidth(name));if(width>maxLabel)maxLabel=width;
-    width=(int)ceilf(getLineDrawWidth(detail));if(width>detailWidth)detailWidth=width;
+    int width=uiMenuInkWidth(name,content);if(width>maxLabel)maxLabel=width;
+    width=uiMenuInkWidth(detail,content);if(width>detailWidth)detailWidth=width;
   }
-  int content=right-left-16;
   int maximum=content-maxLabel-16;if(maximum<content/2)maximum=content/2;
   if(detailWidth>maximum)detailWidth=maximum;
   int detailLeft=right-12-detailWidth;
+  int nameRight=detailWidth?detailLeft-16:right-12;
+  int focusY=top+(editor->selected-first)*step;
+  storageRow(editor->selected,name,sizeof(name),detail,sizeof(detail),&editor->settings);
+  int width=uiMenuInkWidth(name,nameRight-left-4);
+  gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(storageX(22),detailLeft-1,storageY(100)+line,storageY(383)-1));
+  uiMenuRowFocus(&editor->focus,editor->selected,left+4,focusY,width,line,opacity);
+  gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(0,gsGlobal->Width-1,0,gsGlobal->Height-1));
   for (int index = first; index < rows && index < first + visible; index++) {
-    char name[PATH_MAX + 3], detail[32];
     storageRow(index, name, sizeof(name), detail, sizeof(detail), &editor->settings);
-    int nameRight = detailWidth ? detailLeft-16 : right-12;
     int y = top + (index - first) * step;
-    uint64_t color = index == editor->selected ? bright : ink;
-    uiCubeMenuTextDraw(left+4,y,nameRight,7,color,name,0);
-    if(detail[0])uiCubeMenuTextDraw(detailLeft,y,right-12,7,color,detail,1);
+    uiMenuInkDraw(left+4,y,nameRight,7,name,0,LUNA_INK_LABEL,opacity);
+    if (!detail[0]) continue;
+    // The source itself can still be toggled when its scan is disabled.
+    int source=storageSourceForRow(storageRowId(&editor->settings,index));
+    ModeType mode=source>=0?storageSourceMode(source):MODE_NONE;
+    int disabled=mode && !(editor->settings.enabled & mode);
+    if (source>=0 && !disabled && (STORAGE_SETTINGS.enabled & mode) &&
+        (STORAGE_STATUS[source].error || STORAGE_STATUS[source].incomplete))
+      uiCubeMenuTextDraw(detailLeft,y,right-12,7,storageInk(ErrorTextColor,opacity),detail,1);
+    else uiMenuInkDraw(detailLeft,y,right-12,7,detail,1,disabled?LUNA_INK_DISABLED:LUNA_INK_LABEL,opacity);
   }
-  if (opacity >= .999f)
-    drawListScrollbar(right - 6, top, top + (visible - 1) * step + line,
-                       rows, first, visible, 7);
+  drawListScrollbarFade(right - 6, top, top + (visible - 1) * step + line,
+                         rows, first, visible, 7, opacity);
   int row = storageRowId(&editor->settings, editor->selected);
   const char *help = editor->status;
   if (row == STORAGE_MMCE_MODE_ROW && storageCardConflict(&editor->settings))
@@ -2802,11 +2885,16 @@ static int storageApply(StorageEditor *editor) {
   }
   if (storageNeedsRestart(settings)) {
     BrowserSelector confirmSelector = {.selected = -1};
-    drawBrowserFrameSelected(lunaText("Restart storage drivers"), lunaText("Apply changes"),
-                     lunaText("LUNA will reopen the library after restarting its drivers."),
-                     PROMPT_TWO(ICON_CROSS, lunaText("Apply"), ICON_CIRCLE, lunaText("Cancel")),
-                     rows, editor->selected, storageRow, settings, &confirmSelector);
-    if (!(waitForInput(PAD_CROSS | PAD_CIRCLE) & PAD_CROSS)) return LUNA_CUBE_SUBMENU_STAY;
+    fileMenuResume(&confirmSelector);
+    for (;;) {
+      drawBrowserFrameSelected(lunaText("Restart storage drivers"), lunaText("Apply changes"),
+                        lunaText("LUNA will reopen the library after restarting its drivers."),
+                        PROMPT_TWO(ICON_CROSS, lunaText("Apply"), ICON_CIRCLE, lunaText("Cancel")),
+                        rows, editor->selected, storageRow, settings, &confirmSelector);
+      int input=fileMenuInput(&confirmSelector);
+      if (input & PAD_CROSS) break;
+      if (input & PAD_CIRCLE) return LUNA_CUBE_SUBMENU_STAY;
+    }
   }
   if (storageSave(settings)) {
     snprintf(status, sizeof(editor->status), lunaText("Could not save storage.cfg beside LUNA. Changes were not applied."));
@@ -2836,9 +2924,11 @@ static int storageSubmenuInput(void *context, int input) {
     if (choice == 1) return LUNA_CUBE_SUBMENU_BACK;
     return LUNA_CUBE_SUBMENU_STAY;
   }
-  if (input & PAD_UP) selected = (selected + rows - 1) % rows;
-  else if (input & PAD_DOWN) selected = (selected + 1) % rows;
-  else if ((input & (PAD_CROSS | PAD_LEFT | PAD_RIGHT)) &&
+  if (input & PAD_UP) {
+    if (selected > 0) selected--;
+  } else if (input & PAD_DOWN) {
+    if (selected + 1 < rows) selected++;
+  } else if ((input & (PAD_CROSS | PAD_LEFT | PAD_RIGHT)) &&
            row >= STORAGE_MMCE_MODE_ROW && row <= STORAGE_MMCE_CHANNEL_ROW) {
     int delta = (input & PAD_LEFT) ? -1 : 1;
     if (row == STORAGE_MMCE_MODE_ROW) {
@@ -2948,7 +3038,8 @@ static int igrReturnSubmenuInput(void *context, int input) {
   IgrReturnEditor *editor = context;
   if (input & (PAD_CIRCLE | PAD_TRIANGLE | PAD_START))
     return LUNA_CUBE_SUBMENU_BACK;
-  if (input & (PAD_UP | PAD_DOWN)) editor->selected ^= 1;
+  if (input & PAD_UP) editor->selected = 0;
+  else if (input & PAD_DOWN) editor->selected = 1;
   else if (input & PAD_CROSS) {
     char path[LUNA_IGR_PATH_SIZE] = "";
     if (!editor->selected) {
@@ -3004,7 +3095,7 @@ static int uiSystemSettingsLoop(int hasLibrary, Target *target) {
   IgrReturnEditor igrReturn = {0};
   const LunaCubeSubmenu submenus[LUNA_SETTINGS_SUBMENU_COUNT] = {
     {.context=&vmc,.begin=vmcSubmenuBegin,.draw=vmcSubmenuDraw,
-     .input=vmcSubmenuInput,.end=vmcSubmenuEnd},
+     .input=vmcSubmenuInput,.end=vmcCardArtRelease,.paneWidth=296},
     {.context=&storage,.begin=storageSubmenuBegin,.draw=storageSubmenuDraw,
      .input=storageSubmenuInput},
     uiDisplaySubmenu(),
@@ -3046,6 +3137,8 @@ int uiMainMenuLoop(int hasLibrary, Target *target) {
   }
   LunaAppearance appearance;
   loadAppearance(target,&appearance);
+  uiMenuAccentSet((LunaMenuAccent)appearance.menuAccent);
+  if(!hasLibrary)setUIFont((UIFont)appearance.font);
   uiCubeMenuSetAppearance(&appearance.menuCubes);
   lunaAnimationApply(&appearance.animations,uiNowMs());
   lunaSpaceSetSpeed(appearance.spaceSpeed);

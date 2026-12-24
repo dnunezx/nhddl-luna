@@ -1,5 +1,6 @@
 #include "cube_glass.inc"
 #include "cube_crystal.inc"
+#include "settings_focus.inc"
 static MenuPromptTransition cubeFooterTransition;
 static MenuPromptSnapshot cubeFooterDesired;
 static int cubeFooterCollect;
@@ -107,37 +108,52 @@ void uiCubeSubmenuFocusDraw(int left,int top,int right,int bottom,float opacity)
       cubeColor(200,200,200,opacity*.75f):glassPresetColor(112,208,255,(int)(96*opacity));
   gsKit_prim_sprite(gsGlobal,left,top,left+2,bottom,7,accent);
 }
+static float cubeListVisibility(const CubeMenu *m,int row) {
+  float slot=row-m->scroll;
+  return cubeClamp(fminf(slot+1,m->itemCount-slot));
+}
+#include "settings_labels.inc"
+
+static void cubePageFooter(const LunaCubePage *page,int selected,float opacity) {
+  const char *description=page->description&&page->count>0?
+      page->description(page->context,selected):page->status;
+  uiCubeMenuHelpDraw((int)cubeSX(32),(int)cubeSX(608),cubeTextFade(HeaderTextColor,opacity),
+                     lunaText(description));
+  if(!page->libraryFooter) {
+    ButtonPrompt prompts[]={{ICON_CROSS,lunaText(page->adjust?"Change":page->value?"Select":"Open")},
+        {ICON_CIRCLE,lunaText("Back")}};
+    uiCubeSubmenuFooterDraw(&(PromptBar){NULL,prompts,2},opacity);
+  }
+}
+
+static const char *cubeRowText(const LunaCubePage *page,const char *text) {
+  return page->browserLayout?text:lunaText(text);
+}
+
 void uiCubeSubmenuPageDraw(const LunaCubePage *page,int selected,
                           LunaCubePageFocus *focus,float opacity) {
+  if(page->menuAccents)uiMenuTextPage(1);
+  if(page->menuAccents && interfaceMenuDraw(page,selected,focus,opacity)) {
+    cubePageFooter(page,selected,opacity);
+    return;
+  }
   int left=(int)cubeSX(32),right=(int)cubeSX(506),line=getFontLineHeight();
   int rowHeight=page->stackedValues?2*line:line;
   int step=rowHeight+line/3;
   int top=(int)cubeSY(127),bottom=(int)cubeSY(page->listBottom>0?page->listBottom:370);
   int tabTop=top;
   if(page->tabs && page->tabCount>0)top+=line+line/3+6;
-  int visible=uiMenuVisibleRows(1+(bottom-top-rowHeight)/step);
-  int first=uiMenuFirstRow(focus->selected<0?0:focus->first,visible,selected,page->count);
+  int capacity=1+(bottom-top-rowHeight)/step;
+  int visible=uiMenuPanelRows(capacity);
+  int previous=page->firstRow?*page->firstRow:(focus->selected<0?0:focus->first);
+  int first=uiMenuFirstRow(previous,visible,selected,page->count);
+  if(page->firstRow)*page->firstRow=first;
   int y=top+(selected-first)*step;
-  uint32_t now=uiNowMs();
-  unsigned duration=focus->glideMs>0?(unsigned)focus->glideMs:110;
-  float progress=cubeClamp(lunaAnimationElapsed(LUNA_ANIM_MENU_MOVE,now-focus->startMs)/(float)duration);
-  if(focus->selected<0||focus->first!=first) {
-    focus->fromY=focus->toY=y*256;focus->selected=selected;focus->first=first;
-  } else if(focus->selected!=selected) {
-    focus->fromY+=(int)((focus->toY-focus->fromY)*
-        lunaNavEase((int)(progress*1000)))/1000;
-    focus->toY=y*256;focus->startMs=now;focus->selected=selected;progress=lunaAnimationInstant(LUNA_ANIM_MENU_MOVE)?1:0;
-  }
-  int focusY=(focus->fromY+(focus->toY-focus->fromY)*
-      lunaNavEase((int)(progress*1000))/1000)/256;
   uint64_t ink=cubeTextFade(HeaderTextColor,opacity);
-  uint64_t bright=cubeColor(240,250,255,opacity);
-  drawTextWindow(left,(int)cubeSY(22),right,(int)cubeSY(22)+line,6,ink,
-                 ALIGN_LEFT,lunaText(page->sectionTitle?page->sectionTitle:"System Configuration"));
-  /* Subtitle pages need both header lines clear of the pane's top rim. */
-  int titleY=(int)cubeSY(50);
-  drawTextWindow(left,titleY,right,titleY+line,6,
-                 cubeColor(255,255,255,opacity),ALIGN_LEFT,lunaText(page->title));
+  if(focus->selected<0)focus->menuFocus=(LunaMenuFocus){0};
+  uiMenuPageTitle(page->sectionTitle,page->title,opacity);
+  focus->selected=selected;
+  focus->first=first;
   if(page->subtitle) {
     uiCubeMenuTextDraw(left,(int)cubeSY(74),right,7,ink,page->subtitle,0);
   }
@@ -149,102 +165,101 @@ void uiCubeSubmenuPageDraw(const LunaCubePage *page,int selected,
     const int gap=32,padding=8;
     int width=(page->tabCount-1)*gap;
     for(int tab=0;tab<page->tabCount;tab++)
-      width+=(int)ceilf(getLineDrawWidth(lunaText(page->tabs[tab])))+2*padding;
+      width+=uiMenuInkWidth(lunaText(page->tabs[tab]),right-left)+2*padding;
     int x=left+(right-left-width)/2;
     for(int tab=0;tab<page->tabCount;tab++) {
       const char *label=lunaText(page->tabs[tab]);
-      int tabWidth=(int)ceilf(getLineDrawWidth(label))+2*padding;
+      int tabWidth=uiMenuInkWidth(label,right-left)+2*padding;
       int active=tab==page->selectedTab;
-      if(active && opacity>.01f)
-        drawPSBBNFocusGlow(x+padding,tabTop,x+tabWidth-padding+18,x+tabWidth-padding);
-      uiCubeMenuTextDraw(x+padding,tabTop,x+tabWidth-padding,7,
-          active?bright:cubeColor(72,75,80,opacity),label,0);
+      // The core tab indicates the active backend. The moving glow belongs to the row.
+      uiMenuInkDraw(x+padding,tabTop,x+tabWidth-padding,7,label,0,
+                    active?LUNA_INK_LABEL:LUNA_INK_DISABLED,opacity);
+      if(active)gsKit_prim_sprite(gsGlobal,x+padding,tabTop+line+1,x+tabWidth-padding,
+                                  tabTop+line+3,7,menuInk(0,opacity));
       x+=tabWidth+gap;
     }
   }
-  if(page->count>0)uiCubeSubmenuFocusDraw(left-4,focusY-1,right-10,
-      focusY+rowHeight+2,opacity);
+  if(page->listRight>0)right=(int)cubeSX(page->listRight);
   int maxLabel=0,maxValue=0;
   if(!page->stackedValues&&page->value) {
     for(int row=first;row<page->count&&row<first+visible;row++) {
-      const char *label=lunaText(page->label(page->context,row));
-      int width=label?(int)ceilf(getLineDrawWidth(label)):0;
+      const char *label=cubeRowText(page,page->label(page->context,row));
+      const char *value=cubeRowText(page,page->value(page->context,row));
+      if(page->listRight && !value)continue;
+      int width=uiMenuInkWidth(label,right-left);
       if(width>maxLabel)maxLabel=width;
-      const char *value=lunaText(page->value(page->context,row));
-      width=value?(int)ceilf(getLineDrawWidth(value)):0;
+      width=uiMenuInkWidth(value,right-left);
       if(width>maxValue)maxValue=width;
     }
   }
-  /* Equal eight-pixel insets inside the existing focus plate. */
+  // Reserve a constant value column for the visible rows.
   int textLeft=left+4,textRight=right-18;
   int content=textRight-textLeft;
   int valueSpace=(int)fminf(maxValue,fmaxf(content/2,content-maxLabel-16));
   int valueLeft=textRight-valueSpace;
   int nameRight=valueSpace?valueLeft-16:textRight;
+  if(page->count>0) {
+    const char *value=page->value?page->value(page->context,selected):NULL;
+    int end=page->listRight&&!value?textRight:nameRight;
+    int width=uiMenuInkWidth(cubeRowText(page,page->label(page->context,selected)),end-textLeft);
+    int clipTop=page->tabCount?tabTop+line+4:(int)cubeSY(100);
+    int clipBottom=page->listBottom?bottom:(int)cubeSY(383);
+    gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR((int)cubeSX(22),right-1,clipTop,clipBottom-1));
+    uiMenuRowFocusRepeat(&focus->menuFocus,selected,focus->repeated || uiCubeMenuRepeating(),
+                 textLeft,y,width,line,opacity);
+    gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(0,gsGlobal->Width-1,0,gsGlobal->Height-1));
+  }
   for(int row=first;row<page->count&&row<first+visible;row++) {
-    const char *label=lunaText(page->label(page->context,row));
-    const char *value=page->value?lunaText(page->value(page->context,row)):NULL;
-    uint64_t color=row==selected?bright:ink;
+    const char *label=cubeRowText(page,page->label(page->context,row));
+    const char *value=page->value?cubeRowText(page,page->value(page->context,row)):NULL;
     int rowY=top+(row-first)*step;
-    uiCubeMenuTextDraw(textLeft,rowY,nameRight,7,color,label,0);
-    if(value&&value[0]) {
-      if(page->stackedValues) {
-        uiCubeMenuTextDraw(textLeft+8,rowY+line,textRight,7,color,value,0);
-      } else uiCubeMenuTextDraw(valueLeft,rowY,textRight,7,color,value,1);
+    int end=page->listRight&&!value?textRight:nameRight;
+    int role=page->disabled && page->disabled(page->context,row)?LUNA_INK_DISABLED:LUNA_INK_LABEL;
+    uiMenuInkDraw(textLeft,rowY,end,7,label,0,role,opacity);
+    if(value && *value) {
+      if(page->stackedValues)uiMenuInkDraw(textLeft+8,rowY+line,textRight,7,value,0,role,opacity);
+      else uiMenuInkDraw(valueLeft,rowY,textRight,7,value,1,role,opacity);
     }
   }
   if(page->count==0)drawTextWindow(textLeft,top,textRight,top+line,7,ink,
                                   ALIGN_LEFT,lunaText("Nothing to show"));
-  if(opacity>=.999f && page->count>=0)drawListScrollbar(right-6,top,top+(visible-1)*step+rowHeight,
-                                     page->count,first,visible,7);
-  const char *description=page->description&&page->count>0?
-      page->description(page->context,selected):page->status;
-  uiCubeMenuHelpDraw(left,(int)cubeSX(608),ink,lunaText(description));
-  if(!page->libraryFooter) {
-    ButtonPrompt prompts[]={{ICON_CROSS,lunaText(page->adjust?"Change":page->value?"Select":"Open")},
-        {ICON_CIRCLE,lunaText("Back")}};
-    uiCubeSubmenuFooterDraw(&(PromptBar){NULL,prompts,2},opacity);
-  }
+  drawMenuScrollbar(right-6,top,top+(visible-1)*step+rowHeight,
+                    page->count,first,visible,7,opacity);
+  cubePageFooter(page,selected,opacity);
 }
-static int cubeLabelStep(int count,int top) {
-  int line=getFontLineHeight();
-  int step=line+line/3;
-  if(count>1) {
-    int fitStep=((int)cubeSY(CUBE_LIST_BOTTOM)-top-line)/(count-1);
-    if(fitStep<step)step=fitStep;
-  }
-  return step;
-}
-static float cubeListVisibility(const CubeMenu *m,int row) {
-  float slot=row-m->scroll;
-  return cubeClamp(fminf(slot+1,m->itemCount-slot));
-}
-static void cubeDrawScrollingRows(const CubeMenu *m,const LunaCubeHub *hub,
-                                  int first,int past,float opacity) {
-  int left=(int)cubeSX(60+m->contentOffsetX),right=(int)cubeSX(300+m->contentOffsetX);
-  int top=(int)roundf(cubeSY(m->listTop));
-  int bottom=(int)roundf(cubeSY(cubeListY(m,m->itemCount,0)));
-  int selectedY=(int)roundf(cubeSY(cubeListY(m,m->row,m->scroll)));
-  int clipTop=top-getFontLineHeight()/2;
-  gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(0,gsGlobal->Width-1,clipTop,bottom-1));
-  const char *selectedLabel=hub->labels[m->selected];
-  if(!hub->literalLabels)selectedLabel=lunaText(selectedLabel);
-  if(opacity>.01f)drawPSBBNFocusGlow(left,selectedY,right,
-      left+(int)ceilf(getLineDrawWidth(selectedLabel)));
+// Keep navigation readable if the optional line atlas cannot be allocated.
+static void cubeHubTextFallback(const CubeMenu *m,const LunaCubeHub *hub,
+                                int first,int past,float opacity,int confirming) {
+  int cx=(int)cubeSX(176),limit=(int)cubeSX(254),height=getFontLineHeight();
+  float origin=m->listTop+m->listLine*.5f;
+  const char *title=lunaText(hub->title);
+  int x=cx-uiMenuInkWidth(title,limit)/2;
+  uiMenuInkDraw(x,(int)cubeSY(origin-42)-height/2,x+limit,6,title,0,LUNA_INK_HEADING,opacity);
+  HubRowBounds bounds=hubRowsClip(m,origin);
   for(int row=first;row<past;row++) {
-    int selected=row==m->selected;
-    float alpha=opacity*cubeListVisibility(m,row)*(selected?1:.65f);
-    const char *label=hub->literalLabels?hub->labels[row]:lunaText(hub->labels[row]);
-    int y=(int)roundf(cubeSY(cubeListY(m,row,m->scroll)));
-    uint64_t color=selected?GS_SETREG_RGBA(0xF0,0xFA,0xFF,0x80):HeaderTextColor;
-    uiCubeMenuTextDraw(left,y,right-12,6,cubeTextFade(color,alpha),label,0);
+    const char *name=hub->literalLabels?hub->labels[row]:lunaText(hub->labels[row]);
+    int width=uiMenuInkWidth(name,limit);
+    int y=(int)cubeSY(origin+(row-m->scroll)*m->listStep)-height/2;
+    x=cx-width/2;
+    float fade=opacity*cubeListVisibility(m,row);
+    if(row==m->selected)uiCubeSubmenuFocusDraw(x-6,y-1,x+width+6,y+height+1,fade);
+    uiMenuInkDraw(x,y,x+limit,6,name,0,LUNA_INK_LABEL,fade);
   }
-  gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(0,gsGlobal->Width-1,0,gsGlobal->Height-1));
-  if(opacity>.01f)drawListScrollbar((int)cubeSX(36+m->contentOffsetX),top,bottom,hub->count,
-      (int)roundf(m->scroll),m->itemCount,6);
+  hubRowsFinish(m,bounds,opacity);
+  if(confirming && hub->confirmText) {
+    const char *question=lunaText(hub->confirmText);
+    x=cx-uiMenuInkWidth(question,limit)/2;
+    uiMenuInkDraw(x,(int)cubeSY(399)-height/2,x+limit,6,question,0,LUNA_INK_HEADING,opacity);
+  }
+}
+static void cubeSortScene(const CubeGlass *scene,int *order,int count) {
+  for(int i=0;i<count;i++) {
+    int j=i;
+    while(j>0&&scene[order[j-1]].depth<scene[i].depth){order[j]=order[j-1];j--;}
+    order[j]=i;
+  }
 }
 static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCubeHub *hub,const LunaCubeSubmenu *submenu) {
-  const char *const *labels=hub->labels;
   gsKit_clear(gsGlobal,BGColor);gsKit_TexManager_nextFrame(gsGlobal);
   GSTEST savedTest=*gsGlobal->Test;uint64_t savedBlend=gsGlobal->PrimAlpha;
   int savedAlpha=gsGlobal->PrimAlphaEnable,savedPabe=gsGlobal->PABE;
@@ -269,28 +284,27 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
   }
   cubeSceneScale=1;
   cubeSceneOffsetX=cubeSceneOffsetY=0;
-  int firstRow=0,pastRow=m->itemCount;
-  if(hub->scrollable) {
-    firstRow=(int)m->scroll;
-    pastRow=(int)ceilf(m->scroll)+m->itemCount;
-    if(pastRow>hub->count)pastRow=hub->count;
+  // Rapid input can reach the next row before the first motion tick.
+  int firstRow=(int)m->scroll,pastRow=(int)ceilf(m->scroll)+m->itemCount;
+  if(m->selected<firstRow)firstRow=m->selected;
+  if(m->selected>=pastRow)pastRow=m->selected+1;
+  if(pastRow>hub->count)pastRow=hub->count;
+  if(pastRow-firstRow>CUBE_DRAW_CAPACITY) {
+    firstRow=m->firstRow;
+    pastRow=firstRow+m->itemCount;
   }
   int sceneCount=pastRow-firstRow;
   int portal=m->submenuOpen?m->selected-firstRow:-1;
-  CubeGlass scene[CUBE_SCENE_CAPACITY];int order[CUBE_SCENE_CAPACITY];
+  CubeGlass scene[CUBE_DRAW_CAPACITY];int order[CUBE_DRAW_CAPACITY];
   for(int i=0;i<sceneCount;i++) {
     int row=firstRow+i;
     float fade=overall;
-    if(hub->scrollable&&i!=portal)fade*=cubeListVisibility(m,row);
+    if(i!=portal)fade*=cubeListVisibility(m,row);
     if(m->submenuOpen&&row!=m->selected)fade*=1-cubeSmooth(submenuProgress);
     if(m->entering&&row!=m->selected)fade*=1-cubeClamp(m->exit/1000);
-    cubeGlassBuild(&scene[i],row,m,camera,fade);order[i]=i;
+    cubeGlassBuild(&scene[i],row,m,camera,fade);
   }
-  for(int i=1;i<sceneCount;i++) {
-    int index=order[i],j=i;
-    while(j>0&&scene[order[j-1]].depth<scene[index].depth){order[j]=order[j-1];j--;}
-    order[j]=index;
-  }
+  cubeSortScene(scene,order,sceneCount);
   int focus=m->selected-firstRow;
   /* Hand the expanding crystal back to the full-size glass pane by the
    * existing text reveal. Other rows keep their material as they fade. */
@@ -320,48 +334,22 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
   }
   cubeRestoreGlassState();
   if(!cubePageSceneOnly) {
-  /* Leave extra clearance for the wordmark's left edge on a CRT. */
-  float logoX=fmaxf(56,60+m->contentOffsetX);
-  if(hub->logo==CUBE_LOGO_CLASSIC)
-    drawGameOptionsLogo(cubeSX(logoX),cubeSY(20),cubeSX(78),6,cubeColor(185,210,235,text));
-  else if(hub->logo!=CUBE_LOGO_DEFAULT)
-    drawSettingsLunaLogo(cubeSX(logoX-39),cubeSY(20),6,cubeColor(185,210,235,text),
-                         hub->logo==CUBE_LOGO_SETTINGS_THEMED);
-  else
-    drawLunaLogo(cubeSX(logoX),cubeSY(20),cubeSX(78),6,cubeColor(185,210,235,text));
-  uiCubeMenuTextDraw((int)cubeSX(60+m->contentOffsetX),(int)cubeSY(128),
-      (int)cubeSX(310+m->contentOffsetX),6,
-      cubeColor(255,255,255,text),lunaText(hub->title),0);
+  // Keep the original left inset on CRTs as the header grows to the right.
+  float logoLeft=hub->settingsLayout?25:fmaxf(17,21+m->contentOffsetX);
+  int themed=hub->logo==CUBE_LOGO_DEFAULT || hub->logo==CUBE_LOGO_SETTINGS_THEMED;
+  drawSettingsLunaLogo(cubeSX(logoLeft),cubeSY(hub->settingsLayout?32:20),6,
+                       cubeColor(185,210,235,text),themed);
+  if(text>0 && !hubLabelsDraw(m,hub,firstRow,pastRow,text,confirming))
+    cubeHubTextFallback(m,hub,firstRow,pastRow,text,confirming);
   if(status)cubeText(320+m->contentOffsetX,53,cubeColor(215,229,244,text),status);
   if(hub->subtitle && (!hub->drawSubtitle ||
       !hub->drawSubtitle(hub->context,cubeSX(168),cubeSY(44),cubeSX(472),cubeSY(124),text)))
     drawTextWindow((int)cubeSX(25),(int)cubeSY(65),(int)cubeSX(615),
       (int)cubeSY(112),6,cubeColor(215,229,244,text),ALIGN_HCENTER,hub->subtitle);
-  if(hub->scrollable)cubeDrawScrollingRows(m,hub,firstRow,pastRow,text);
-  else {
-  const int listTop=(int)cubeSY(CUBE_LIST_TOP);
-  const int rowStep=cubeLabelStep(m->itemCount,listTop);
-  const int listLeft=(int)cubeSX(60),rowRight=(int)cubeSX(300);
-  const char *selectedLabel=hub->literalLabels?labels[m->selected]:lunaText(labels[m->selected]);
-  const int selectedLeft=listLeft;
-  int textRight=selectedLeft+(int)ceilf(getLineDrawWidth(selectedLabel));
-  if(textRight>rowRight-12)textRight=rowRight-12;
-  if(text>.01f)drawPSBBNFocusGlow(selectedLeft,(int)(listTop+rowStep*m->row),rowRight,textRight);
-  for(int i=0;i<m->itemCount;i++) {
-    float alpha=text*(i==m->selected?1:.65f);
-    const char *label=hub->literalLabels?labels[i]:lunaText(labels[i]);
-    uint64_t color=i==m->selected?GS_SETREG_RGBA(0xF0,0xFA,0xFF,0x80):HeaderTextColor;
-    uiCubeMenuTextDraw(listLeft,listTop+rowStep*i,rowRight-12,6,
-        cubeTextFade(color,alpha),label,0);
-  }
-  }
   ButtonPrompt prompts[]={{ICON_CROSS,lunaText("Open")},
       {ICON_CIRCLE,lunaText("Back")}};
   ButtonPrompt confirm[]={{ICON_CROSS,lunaText("Confirm")},{ICON_CIRCLE,lunaText("Cancel")}};
-  if(confirming&&hub->confirmText)
-    cubeText(175+m->contentOffsetX,365,
-        cubeColor(240,250,255,text),lunaText(hub->confirmText));
-  else if(hub->description) {
+  if(!confirming && hub->description) {
     const char *description=hub->description(hub->context,m->selected);
     uiCubeMenuHelpDraw((int)cubeSX(32),(int)cubeSX(608),cubeColor(190,211,232,text),lunaText(description));
   }

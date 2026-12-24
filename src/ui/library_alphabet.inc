@@ -4,6 +4,8 @@ typedef struct {
   int first[ALPHABET_SIZE], count[ALPHABET_SIZE];
   int selected, open, waitRelease, held;
   uint32_t repeatAt;
+  LunaMenuFocus focus;
+  int repeated;
 } LibraryAlphabet;
 
 static int alphabetBucket(const char *name) {
@@ -68,13 +70,17 @@ static int alphabetInput(LibraryAlphabet *picker, int input, int pressed, uint32
     return pressed & (PAD_CIRCLE | PAD_L2) ? -1 : picker->first[picker->selected];
   }
   int move = input & (PAD_LEFT | PAD_RIGHT | PAD_UP | PAD_DOWN | PAD_L1 | PAD_R1);
+  picker->repeated=0;
   if (move != picker->held) {
     picker->held = move;
     picker->repeatAt = now + 320;
     if (!(move & pressed)) return -1;
   } else if (!move || (int32_t)(now - picker->repeatAt) < 0) {
     return -1;
-  } else picker->repeatAt = now + 105;
+  } else {
+    picker->repeatAt = now + 105;
+    picker->repeated=1;
+  }
   if (move & (PAD_L1 | PAD_R1))
     picker->selected = alphabetStep(picker, move & PAD_L1 ? -1 : 1, 5);
   else if (move & (PAD_UP | PAD_DOWN))
@@ -88,7 +94,7 @@ static int alphabetY(int y) {
   return (y * gsGlobal->Height + 240) / 480;
 }
 
-// Fade to transparent at the rim so the focus has no visible tile edges.
+// Keep the soft edge of the dim library backdrop.
 static void alphabetGlow(int x, int y, int rx, int ry, uint64_t color) {
   const uint64_t clear = color & ~(0xffULL << 24);
   float lastX = x + rx, lastY = y;
@@ -106,22 +112,16 @@ static void alphabetGlow(int x, int y, int rx, int ry, uint64_t color) {
 static void drawAlphabetMatch(const char *name, int matches) {
   char count[56];
   snprintf(count, sizeof(count), lunaText(matches == 1 ? "%d game" : "%d games"), matches);
-  const float scale = 0.8f;
-  const int countWidth = (int)(getLineDrawWidth(count) * scale) + 2;
-  const int gap = 24, maxTitle = 396 - gap - countWidth;
-  int titleWidth = getQuickMenuTextWidth(name);
-  if (titleWidth > maxTitle) titleWidth = maxTitle;
-  const int x = (gsGlobal->Width - titleWidth - gap - countWidth) / 2;
-  const int y = alphabetY(332), dot = x + titleWidth + gap / 2;
-  const uint64_t ice = GS_SETREG_RGBA(138, 211, 255, 128);
-  drawQuickMenuTextWindow(x, y-18, x+titleWidth, y+18, 5, ColorSelectedText,
-                          ALIGN_LEFT | ALIGN_VCENTER, name);
-  gsKit_prim_sprite(gsGlobal, dot-1, y-1, dot+2, y+2, 5, ice);
-  drawSmoothTextWindow(x+titleWidth+gap, y-18, gsGlobal->Width-x, y+18,
-                       5, scale, ice, ALIGN_LEFT | ALIGN_VCENTER, count);
+  const int countWidth=uiMenuInkWidth(count,158),gap=24;
+  const int width=uiMenuInkWidth(name,396-gap-countWidth);
+  const int x=(gsGlobal->Width-width-gap-countWidth)/2;
+  const int y=alphabetY(332),dot=x+width+gap/2,top=y-getFontLineHeight()/2;
+  uiMenuInkDraw(x,top,x+width,7,name,0,LUNA_INK_LABEL,1);
+  gsKit_prim_sprite(gsGlobal,dot-1,y-1,dot+2,y+2,5,HeaderTextColor);
+  uiMenuInkDraw(x+width+gap,top,gsGlobal->Width-x,7,count,0,LUNA_INK_HEADING,1);
 }
 
-static void drawLibraryAlphabet(const LibraryAlphabet *picker, TargetList *titles) {
+static void drawLibraryAlphabet(LibraryAlphabet *picker, TargetList *titles) {
   const int center = gsGlobal->Width / 2;
   const uint64_t blend = gsGlobal->PrimAlpha;
   const int alpha = gsGlobal->PrimAlphaEnable, pabe = gsGlobal->PABE;
@@ -136,26 +136,19 @@ static void drawLibraryAlphabet(const LibraryAlphabet *picker, TargetList *title
                     GS_SETREG_RGBA(0, 0, 0, 116));
   alphabetGlow(center, alphabetY(215), 410, alphabetY(286), GS_SETREG_RGBA(0, 0, 0, 108));
 
-  const int selected = picker->selected;
-  for (int i = 0; i < ALPHABET_SIZE; i++) {
-    const int x = center + (alphabetColumn(i) - 6) * 25;
-    const int y = alphabetY(147 + i / ALPHABET_COLUMNS * 44);
-    const int focus = selected == i;
-    if (focus) {
-      const int line = y + alphabetY(17);
-      // Drawing the preceding glyphs re-enables the font alpha test.
-      gsKit_set_test(gsGlobal, GS_ATEST_OFF);
-      alphabetGlow(x, y, 37, alphabetY(32), GS_SETREG_RGBA(30, 135, 255, 36));
-      alphabetGlow(x, y, 20, alphabetY(19), GS_SETREG_RGBA(80, 183, 255, 48));
-      alphabetGlow(x, line, 25, 6, GS_SETREG_RGBA(64, 180, 255, 56));
-      alphabetGlow(x, line, 19, 3, GS_SETREG_RGBA(120, 222, 255, 128));
-      alphabetGlow(x, line, 12, 2, GS_SETREG_RGBA(255, 255, 255, 128));
-    }
-    char letter[] = {"#ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i], 0};
-    const float scale = focus ? 1.3f : 1.0f;
-    const uint64_t ink = focus ? GS_SETREG_RGBA(255, 255, 255, 128) :
-        picker->count[i] ? GS_SETREG_RGBA(219, 230, 243, 128) : GS_SETREG_RGBA(80, 96, 118, 112);
-    drawSmoothTextWindow(x-25, y-18, x+25, y+18, 5, scale, ink, ALIGN_CENTER, letter);
+  const int selected=picker->selected,line=getFontLineHeight();
+  static const char letters[]="#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  char active[]={letters[selected],0};
+  int cx=center+(alphabetColumn(selected)-6)*25;
+  int cy=alphabetY(147+selected/ALPHABET_COLUMNS*44);
+  int width=uiMenuInkWidth(active,48);
+  uiMenuRowFocusRepeat(&picker->focus,selected,picker->repeated,cx-width/2,cy-line/2,width,line,1);
+  for(int i=0;i<ALPHABET_SIZE;i++) {
+    char letter[]={letters[i],0};
+    int x=center+(alphabetColumn(i)-6)*25,y=alphabetY(147+i/ALPHABET_COLUMNS*44);
+    int w=uiMenuInkWidth(letter,48);
+    uiMenuInkDraw(x-w/2,y-line/2,x+24,7,letter,0,
+                  picker->count[i]?LUNA_INK_LABEL:LUNA_INK_DISABLED,1);
   }
 
   const ButtonPrompt header = {ICON_L2, "A - Z"};

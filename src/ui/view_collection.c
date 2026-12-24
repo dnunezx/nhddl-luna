@@ -2,6 +2,7 @@
 // Original LUNA code: Danny Nunez (dnunezx) 2026
 #include "ui/view_internal.h"
 #include "ui/language.h"
+#include "ui/library_focus.h"
 #include <stdio.h>
 #include <string.h>
 #ifdef LUNA_CAMERA_ANIMATIONS
@@ -56,11 +57,6 @@ static int collectionListScrollOffset(int overflow, uint32_t elapsed) {
                          COLLECTION_TITLE_END_PAUSE_MS) * overflow / travelMs);
 }
 
-static uint64_t collectionListOpacity(uint64_t color, int opacity) {
-  const uint64_t alpha = ((color >> 24) & 0xFF) * opacity / 1000;
-  return (color & ~(0xFFULL << 24)) | (alpha << 24);
-}
-
 static int collectionListFirst(int selected, int visible, int total) {
   int first = selected - visible / 2;
   if (first > total - visible)
@@ -68,27 +64,31 @@ static int collectionListFirst(int selected, int visible, int total) {
   return first < 0 ? 0 : first;
 }
 
-static void drawCollectionListSelection(int left, int y, int right, int lineHeight,
-                                        int opacity) {
-  // Feather the cyan light beyond the selection without a solid gray bar.
-  gsKit_prim_sprite(gsGlobal, left + 5, y - 5, right - 5, y + lineHeight + 5, 11,
-                    collectionListOpacity(glassPresetColor(0x18, 0x84, 0xC8, 0x0A), opacity));
-  gsKit_prim_sprite(gsGlobal, left + 6, y - 3, right - 6, y + lineHeight + 3, 12,
-                    collectionListOpacity(glassPresetColor(0x28, 0xA8, 0xE8, 0x14), opacity));
-  const uint64_t bright = collectionListOpacity(glassPresetColor(0x38, 0xB8, 0xF0, 0x44), opacity);
-  const uint64_t faded = collectionListOpacity(glassPresetColor(0x18, 0x74, 0xB0, 0x08), opacity);
-  gsKit_prim_triangle_gouraud(gsGlobal, left + 7, y - 1, right - 7, y - 1,
-                             left + 7, y + lineHeight + 1, 13, bright, faded, bright);
-  gsKit_prim_triangle_gouraud(gsGlobal, right - 7, y - 1,
-                             right - 7, y + lineHeight + 1,
-                             left + 7, y + lineHeight + 1, 13, faded, faded, bright);
-  gsKit_prim_sprite(gsGlobal, left + 6, y - 2, left + 8, y + lineHeight + 2, 14,
-                    collectionListOpacity(glassPresetColor(0xB0, 0xF0, 0xFF, 0x80), opacity));
+// GS scissors use framebuffer pixels and ignore the vertex XY offset.
+// Round the projected 12.4 edges up to the first pixel inside [left,right).
+static int collectionListScissor(float left, float top, float right, float bottom, int offsetX16) {
+#ifdef LUNA_CAMERA_ANIMATIONS
+  left = lunaCameraDrawX(gsGlobal, left);
+  right = lunaCameraDrawX(gsGlobal, right);
+  top = lunaCameraDrawY(gsGlobal, top);
+  bottom = lunaCameraDrawY(gsGlobal, bottom);
+#endif
+  int x1 = ((int)(left * 16) + offsetX16 + 15) / 16;
+  int x2 = ((int)(right * 16) + offsetX16 + 15) / 16;
+  int y1 = ((int)(top * 16) + 15) / 16;
+  int y2 = ((int)(bottom * 16) + 15) / 16;
+  if (x1 < 0) x1 = 0;
+  if (y1 < 0) y1 = 0;
+  if (x2 > (int)gsGlobal->Width) x2 = gsGlobal->Width;
+  if (y2 > (int)gsGlobal->Height) y2 = gsGlobal->Height;
+  if (x2 <= x1 || y2 <= y1) return 0;
+  gsKit_set_scissor(gsGlobal, GS_SETREG_SCISSOR(x1, x2 - 1, y1, y2 - 1));
+  return 1;
 }
 
 static void drawCollectionGameList(TargetList *titles, int selected, int target,
                                    int flowOffset, int right, int bottom,
-                                   uint32_t frameNowMs, int moving) {
+                                   uint32_t frameNowMs, int moving, int offsetX16) {
   const int left = 36;
   const int textLeft = left + 16;
   const int textRight = right - 12;
@@ -134,10 +134,20 @@ static void drawCollectionGameList(TargetList *titles, int selected, int target,
 
   const int fadeTop = textTop - rowStep / 4;
   const int fadeBottom = textTop + (visible - 1) * rowStep + lineHeight + rowStep / 4;
-  gsKit_set_scissor(gsGlobal, GS_SETREG_SCISSOR(left, right - 1, top + 4, bottom - 5));
+  if (!collectionListScissor(left, top + 4, right, bottom - 4, offsetX16)) return;
+  const int focusWidth = uiMenuInkFullWidth(focus->name);
   for (int page = 0; page < (wrapping ? 2 : 1); page++) {
     const int pageOpacity = wrapping ? (page ? fraction : 1000 - fraction) : 1000;
     first = windowFirst[page] / 1000;
+    if (selected >= first && selected < first + visible) {
+      static LibraryFocus selection;
+      int y = psbbnFieldStableY(textTop + (selected-first) * rowStep -
+          (windowFirst[page] % 1000) * rowStep / 1000);
+      int width = focusWidth;
+      if (width > textRight-textLeft) width = textRight-textLeft;
+      libraryFocusDraw(&selection,frameNowMs,focus->idx,textLeft+width*.5f,
+                       y+lineHeight*.5f,width,lineHeight,14,pageOpacity*.001f,1);
+    }
     for (int row = -1; row <= visible; row++) {
       const int index = first + row;
       if (index < 0 || index >= titles->total)
@@ -163,16 +173,13 @@ static void drawCollectionGameList(TargetList *titles, int selected, int target,
         continue;
       int scrollX = 0;
       if (active) {
-        drawCollectionListSelection(left, y, right, lineHeight, opacity);
         if (!moving)
           scrollX = collectionListScrollOffset(
-              (int)(getLineWidth(title->name) + 0.99f) - (textRight - textLeft),
+              focusWidth - (textRight - textLeft),
               frameNowMs - collectionListTitleStartMs);
       }
-      drawTextMarquee(textLeft, y, textRight, 15,
-                      collectionListOpacity(active ? FontMainColor :
-                          GS_SETREG_RGBA(0xA8, 0xC4, 0xE0, 0x78), opacity),
-                      title->name, scrollX);
+      uiMenuInkMarquee(textLeft,y,textRight,15,title->name,scrollX,
+                        opacity * (active ? .001f : .0008f));
     }
   }
   gsKit_set_scissor(gsGlobal, GS_SETREG_SCISSOR(0, gsGlobal->Width - 1, 0, gsGlobal->Height - 1));
@@ -528,7 +535,7 @@ static int drawCameraRevealAnchor(GSTEXTURE *destination, int cacheIdx,
 void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **covers, int flowOffset,
                          int outgoingTitleIdx, int favoritesOnly, int fastScrolling,
                          int entryProgress, int entryFade, uint32_t frameNowMs,
-                         const char *nextViewLabel) {
+                         int offsetX16) {
   int top = headerHeight + 12;
   int bottom = gsGlobal->Height - footerHeight - 18;
   int selectedSize = (bottom - top) * 76 / 100;
@@ -593,15 +600,9 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
   int collectionTextY = selectorCenterY - getFontLineHeight() - 8;
   int favoritesTextY = selectorCenterY + 10;
   if (!collectionGameList) {
-    const char *collectionLabel = lunaText("Collection");
-    const char *favoritesLabel = lunaText("Favorites");
-    int activeTextY = favoritesOnly ? favoritesTextY : collectionTextY;
-    int activeTextRight = 70 + getLineWidth(favoritesOnly ? favoritesLabel : collectionLabel);
-    drawPSBBNFocusGlow(70, activeTextY, panelRight - 8, activeTextRight);
-    drawTextWindow(70, collectionTextY, panelRight - 8, 0, 6,
-                   favoritesOnly ? HeaderTextColor : FontMainColor, ALIGN_LEFT, collectionLabel);
-    drawTextWindow(70, favoritesTextY, panelRight - 8, 0, 6,
-                   favoritesOnly ? FontMainColor : HeaderTextColor, ALIGN_LEFT, lunaText("Favorites"));
+    static LibraryFocus tabs;
+    libraryTabs(&tabs,frameNowMs,favoritesOnly,lunaText("Collection"),70,
+                collectionTextY,70,favoritesTextY,panelRight-8);
   }
 
   if (titles->total <= 0) {
@@ -634,7 +635,7 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
     if (!fastScrolling && flowOffset == 0 && collectionCoverMissing(visualFocus)) {
       Target *focusTitle = getTargetByIdx(titles, focusTargetIdx);
       int titleY = selectedY - getFontLineHeight() - 8;
-      float titleWidth = getLineWidth(focusTitle->name);
+      int titleWidth = uiMenuInkFullWidth(focusTitle->name);
       if (collectionVisibleTitle != focusTitle) {
         collectionVisibleTitle = focusTitle;
         collectionTitleStartMs = frameNowMs;
@@ -646,10 +647,9 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
       int slideStartY = selectedY + getFontLineHeight() + 20;
       int slideY = titleY + (slideStartY - titleY) * (1000 - slideProgress) / 1000;
       if (titleWidth <= selectedSize) {
-        drawTextWindow(selectedX, slideY, selectedX + selectedSize, 0, 3,
-                       FontMainColor, ALIGN_HCENTER, focusTitle->name);
+        libraryTitle(selectedX,slideY,selectedX+selectedSize,3,focusTitle->name,1);
       } else {
-        int overflow = (int)(titleWidth - selectedSize + 0.99f);
+        int overflow = titleWidth - selectedSize;
         uint32_t travelMs = (uint32_t)overflow * 1000 / COLLECTION_TITLE_SCROLL_SPEED;
         uint32_t cycleMs = COLLECTION_TITLE_START_PAUSE_MS +
                            COLLECTION_TITLE_END_PAUSE_MS + 2 * travelMs;
@@ -666,16 +666,15 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
             scrollX = overflow - (int)((uint64_t)(phase - travelMs -
                       COLLECTION_TITLE_END_PAUSE_MS) * overflow / travelMs);
         }
-        drawTextMarquee(selectedX, slideY, selectedX + selectedSize, 3,
-                        FontMainColor, focusTitle->name, scrollX);
+        uiMenuInkMarquee(selectedX,slideY,selectedX+selectedSize,3,focusTitle->name,scrollX,1);
       }
     } else {
       collectionVisibleTitle = NULL;
     }
 
     snprintf(focusCounter, sizeof(focusCounter), "%d/%d", focusTargetIdx + 1, titles->total);
-    drawTextWindow(selectedX + selectedSize - 58, favoritesTextY, counterRight, 0, 5,
-                   GS_SETREG_RGBA(0xC8, 0xD4, 0xE8, 0x80), ALIGN_RIGHT, focusCounter);
+    drawLibraryCounter(selectedX + selectedSize - 58, favoritesTextY, counterRight, 5,
+                     COUNTER_GAME, ALIGN_RIGHT, 1, focusCounter);
   }
 
   if (flowOffset != 0 && outgoingTitleIdx >= 0) {
@@ -760,7 +759,7 @@ void drawPSBBNCollection(TargetList *titles, int selectedTitleIdx, GSTEXTURE **c
   if (collectionGameList && visualFocus >= 0)
     drawCollectionGameList(titles, focusTargetIdx, selectedTitleIdx,
                            flowOffset, panelRight, psbbnFieldStableY(bottom), frameNowMs,
-                           fastScrolling || flowOffset != 0 || entryProgress < 1000);
+                           fastScrolling || flowOffset != 0 || entryProgress < 1000, offsetX16);
 
   if (entryFade)
     drawCollectionEntryFade(entryProgress);

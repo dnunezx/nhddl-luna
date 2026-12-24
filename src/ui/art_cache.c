@@ -2613,7 +2613,7 @@ static void serviceCollectionForwardPrefetch(TargetList *titles, int selectedTit
     if (minimum == 0)
       minimum = (PSBBN_PREVIEW_SIZE * PSBBN_PREVIEW_SIZE +
                  PSBBN_THUMBNAIL_SIZE * PSBBN_THUMBNAIL_SIZE + 1U) * sizeof(PSBBNPixel);
-    if (!collectionArtReuseCanPut(&collectionReuseCache, path, minimum)) return;
+    if (!collectionArtPreparePrefetch(&collectionReuseCache, path, minimum)) return;
     collectionArtPrefetchAttempt(&collectionReuseCache, path, 1);
     snprintf(job->path, sizeof(job->path), "%s", path);
     job->generation = collectionArtGeneration;

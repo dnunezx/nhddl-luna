@@ -3,7 +3,7 @@
 #include "cube_geometry.inc"
 
 typedef struct { float x,y,depth; } CubePoint;
-typedef struct { CubeVec sine,cosine; } CubeRotation;
+typedef struct { CubeVec sine,cosine; int yxz; } CubeRotation;
 typedef struct { CubeVec v[4],normal; float front; } CubeGlassFace;
 typedef struct {
   CubeGlassFace face[6];
@@ -37,10 +37,16 @@ static uint64_t cubeColor(int r,int g,int b,float alpha) {
 static CubeRotation cubePrepareRotation(CubeVec angles) {
   return (CubeRotation){
     {sinf(angles.x),sinf(angles.y),sinf(angles.z)},
-    {cosf(angles.x),cosf(angles.y),cosf(angles.z)}};
+    {cosf(angles.x),cosf(angles.y),cosf(angles.z)},0};
 }
 static CubeVec cubeRotate(CubeVec p,const CubeRotation *rotation) {
   const CubeVec s=rotation->sine,c=rotation->cosine;
+  // Nexus SetRot mode 0 applies R_y * R_x * R_z to each column vector.
+  if(rotation->yxz) {
+    CubeVec v={p.x*c.z-p.y*s.z,p.x*s.z+p.y*c.z,p.z};
+    p=(CubeVec){v.x,v.y*c.x-v.z*s.x,v.y*s.x+v.z*c.x};
+    return (CubeVec){p.x*c.y+p.z*s.y,p.y,-p.x*s.y+p.z*c.y};
+  }
   CubeVec q={p.x,p.y*c.x-p.z*s.x,p.y*s.x+p.z*c.x};
   p=(CubeVec){q.x*c.y+q.z*s.y,q.y,-q.x*s.y+q.z*c.y};
   return (CubeVec){p.x*c.z-p.y*s.z,p.x*s.z+p.y*c.z,p.z};
@@ -174,9 +180,10 @@ static void cubeBlit(GSTEXTURE *texture,float u0,float v0,float u1,float v1,floa
   cubeBind(texture,0,0);cubeBlend(mode);
   cubeEmit(p,uv,4,cubeColor(128,128,128,alpha),mode!=0);
 }
-static void cubeGlassBuildFaces(CubeGlass *s,CubeVec angles,CubeVec size,CubeVec camera) {
+static void cubeGlassBuildFaces(CubeGlass *s,CubeVec angles,CubeVec size,CubeVec camera,int yxz) {
   // Every face, corner and reflection offset shares this crystal's rotation.
   s->rotation=cubePrepareRotation(angles);
+  s->rotation.yxz=yxz;
   for(int f=0;f<6;f++) {
     CubeGlassFace *face=&s->face[f];
     const float *normal=cubeUnitMesh[f][0]+3;
@@ -197,45 +204,58 @@ static void cubeGlassBuild(CubeGlass *s,int row,const CubeMenu *m,CubeVec camera
   int index=row%CUBE_SCENE_CAPACITY;
   memset(s,0,sizeof(*s));s->position=cubeRowPosition(m,row,m->scroll);
   s->style=&cubeMenuStyle;
-  CubeVec angles=cubeRotation(row%CUBE_PATH_COUNT,m->phase[index]);
-  const float side=m->cubeSide;
+  int original=cubeMenuStyle.motion==LUNA_CUBE_MOTION_ORIGINAL;
+  CubeVec angles=original?cubeRotation(row%CUBE_PATH_COUNT,m->phase[index]):
+      cubeFormationRotation(m,row);
+  const float side=cubeMotionSide(m);
   s->side=side;
   CubeVec size={side,side,side};
   int portal=m->submenuOpen&&row==m->selected;
   if(portal) {
     float t=cubeSmooth(m->submenuAge/CUBE_SUBMENU_MS);
-    /* The selected crystal unfolds into the options pane at (20,97)-(520,385).
-     * Keep its glass and contour throughout the reversible 1440 ms morph. */
-    s->position.x+=(50-s->position.x)*t;
+    // Keep the left edge at 20 even for panes with a separate preview.
+    float paneWidth=m->submenuWidth?m->submenuWidth:500.0f;
+    s->position.x+=(300.0f-paneWidth*.5f-s->position.x)*t;
     s->position.y+=(-1-s->position.y)*t;
     s->position.z*=1-t;
     angles.x=remainderf(angles.x,2*CUBE_PI)*(1-t);
     angles.y=remainderf(angles.y,2*CUBE_PI)*(1-t);
     angles.z=remainderf(angles.z,2*CUBE_PI)*(1-t);
-    size=(CubeVec){side+(500-side)*t,side+(288-side)*t,side+(2-side)*t};
+    size=(CubeVec){side+(paneWidth-side)*t,side+(288-side)*t,side+(2-side)*t};
   }
-  s->depth=500+s->position.z-camera.z;s->highlight=m->light[index];
+  s->depth=500+s->position.z-camera.z;
+  int lamp=row%CUBE_DRAW_CAPACITY;
+  s->highlight=m->lightRow[lamp]==row?m->light[lamp]:0;
   /* Native GetFadeFactor: ((distance-NEAR)/bounding_radius)-1, clamped. */
   const float radius=side*.8660254038f;
   s->fade=fade*cubeClamp((s->depth-16)/radius-1);
-  CubePoint center=cubeProject(s->position,camera);
-  float scale=cubeSceneScale*500/fmaxf(16,s->depth-radius);
-  /* A sphere-enclosing crop is independent of rotation and never clips the
-   * unit cube. Crop extent is a LUNA projection adaptation, not an art knob. */
-  s->width=s->height=2*radius*scale;
-  s->left=center.x-s->width*.5f;s->top=center.y-s->height*.5f;
-  float right=fminf(640,s->left+s->width),bottom=fminf(480,s->top+s->height);
-  s->left=fmaxf(0,s->left);s->top=fmaxf(0,s->top);
-  s->width=right-s->left;s->height=bottom-s->top;
-  if(!portal&&(s->width<=0||s->height<=0)){s->fade=0;return;}
-  cubeGlassBuildFaces(s,angles,size,camera);
-  if(portal) {
-    /* Crop the expanded geometry itself so its faces and rim stay intact. */
+  int nexus=cubeMenuStyle.motion==LUNA_CUBE_MOTION_NEXUS;
+  if(!portal && original) {
+    CubePoint center=cubeProject(s->position,camera);
+    float scale=cubeSceneScale*500/fmaxf(16,s->depth-radius);
+    s->width=s->height=2*radius*scale;
+    s->left=center.x-s->width*.5f;s->top=center.y-s->height*.5f;
+    float right=fminf(640,s->left+s->width),bottom=fminf(480,s->top+s->height);
+    s->left=fmaxf(0,s->left);s->top=fmaxf(0,s->top);
+    s->width=right-s->left;s->height=bottom-s->top;
+    if(s->width<=0||s->height<=0){s->fade=0;return;}
+  }
+  cubeGlassBuildFaces(s,angles,size,camera,nexus);
+  if(portal || !original) {
+    // Off-axis faces can extend past a crop centered on the crystal.
     float left=640,top=480,right=0,bottom=0;
     for(int f=0;f<6;f++)for(int j=0;j<4;j++) {
       CubePoint p=cubeProject(s->face[f].v[j],camera);
       left=fminf(left,p.x);top=fminf(top,p.y);
       right=fmaxf(right,p.x);bottom=fmaxf(bottom,p.y);
+    }
+    if(!portal) {
+      // Keep the full work tile when a crystal crosses the screen edge.
+      // The final screen scissor clips the composite.
+      if(right<=0||bottom<=0||left>=640||top>=480)s->fade=0;
+      s->left=left-2;s->top=top-2;
+      s->width=right-left+4;s->height=bottom-top+4;
+      return;
     }
     s->left=fmaxf(0,left-2);s->top=fmaxf(0,top-2);
     s->width=fminf(640,right+2)-s->left;

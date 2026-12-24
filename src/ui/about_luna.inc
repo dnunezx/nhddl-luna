@@ -71,7 +71,7 @@ static void creditHalo(float y, float rx, float ry, int alpha) {
 
 void openLunaCredits(void) {
   uiCubeGenreBegin();
-  prepareLunaLogoTexture(&creditName, creditNameCoverage);
+  prepareLunaLogoTexture(&creditName, creditNameCoverage, 0x00ffffff);
 }
 
 void closeLunaCredits(void) {

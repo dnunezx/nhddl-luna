@@ -53,6 +53,8 @@ int collectionArtReuseRank(const CollectionArtReuseCache *cache, const char *pat
 int collectionArtReuseContains(const CollectionArtReuseCache *cache, const char *path);
 int collectionArtReuseCanPut(const CollectionArtReuseCache *cache, const char *path,
                              size_t bytes);
+int collectionArtPreparePrefetch(CollectionArtReuseCache *cache, const char *path,
+                                 size_t bytes);
 int collectionArtPrefetchAttempted(const CollectionArtReuseCache *cache, const char *path);
 size_t collectionArtPrefetchBytes(const CollectionArtReuseCache *cache, const char *path);
 void collectionArtPrefetchAttempt(CollectionArtReuseCache *cache, const char *path, int attempted);

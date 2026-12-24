@@ -88,8 +88,7 @@ static void ringDraw(RingMenu *menu,int hasLibrary,const char *status) {
   gsKit_set_primalpha(gsGlobal,GS_SETREG_ALPHA(0,1,0,1,0),0);
   ringOpacity=1;
   gsKit_prim_sprite(gsGlobal,0,0,gsGlobal->Width,gsGlobal->Height,1,ringColor(0,0,0,64));
-  /* Modest branding rather than the previous dashboard heading/cards. */
-  drawGameOptionsLogo(ringSX(320),ringSY(15),ringSX(78),4,ringColor(179,198,216,128));
+  drawLunaLogo(ringSX(320),ringSY(15),4,ringColor(179,198,216,128),0);
   if(status) ringText(320,43,400,18,ringColor(215,229,244,128),status);
   float ringAlpha=ringClamp(menu->entry/1000)*(1-ringClamp((menu->exit-1000)/1000));
   RingVec center=ringTransform(0,0,0,menu,1);

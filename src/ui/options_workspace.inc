@@ -184,12 +184,6 @@ static int optionsCubeAction(OptionsMenuState *s,int input) {
   return LUNA_CUBE_SUBMENU_STAY;
 }
 
-static void optionsCubeAdjust(void *context,int row,int direction) {
-  OptionsMenuState *s=context;
-  s->selectedGameRow=row;
-  optionsCubeAction(s,direction<0?PAD_LEFT:PAD_RIGHT);
-}
-
 typedef struct { OptionsMenuState *state; int row; } OptionsCubeCategory;
 
 static void optionsCubeBegin(void *context) {
@@ -204,7 +198,16 @@ static void optionsCubeBegin(void *context) {
   if(s->target->platform==TARGET_PS1 && s->gameSection==GAME_MEMORY_CARDS && !s->ps1CardsReady)
     loadPs1Cards(s);
 #endif
-  s->pageFocus=(LunaCubePageFocus){.selected=-1,.glideMs=110};
+  s->pageFocus=(LunaCubePageFocus){.selected=-1};
+}
+
+static int optionsCubeDisabled(void *context,int row) {
+  OptionsMenuState *s=context;
+  if(s->gameSection==GAME_CORE)return lunaOplDevice(s->target->device->mode)==NULL;
+  if(s->gameSection!=GAME_CHEATS)return 0;
+  if(!row)return s->cheatLoadResult && !s->cheats.enabled;
+  if(row==1)return !s->cheats.count;
+  return row>=3 && s->cheatFile.entries[row-3].required;
 }
 
 static void optionsCubeDraw(void *context,float opacity) {
@@ -216,12 +219,12 @@ static void optionsCubeDraw(void *context,float opacity) {
       (s->gameSection==GAME_COMPATIBILITY || s->gameSection==GAME_VIDEO ||
        s->gameSection==GAME_VIDEO_OUT);
   LunaCubePage page={.title=owSectionLabel(s->gameSection),.count=count,.label=optionsCubeLabel,
-    .value=optionsCubeValue,.description=optionsCubeRowDescription,
-    .adjust=optionsCubeAdjust,.context=s,.sectionTitle="Game Options",
+    .value=optionsCubeValue,.description=optionsCubeRowDescription,.disabled=optionsCubeDisabled,
+    .context=s,.sectionTitle="Game Options",
     .subtitle=s->target->name,.libraryFooter=1,
     .stackedValues=s->gameSection==GAME_MEMORY_CARDS || s->gameSection==GAME_CORE,
     .tabs=showCoreTabs?coreTabs:NULL,.tabCount=showCoreTabs?2:0,
-    .selectedTab=gameUsesOpl(s)};
+    .selectedTab=gameUsesOpl(s),.firstRow=&s->workspaceFirst[s->gameSection]};
   uiCubeSubmenuPageDraw(&page,s->selectedGameRow,&s->pageFocus,opacity);
   if(!s->saveError && s->savedAt && uiNowMs()-s->savedAt<1800U)
     drawTextWindow(gsGlobal->Width*525/640,gsGlobal->Height*22/480,

@@ -164,24 +164,9 @@ static int reuseEvictionRank(const CollectionArtReuseCache *cache, const char *p
   return rank < 0 ? COLLECTION_DEMAND_COUNT : rank;
 }
 
-int collectionArtReusePut(CollectionArtReuseCache *cache, const char *path,
-                          CollectionArtPixels *pixels) {
-  int slot = -1;
-  if (path == NULL || path[0] == '\0' || strlen(path) >= sizeof(cache->entries[0].path) ||
-      pixels->source == NULL || pixels->preview == NULL || pixels->thumbnail == NULL ||
-      pixels->bytes == 0 || pixels->bytes > COLLECTION_REUSE_BYTES)
-    return 0;
-  int rank = collectionArtReuseRank(cache, path);
-  if (rank >= 0) cache->requiredBytes[rank] = pixels->bytes;
-  if (!collectionArtReuseCanPut(cache, path, pixels->bytes)) return 0;
-  for (int i = 0; i < COLLECTION_REUSE_COUNT; i++) {
-    CollectionArtReuseEntry *entry = &cache->entries[i];
-    if (entry->path[0] && strcmp(entry->path, path) == 0)
-      discardEntry(cache, i);
-  }
+static int makeReuseRoom(CollectionArtReuseCache *cache, size_t bytes) {
   for (;;) {
-    int oldest = -1, used = 0;
-    slot = -1;
+    int oldest = -1, used = 0, slot = -1;
     for (int i = 0; i < COLLECTION_REUSE_COUNT; i++) {
       CollectionArtReuseEntry *entry = &cache->entries[i];
       if (!entry->path[0]) {
@@ -196,10 +181,38 @@ int collectionArtReusePut(CollectionArtReuseCache *cache, const char *path,
       }
     }
     int limit = cache->forward ? COLLECTION_REUSE_COUNT : COLLECTION_REUSE_HISTORY_COUNT;
-    if (slot >= 0 && used < limit && cache->bytes + pixels->bytes <= COLLECTION_REUSE_BYTES)
-      break;
+    if (slot >= 0 && used < limit && cache->bytes + bytes <= COLLECTION_REUSE_BYTES)
+      return slot;
     discardEntry(cache, oldest);
   }
+}
+
+int collectionArtPreparePrefetch(CollectionArtReuseCache *cache, const char *path,
+                                 size_t bytes) {
+  if (!cache->forward || collectionArtReuseContains(cache, path) ||
+      !collectionArtReuseCanPut(cache, path, bytes))
+    return 0;
+  // The worker needs room for the incoming pixels before it can publish them.
+  // Recheck the actual size on return, since the window may have moved.
+  makeReuseRoom(cache, bytes);
+  return 1;
+}
+
+int collectionArtReusePut(CollectionArtReuseCache *cache, const char *path,
+                          CollectionArtPixels *pixels) {
+  if (path == NULL || path[0] == '\0' || strlen(path) >= sizeof(cache->entries[0].path) ||
+      pixels->source == NULL || pixels->preview == NULL || pixels->thumbnail == NULL ||
+      pixels->bytes == 0 || pixels->bytes > COLLECTION_REUSE_BYTES)
+    return 0;
+  int rank = collectionArtReuseRank(cache, path);
+  if (rank >= 0) cache->requiredBytes[rank] = pixels->bytes;
+  if (!collectionArtReuseCanPut(cache, path, pixels->bytes)) return 0;
+  for (int i = 0; i < COLLECTION_REUSE_COUNT; i++) {
+    CollectionArtReuseEntry *entry = &cache->entries[i];
+    if (entry->path[0] && strcmp(entry->path, path) == 0)
+      discardEntry(cache, i);
+  }
+  int slot = makeReuseRoom(cache, pixels->bytes);
   CollectionArtReuseEntry *entry = &cache->entries[slot];
   strcpy(entry->path, path);
   entry->pixels = *pixels;

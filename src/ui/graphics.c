@@ -3,13 +3,16 @@
 #include "ui/graphics.h"
 #include "ui/ui.h"
 #include "ui/dejavu_sans.h"
-#include "ui/psbbn_font.h"
+#include "ui/psbbn_nexus_font.h"
+#include "ui/nexus_counter_glyphs.h"
+#include "ui/dejavu_counter_glyphs.h"
+#include "ui/menu_focus.h"
+#include "ui/menu_accent.h"
+#include "ui/menu_text.h"
 #include "ui/utf8.h"
 #include "ui/navigation.h"
 #include "ui/icons.h"
-#include "ui/game_options_logo.h"
-#include "ui/settings_logo.h"
-#include "ui/grid_selector.h"
+#include "ui/luna_wordmark.h"
 #include "ui/view_internal.h"
 #include "ui/underground.h"
 #include <dmaKit.h>
@@ -22,6 +25,7 @@
 #include <math.h>
 #include <png.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -34,48 +38,13 @@ static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *b
 GSTEXTURE **fontPages;
 // Graphics textures
 GSTEXTURE *icons;
-GSTEXTURE *gridSelector;
 typedef struct {
   GSTEXTURE texture;
   int width, height;
 } LunaLogo;
-static LunaLogo gameOptionsLogo = {.width=GAME_OPTIONS_LOGO_WIDTH, .height=GAME_OPTIONS_LOGO_HEIGHT};
-static LunaLogo classicLogo = {.width=GAME_OPTIONS_LOGO_WIDTH, .height=GAME_OPTIONS_LOGO_HEIGHT};
-static LunaLogo settingsLogo = {.width=SETTINGS_LOGO_WIDTH, .height=SETTINGS_LOGO_HEIGHT};
-
-// The supplied selector is opaque, with its glow composited on black. Convert
-// it once into a transparent overlay so grid covers remain visible beneath it.
-static void prepareGridSelector(GSTEXTURE *texture) {
-  struct pixel {
-    uint8_t r, g, b, a;
-  };
-  struct pixel *pixels = (struct pixel *)texture->Mem;
-
-  for (int y = 0; y < texture->Height; y++) {
-    for (int x = 0; x < texture->Width; x++) {
-      struct pixel *pixel = &pixels[y * texture->Width + x];
-      int max = pixel->r;
-      if (pixel->g > max)
-        max = pixel->g;
-      if (pixel->b > max)
-        max = pixel->b;
-
-      if (x >= 14 && x <= 49 && y >= 14 && y <= 49) {
-        // Let the cover or fallback tile show through the selector's center.
-        pixel->a = 0;
-      } else {
-        // Source RGB is already darkened against black; recover its hue as
-        // brightness becomes alpha, including the soft outer glow.
-        pixel->a = 128 - max * 128 / 255;
-        if (max > 0) {
-          pixel->r = pixel->r * 255 / max;
-          pixel->g = pixel->g * 255 / max;
-          pixel->b = pixel->b * 255 / max;
-        }
-      }
-    }
-  }
-}
+static LunaLogo headerLogo = {.width=LUNA_WORDMARK_WIDTH, .height=LUNA_WORDMARK_HEIGHT};
+enum { THEMED_LOGO_WIDTH=78 };
+static const u32 headerSilver = 205u | (210u << 8) | (221u << 16);
 
 // Keep only the selected font's texture decoded and resident.
 static const BMFont *font = &BMFONT_DEJAVU_SANS;
@@ -119,7 +88,7 @@ int reserveUIFontVRAM(void) {
     return -1;
   if (fontVramSize != 0)
     return 0;
-  const BMFont *const fonts[] = {&BMFONT_DEJAVU_SANS, &BMFONT_PSBBN};
+  const BMFont *const fonts[] = {&BMFONT_DEJAVU_SANS, &BMFONT_PSBBN_NEXUS};
   u32 largest = 0;
 
   for (int i = 0; i < UI_FONT_COUNT; i++) {
@@ -152,21 +121,18 @@ static void releaseFontPages(void) {
 
 static void releaseGraphicsResources(void) {
   finishGraphicsTransfers();
+  uiMenuFocusClose();
+  uiMenuTextClose();
   // Font pages use the reserved user buffer, not texture-manager allocations.
   releaseFontPages();
   releaseGraphicsTexture(icons);
   free(icons);
   icons = NULL;
-  releaseGraphicsTexture(gridSelector);
-  free(gridSelector);
-  gridSelector = NULL;
-  releaseGraphicsTexture(&gameOptionsLogo.texture);
-  releaseGraphicsTexture(&classicLogo.texture);
-  releaseGraphicsTexture(&settingsLogo.texture);
+  releaseGraphicsTexture(&headerLogo.texture);
   graphicsInitialized = 0;
 }
 
-static void prepareLunaLogoTexture(LunaLogo *logo, const unsigned char *coverage) {
+static void prepareLunaLogoTexture(LunaLogo *logo, const unsigned char *coverage, u32 rgb) {
   // Leave a transparent border around each native-size wordmark.
   GSTEXTURE *texture = &logo->texture;
   texture->Width = 1;
@@ -181,31 +147,15 @@ static void prepareLunaLogoTexture(LunaLogo *logo, const unsigned char *coverage
     return;
   u32 *pixels = texture->Mem;
   for (int i = 0; i < count; i++)
-    pixels[i] = 0x00ffffff;
+    pixels[i] = rgb;
   for (int y = 0; y < logo->height; y++)
     for (int x = 0; x < logo->width; x++) {
       const u32 alpha = coverage[y * logo->width + x] * 128U / 255U;
-      pixels[(y + 1) * texture->Width + x + 1] = 0x00ffffff | (alpha << 24);
+      pixels[(y + 1) * texture->Width + x + 1] = rgb | (alpha << 24);
     }
 }
 
-static void prepareClassicLogo(void) {
-  // Repeat each mask row so both interlaced fields sample the same strokes
-  // when Classic draws the wordmark at its native 78 x 12 size.
-  static const char mask[GAME_OPTIONS_LOGO_HEIGHT / 2][GAME_OPTIONS_LOGO_WIDTH + 1] = {
-      "##             " "      " "##           ##" "      " "###############" "      " "###############",
-      "##             " "      " "##           ##" "      " "             ##" "      " "             ##",
-      "##             " "      " "##           ##" "      " "             ##" "      " "###############",
-      "##             " "      " "##             " "      " "##           ##" "      " "##           ##",
-      "##             " "      " "##             " "      " "##           ##" "      " "##           ##",
-      "###############" "      " "###############" "      " "##           ##" "      " "##           ##",
-  };
-  unsigned char coverage[GAME_OPTIONS_LOGO_WIDTH * GAME_OPTIONS_LOGO_HEIGHT];
-  for (int y = 0; y < GAME_OPTIONS_LOGO_HEIGHT; y++)
-    for (int x = 0; x < GAME_OPTIONS_LOGO_WIDTH; x++)
-      coverage[y * GAME_OPTIONS_LOGO_WIDTH + x] = mask[y / 2][x] == '#' ? 255 : 0;
-  prepareLunaLogoTexture(&classicLogo, coverage);
-}
+static void prepareCounterGlyphs(GSTEXTURE *page);
 
 static void prepareFontPageAlpha(GSTEXTURE *page) {
   // The shared PNG decoder uses inverted GS alpha for artwork. Fonts need
@@ -232,7 +182,7 @@ int setUIFont(UIFont selection) {
   if (selection == activeUIFont && fontPages != NULL)
     return 0;
   const BMFont *next = selection == UI_FONT_PSBBN ?
-                           &BMFONT_PSBBN : &BMFONT_DEJAVU_SANS;
+                           &BMFONT_PSBBN_NEXUS : &BMFONT_DEJAVU_SANS;
   const u32 pageSize = gsKit_texture_size(next->scaleW, next->scaleH,
                                            GS_PSM_CT32);
   if (pageSize * next->pageCount > fontVramSize)
@@ -264,6 +214,7 @@ int setUIFont(UIFont selection) {
   for (int i = 0; i < next->pageCount; i++) {
     GSTEXTURE *page = fontPages[i];
     prepareFontPageAlpha(page);
+    if (i == 0) prepareCounterGlyphs(page);
     page->Vram = fontVram + pageSize * i;
     gsKit_setup_tbw(page);
     SyncDCache(page->Mem, (u8 *)page->Mem + pageSize);
@@ -280,7 +231,8 @@ int initGraphics() {
   if (font->pageCount == 0) {
     return -1;
   }
-  if (setUIFont(activeUIFont))
+  if (setUIFont(activeUIFont) &&
+      (activeUIFont == UI_FONT_DEJAVU || setUIFont(UI_FONT_DEJAVU)))
     goto fail;
 
   // Upload icons texture to GS
@@ -291,28 +243,7 @@ int initGraphics() {
   }
   prepareIconsAlpha();
   if(!bindTextureSafe(gsGlobal,icons))goto fail;
-  prepareLunaLogoTexture(&gameOptionsLogo, GAME_OPTIONS_LOGO_ALPHA);
-  prepareLunaLogoTexture(&settingsLogo, SETTINGS_LOGO_ALPHA);
-  prepareClassicLogo();
-
-  gridSelector = calloc(sizeof(GSTEXTURE), 1);
-  if (gridSelector != NULL &&
-      gsKit_texture_png_mem(gsGlobal, gridSelector, (void *)GRID_SELECTOR_PNG,
-                            SIZE_GRID_SELECTOR_PNG, 0, 0) == 0) {
-    prepareGridSelector(gridSelector);
-    gridSelector->Filter = GS_FILTER_LINEAR;
-    if (!bindTextureSafe(gsGlobal, gridSelector)) {
-      releaseGraphicsTexture(gridSelector);
-      free(gridSelector);
-      gridSelector = NULL;
-    }
-  } else {
-    if (gridSelector != NULL) {
-      releaseGraphicsTexture(gridSelector);
-      free(gridSelector);
-      gridSelector = NULL;
-    }
-  }
+  prepareLunaLogoTexture(&headerLogo, LUNA_WORDMARK_ALPHA, headerSilver);
 
   graphicsInitialized = 1;
   return 0;
@@ -370,90 +301,53 @@ void drawIconScaled(float x, float y, int z, uint64_t color, IconType iconType, 
   drawIconScaledOpacity(x,y,z,color,iconType,scale,1);
 }
 
-static void drawLunaLogoFallback(float centerX,float top,float width,int z,uint64_t color) {
-  if(icons==NULL||width<=0||((color>>24)&255)==0)return;
-  int filter=icons->Filter;
-  icons->Filter=GS_FILTER_LINEAR;
-  if(!bindTextureSafe(gsGlobal,icons)) {icons->Filter=filter;return;}
-  GSTEST savedTest=*gsGlobal->Test;
-  uint64_t savedBlend=gsGlobal->PrimAlpha;
-  int savedAlpha=gsGlobal->PrimAlphaEnable,savedPabe=gsGlobal->PABE;
-  gsKit_set_test(gsGlobal,GS_ATEST_OFF);
-  gsGlobal->PrimAlphaEnable=GS_SETTING_ON;
-  gsKit_set_primalpha(gsGlobal,GS_SETREG_ALPHA(0,1,0,1,0),0);
-  float left=roundf(centerX-width*.5f),y=roundf(top);
-  // Texture modulation uses 128 as neutral white; callers use standard RGB.
-  uint64_t tint=GS_SETREG_RGBA((color&255)/2,((color>>8)&255)/2,
-      ((color>>16)&255)/2,(color>>24)&255);
-  gsKit_prim_sprite_texture(gsGlobal,icons,left,y,LUNA_LOGO.x+.5f,LUNA_LOGO.y+.5f,
-      left+width,y+width*109.0f/710.0f,LUNA_LOGO.x+LUNA_LOGO.width-.5f,
-      LUNA_LOGO.y+LUNA_LOGO.height-.5f,z,tint);
-  icons->Filter=filter;
-  gsKit_set_primalpha(gsGlobal,savedBlend,savedPabe);
-  gsGlobal->PrimAlphaEnable=savedAlpha;
-  *gsGlobal->Test=savedTest;
-  gsKit_set_test(gsGlobal,savedTest.ATE?GS_ATEST_ON:GS_ATEST_OFF);
-}
-
-static void drawStandardLunaLogo(LunaLogo *logo, float centerX, float top,
-                                 float width, int z, uint64_t color) {
-  if(width<=0||((color>>24)&255)==0)return;
-  GSTEXTURE *texture=&logo->texture;
-  // All standard wordmarks share the Start menu's ink; retain each screen's fade.
-  color=GS_SETREG_RGBA(179,198,216,(color>>24)&255);
-  texture->Filter=fabsf(width-logo->width)<.01f?GS_FILTER_NEAREST:GS_FILTER_LINEAR;
-  // Keep a usable logo if this optional texture cannot be allocated or bound.
-  if(texture->Mem==NULL||!bindTextureSafe(gsGlobal,texture)) {
-    drawLunaLogoFallback(centerX,top,width,z,color);
-    return;
+// Keep the header at native resolution in both display modes. The icon
+// atlas remains available if the optional wordmark cannot be bound.
+static void drawHeaderLogo(float left, float top, int z, uint64_t color) {
+  unsigned alpha=(color>>24)&255;
+  if(!alpha)return;
+  GSTEXTURE *texture=&headerLogo.texture;
+  float u=1,v=1,u2=1+headerLogo.width,v2=1+headerLogo.height;
+  uint64_t tint=GS_SETREG_RGBA(128,128,128,alpha);
+  if(!texture->Mem || !bindTextureSafe(gsGlobal,texture)) {
+    if(!icons || !bindTextureSafe(gsGlobal,icons))return;
+    texture=icons;
+    u=LUNA_LOGO.x+.5f;v=LUNA_LOGO.y+.5f;
+    u2=LUNA_LOGO.x+LUNA_LOGO.width-.5f;
+    v2=LUNA_LOGO.y+LUNA_LOGO.height-.5f;
+    tint=GS_SETREG_RGBA(103,105,111,alpha);
   }
+  int filter=texture->Filter;
+  texture->Filter=texture==icons?GS_FILTER_LINEAR:GS_FILTER_NEAREST;
   GSTEST savedTest=*gsGlobal->Test;
   uint64_t savedBlend=gsGlobal->PrimAlpha;
   int savedAlpha=gsGlobal->PrimAlphaEnable,savedPabe=gsGlobal->PABE;
   gsKit_set_test(gsGlobal,GS_ATEST_OFF);
   gsGlobal->PrimAlphaEnable=GS_SETTING_ON;
   gsKit_set_primalpha(gsGlobal,GS_SETREG_ALPHA(0,1,0,1,0),0);
-  float left=roundf(centerX-width*.5f),y=roundf(top);
-  uint64_t tint=GS_SETREG_RGBA((color&255)/2,((color>>8)&255)/2,
-      ((color>>16)&255)/2,(color>>24)&255);
-  // Full texel bounds and native-size sampling avoid another filtering pass.
-  gsKit_prim_sprite_texture(gsGlobal,texture,left,y,1,1,
-      left+width,y+width*logo->height/logo->width,
-      1+logo->width,1+logo->height,z,tint);
+  float x=roundf(left),y=roundf(top);
+  gsKit_prim_sprite_texture(gsGlobal,texture,x,y,u,v,
+      x+headerLogo.width,y+headerLogo.height,u2,v2,z,tint);
+  texture->Filter=filter;
   gsKit_set_primalpha(gsGlobal,savedBlend,savedPabe);
   gsGlobal->PrimAlphaEnable=savedAlpha;
   *gsGlobal->Test=savedTest;
   gsKit_set_test(gsGlobal,savedTest.ATE?GS_ATEST_ON:GS_ATEST_OFF);
 }
 
-static void drawThemedLunaLogo(LunaLogo *logo, float centerX, float top,
-                               float width, int z, uint64_t color) {
-  if (!authoredTextLayout &&
-      uiUndergroundLogoDraw(centerX, top, width, z, ((color >> 24) & 255) / 128.0f))
-    return;
-  drawStandardLunaLogo(logo, centerX, top, width, z, color);
+static int drawHeaderTheme(float centerX, float top, int z, uint64_t color) {
+  return !authoredTextLayout &&
+      uiUndergroundLogoDraw(centerX,top,THEMED_LOGO_WIDTH,z,((color>>24)&255)/128.0f);
+}
+
+void drawLunaLogo(float centerX, float top, int z, uint64_t color, int themed) {
+  if(themed && drawHeaderTheme(centerX,top,z,color))return;
+  drawHeaderLogo(centerX-headerLogo.width*.5f,top,z,color);
 }
 
 void drawSettingsLunaLogo(float left, float top, int z, uint64_t color, int themed) {
-  // Preserve the themed artwork's original size and position in Appearance.
-  if (themed && !authoredTextLayout &&
-      uiUndergroundLogoDraw(left + gameOptionsLogo.width * .5f, top, gameOptionsLogo.width,
-                            z, ((color >> 24) & 255) / 128.0f))
-    return;
-  drawStandardLunaLogo(&settingsLogo, left + settingsLogo.width * .5f, top,
-                       settingsLogo.width, z, color);
-}
-
-void drawLunaLogo(float centerX, float top, float width, int z, uint64_t color) {
-  drawThemedLunaLogo(&gameOptionsLogo, centerX, top, width, z, color);
-}
-
-void drawClassicLunaLogo(float centerX, float top, float width, int z, uint64_t color) {
-  drawThemedLunaLogo(&classicLogo, centerX, top, width, z, color);
-}
-
-void drawGameOptionsLogo(float centerX, float top, float width, int z, uint64_t color) {
-  drawStandardLunaLogo(&classicLogo, centerX, top, width, z, color);
+  if(themed && drawHeaderTheme(left+THEMED_LOGO_WIDTH*.5f,top,z,color))return;
+  drawHeaderLogo(left,top,z,color);
 }
 
 // Draws the icon in [x1,y1],[x2,y2] window.
@@ -481,30 +375,33 @@ void drawIconWindow(int x1, int y1, int x2, int y2, int z, uint64_t color, uint8
   drawIcon(x1, y1, z, color, iconType);
 }
 
-void drawMenuRowSelector(int left, int top, int right) {
-  const int plateTop = psbbnFieldStableY(top - 3);
-  const int plateBottom = psbbnFieldStableY(top + getFontLineHeight() + 3);
-  const int insetLeft = left + 6;
-  const int insetRight = right - 6;
-  const int underground = uiUndergroundIsGlass(getGlassColorPreset());
-
-  // Cover both interlaced fields without thin horizontal rules that shimmer.
-  gsKit_prim_sprite(gsGlobal, insetLeft, plateTop, insetRight, plateBottom, 2,
-                    glassPresetColor(0x16, 0x54, 0x82, 0x38));
-  gsKit_prim_sprite(gsGlobal, insetLeft - 4, plateTop, insetLeft + 6, plateBottom, 3,
-                    underground ? glassPresetColor(0x48, 0xB8, 0xF0, 0x10) :
-                                  GS_SETREG_RGBA(0x48, 0xB8, 0xF0, 0x10));
-  gsKit_prim_sprite(gsGlobal, insetLeft - 2, plateTop, insetLeft + 4, plateBottom, 4,
-                    underground ? glassPresetColor(0x70, 0xD0, 0xFF, 0x24) :
-                                  GS_SETREG_RGBA(0x70, 0xD0, 0xFF, 0x24));
-  gsKit_prim_sprite(gsGlobal, insetLeft, plateTop, insetLeft + 2, plateBottom, 5,
-                    underground ? glassPresetColor(0xB0, 0xE8, 0xFF, 0x78) :
-                                  GS_SETREG_RGBA(0xB0, 0xE8, 0xFF, 0x78));
+static uint64_t fadeColor(uint64_t color,float opacity) {
+  unsigned alpha=(unsigned)((color>>24)&255);
+  return (color&~(0xffULL<<24))|((uint64_t)(alpha*opacity)<<24);
 }
 
-void drawListScrollbar(int x, int top, int bottom, int total, int first,
-                       int visible, int z) {
-  if (visible <= 0 || total <= visible || bottom <= top)
+static void scrollbarRail(int x, int top, int bottom, float y, float thumb, int z, float opacity) {
+  // Vertical edges and a substantial thumb stay legible on interlaced output.
+  gsKit_prim_sprite(gsGlobal, x + 2, top, x + 4, bottom, z,
+                    fadeColor(glassPresetColor(0x78, 0x9A, 0xB0, 0x24), opacity));
+  gsKit_prim_sprite(gsGlobal, x, y, x + 6, y + thumb, z + 1,
+                    fadeColor(glassPresetColor(0x78, 0xBD, 0xD7, 0x58), opacity));
+  gsKit_prim_sprite(gsGlobal, x + 2, y, x + 4, y + thumb, z + 2,
+                    fadeColor(glassPresetColor(0xB0, 0xE8, 0xFF, 0x70), opacity));
+}
+
+void drawMenuScrollbar(int x, int top, int bottom, int total, float first,
+                       int visible, int z, float opacity) {
+  if (visible <= 0 || total <= visible || bottom <= top || opacity <= 0) return;
+  float height = bottom - top;
+  float thumb = fminf(height, fmaxf(16, height * visible / total));
+  float progress = fminf(1, fmaxf(0, first / (total - visible)));
+  scrollbarRail(x, top, bottom, top + (height - thumb) * progress, thumb, z, fminf(1, opacity));
+}
+
+void drawListScrollbarFade(int x, int top, int bottom, int total, int first,
+                           int visible, int z, float opacity) {
+  if (visible <= 0 || total <= visible || bottom <= top || opacity <= 0)
     return;
   const int height = bottom - top;
   int thumb = (int)((int64_t)height * visible / total);
@@ -514,13 +411,12 @@ void drawListScrollbar(int x, int top, int bottom, int total, int first,
   if (first > total - visible) first = total - visible;
   const int y = top + (int)((int64_t)(height - thumb) * first /
                              (total - visible));
-  // Vertical edges and a substantial thumb stay legible on interlaced output.
-  gsKit_prim_sprite(gsGlobal, x + 2, top, x + 4, bottom, z,
-                    glassPresetColor(0x78, 0x9A, 0xB0, 0x24));
-  gsKit_prim_sprite(gsGlobal, x, y, x + 6, y + thumb, z + 1,
-                    glassPresetColor(0x78, 0xBD, 0xD7, 0x58));
-  gsKit_prim_sprite(gsGlobal, x + 2, y, x + 4, y + thumb, z + 2,
-                    glassPresetColor(0xB0, 0xE8, 0xFF, 0x70));
+  scrollbarRail(x, top, bottom, y, thumb, z, fminf(1, opacity));
+}
+
+void drawListScrollbar(int x, int top, int bottom, int total, int first,
+                       int visible, int z) {
+  drawListScrollbarFade(x, top, bottom, total, first, visible, z, 1);
 }
 
 // Scale the controls around the existing footer center. The reserved height
@@ -625,11 +521,6 @@ void drawPromptBar(int left, int top, int right, int bottom, int z,
   }
 }
 
-static uint64_t promptFade(uint64_t color,float opacity) {
-  unsigned alpha=(unsigned)((color>>24)&255);
-  return (color&~(0xffULL<<24))|((uint64_t)(alpha*opacity)<<24);
-}
-
 static int promptMatch(PromptBar bar,IconType icon) {
   for(int i=0;i<bar.count;i++)
     if(bar.items[i].label && bar.items[i].icon==icon)return i;
@@ -644,11 +535,11 @@ static void drawPromptTransitionItem(int x,int top,int right,int bottom,int z,
   drawFooterIcon(x, top, bottom, z, button->icon, opacity);
   int textX=x+footerIconAdvance(button->icon);
   if(from && to && strcmp(from->label,to->label)) {
-    drawPromptTextWindow(textX,top,right,bottom,z,promptFade(color,opacity*(1-progress)),
+    drawPromptTextWindow(textX,top,right,bottom,z,fadeColor(color,opacity*(1-progress)),
                     ALIGN_VCENTER,from->label);
-    drawPromptTextWindow(textX,top,right,bottom,z,promptFade(color,opacity*progress),
+    drawPromptTextWindow(textX,top,right,bottom,z,fadeColor(color,opacity*progress),
                     ALIGN_VCENTER,to->label);
-  } else drawPromptTextWindow(textX,top,right,bottom,z,promptFade(color,opacity),
+  } else drawPromptTextWindow(textX,top,right,bottom,z,fadeColor(color,opacity),
                           ALIGN_VCENTER,button->label);
 }
 
@@ -730,13 +621,13 @@ void drawMenuPromptBar(MenuPromptTransition *state,int left,int top,int right,
   int fromLeft=from.note&&from.count?left+(right-left)/2:left;
   int toLeft=to.note&&to.count?left+(right-left)/2:left;
   if(from.note&&to.note&&!strcmp(from.note,to.note))
-    drawPromptTextWindow(left,top,to.count?toLeft-footerGap():right,bottom,z,promptFade(color,opacity),
+    drawPromptTextWindow(left,top,to.count?toLeft-footerGap():right,bottom,z,fadeColor(color,opacity),
                    to.count?ALIGN_VCENTER:ALIGN_CENTER,to.note);
   else {
     if(from.note)drawPromptTextWindow(left,top,from.count?fromLeft-footerGap():right,bottom,z,
-        promptFade(color,opacity*(1-progress)),from.count?ALIGN_VCENTER:ALIGN_CENTER,from.note);
+        fadeColor(color,opacity*(1-progress)),from.count?ALIGN_VCENTER:ALIGN_CENTER,from.note);
     if(to.note)drawPromptTextWindow(left,top,to.count?toLeft-footerGap():right,bottom,z,
-        promptFade(color,opacity*progress),to.count?ALIGN_VCENTER:ALIGN_CENTER,to.note);
+        fadeColor(color,opacity*progress),to.count?ALIGN_VCENTER:ALIGN_CENTER,to.note);
   }
   for(int i=0;i<from.count;i++) {
     const ButtonPrompt *source=&from.items[i];if(!source->label)continue;
@@ -755,13 +646,15 @@ void drawMenuPromptBar(MenuPromptTransition *state,int left,int top,int right,
 // Returns line height for used font
 uint8_t getFontLineHeight() { return font->lineHeight; }
 
-// Returns pointer to the glyph or NULL if the font doesn't have a glyph for this character
+// Show a replacement for unsupported printable code points in psbbn-Nexus.
 const BMFontChar *getGlyph(uint32_t character) {
   for (int i = 0; i < font->bucketCount; i++) {
     if ((font->buckets[i].startChar <= character) && (font->buckets[i].endChar >= character)) {
       return &font->buckets[i].chars[character - font->buckets[i].startChar];
     }
   }
+  if (activeUIFont == UI_FONT_PSBBN && character >= 32 && character != '?')
+    return getGlyph('?');
   return NULL;
 }
 
@@ -809,6 +702,8 @@ static void beginFontDraw(void) {
   gsGlobal->Test->AFAIL = 0;
   gsKit_set_test(gsGlobal, GS_ATEST_ON);
 }
+
+#include "menu_text.inc"
 
 // Draws the text with specified max dimensions relative to x and y
 // Returns the bottom Y coordinate of the last line that can be used to draw the next text
@@ -1151,6 +1046,8 @@ void drawTextLineScaled(int x, int y, int right, int z, float scale,
   gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
 }
 
+#include "library_counter.inc"
+
 void drawTextLineScaledCrisp(int x, int y, int right, int z, float scale,
                         uint64_t color, const char *text) {
   color = glassTextColor(color);
@@ -1199,55 +1096,6 @@ void drawTextLineScaledCrisp(int x, int y, int right, int z, float scale,
 }
 
 #include "about_luna.inc"
-
-int drawTextMarquee(int x1, int y, int x2, int z, uint64_t color, const char *text, int scrollX) {
-  color = glassTextColor(color);
-  float curX = x1 - scrollX;
-  const int previousAlphaTest = gsGlobal->Test->ATST;
-  const int previousAlphaReference = gsGlobal->Test->AREF;
-  const int previousAlphaFail = gsGlobal->Test->AFAIL;
-
-  beginFontDraw();
-
-  const char *cursor = text;
-  while (*cursor && *cursor != '\n') {
-    uint32_t character = lunaUTF8Next(&cursor);
-    const BMFontChar *glyph = getGlyph(character);
-    if (glyph == NULL)
-      continue;
-
-    float glyphLeft = curX + glyph->xoffset;
-    float glyphRight = glyphLeft + glyph->width;
-    if (glyph->width > 0 && glyphRight > x1 && glyphLeft < x2) {
-      float clippedLeft = (glyphLeft < x1) ? x1 : glyphLeft;
-      float clippedRight = (glyphRight > x2) ? x2 : glyphRight;
-      float textureScale = (glyph->width + 1.0f) / glyph->width;
-      float u1 = glyph->x + (clippedLeft - glyphLeft) * textureScale;
-      float u2 = glyph->x + (clippedRight - glyphLeft) * textureScale;
-      gsKit_prim_sprite_texture(gsGlobal, fontPages[glyph->page],
-                                clippedLeft, y + glyph->yoffset, u1, glyph->y,
-                                clippedRight, y + glyph->yoffset + glyph->height,
-                                u2, glyph->y + glyph->height + 1, z, color);
-    }
-
-    curX += glyph->xadvance;
-    if (authoredTextLayout && glyph->kernings && *cursor != '\0') {
-      const char *next = cursor;
-      uint32_t nextCharacter = lunaUTF8Next(&next);
-      for (int k = 0; k < glyph->kerningsCount; k++) {
-        if (glyph->kernings[k].secondChar == nextCharacter)
-          curX += glyph->kernings[k].amount;
-      }
-    }
-  }
-
-  gsGlobal->Test->ATST = previousAlphaTest;
-  gsGlobal->Test->AREF = previousAlphaReference;
-  gsGlobal->Test->AFAIL = previousAlphaFail;
-  gsKit_set_test(gsGlobal, GS_ATEST_ON);
-  gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 0, 1, 0), 0);
-  return y + font->lineHeight;
-}
 
 typedef struct {
   const uint8_t *data;

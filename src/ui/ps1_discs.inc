@@ -38,12 +38,14 @@ int uiPs1DiscManage(Target *target) {
   char status[192];snprintf(status,sizeof(status),"%s",target->discs && target->discs->error[0]?
     target->discs->error:suggestion?suggestion:target->discs?
     "Select a disc to reorder or remove it.":"Suggested order. Check the images and confirm every disc is present.");
-  int selected=0,result=0;BrowserSelector selector={.selected=-1};
+  int selected=0,result=0,resume=1;BrowserSelector selector={.selected=-1};
   for(;;) {
+    if(resume)fileMenuResume(&selector);
     drawBrowserFrameSelected(lunaText("Manage discs"),target->name,lunaText(status),
       PROMPT_TWO(ICON_CROSS,lunaText("Select"),ICON_TRIANGLE,lunaText("Back")),
       (int)set->count+2,selected,ps1DiscRow,set,&selector);
-    int input=readInput();
+    int input=vmcListInput(&selector,&selected,(int)set->count+2);
+    resume=input&(PAD_CROSS|PAD_CIRCLE|PAD_TRIANGLE);
     int saveOnExit=0;
     if(input&(PAD_CIRCLE|PAD_TRIANGLE)) {
       if(!ps1DiscOrderChanged(set,saved))break;
@@ -55,9 +57,7 @@ int uiPs1DiscManage(Target *target) {
       saveOnExit=1;
       input=PAD_CROSS;
     }
-    if(input&PAD_UP)selected=(selected+(int)set->count+1)%((int)set->count+2);
-    else if(input&PAD_DOWN)selected=(selected+1)%((int)set->count+2);
-    else if(input&PAD_CROSS) {
+    if(input&PAD_CROSS) {
       if(!saveOnExit && (unsigned)selected<set->count) {
         static const char *const actions[]={"Move earlier","Move later","Remove disc","Revalidate image"};
         int action=ps1Action("Disc order",set->paths[selected],"The first entry is Disc 1.",actions,4,0);
@@ -118,7 +118,6 @@ int uiPs1DiscManage(Target *target) {
           snprintf(status,sizeof(status),"%s","Playlist saved. Refresh the library from Storage Devices.");
         }
       }
-      selector.selected=-1;
     }
   }
   free(set);return result;

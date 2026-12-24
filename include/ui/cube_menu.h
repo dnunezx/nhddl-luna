@@ -1,18 +1,23 @@
 #ifndef LUNA_CUBE_MENU_H
 #define LUNA_CUBE_MENU_H
 #include <stdint.h>
+#include "ui/menu_focus.h"
 
 struct LunaMenuCubes;
 void uiCubeMenuSetAppearance(const struct LunaMenuCubes *style);
-// Draw a steady pair of samples in the active Appearance submenu.
-void uiCubeAppearancePreviewDraw(float opacity);
+// Show a live formation for Motion and paired material samples otherwise.
+void uiCubeAppearancePreviewDraw(float opacity,int motion);
 
 enum { LUNA_MENU_VISIBLE_ROWS = 7 };
-static inline int uiMenuVisibleRows(int capacity) {
+enum { LUNA_MENU_PANEL_ROWS = 8 };
+static inline int uiMenuPanelRows(int capacity) {
   if(capacity<1)return 1;
-  return capacity<LUNA_MENU_VISIBLE_ROWS?capacity:LUNA_MENU_VISIBLE_ROWS;
+  return capacity<LUNA_MENU_PANEL_ROWS?capacity:LUNA_MENU_PANEL_ROWS;
 }
 int uiMenuFirstRow(int first,int visible,int selected,int count);
+int uiCubeMenuRepeating(void);
+int uiMenuRepeatInput(int held,int input,int *frames,int fps);
+void uiMenuPageTitle(const char *section,const char *title,float opacity);
 
 // Native-size menu text, fitted at UTF-8 boundaries with an ellipsis when needed.
 void uiCubeMenuTextDraw(int left, int top, int right, int z, uint64_t color,
@@ -41,6 +46,11 @@ typedef struct {
   const char *const *tabs;
   int tabCount, selectedTab;
   int listBottom; // Optional row-area limit in 480-line layout coordinates.
+  int listRight; // Optional space for a preview beside the controls.
+  int menuAccents; // Interface controls with a live font and color preview.
+  int browserLayout; // Preserve literal filenames and details supplied by the browser.
+  int (*disabled)(void *context,int row);
+  int *firstRow; // Optional scroll position owned by this section.
 } LunaCubePage;
 enum { LUNA_CUBE_SUBMENU_STAY, LUNA_CUBE_SUBMENU_BACK, LUNA_CUBE_SUBMENU_DONE };
 typedef struct {
@@ -49,6 +59,7 @@ typedef struct {
   void (*draw)(void *context, float opacity);
   int (*input)(void *context, int buttons);
   void (*end)(void *context);
+  int paneWidth;  // Design units at 640 wide. Zero uses the standard 500.
 } LunaCubeSubmenu;
 typedef struct {
   const char *title;
@@ -67,13 +78,14 @@ typedef struct {
   int (*input)(void *context, int buttons);
   void (*footer)(void *context, float pageProgress);
   enum { CUBE_LOGO_DEFAULT, CUBE_LOGO_SETTINGS, CUBE_LOGO_SETTINGS_THEMED, CUBE_LOGO_CLASSIC } logo;
-  // Hubs with more than seven entries scroll through them.
+  // Standalone lists also support shoulder-button page jumps.
   int scrollable;
-  int roomierLayout;
+  int settingsLayout; // Nexus System Configuration column, up to eight visible rows.
   int literalLabels;
+  int *firstRow; // Optional window to restore on return to a standalone list.
   int (*drawSubtitle)(void *context, float left, float top, float right, float bottom, float opacity);
 } LunaCubeHub;
-// Up to seven visible rows, with one additional crystal during scrolling.
+// The scene also accommodates one partially visible row while scrolling.
 int uiCubeHubLoop(int *selected, const char *status, const LunaCubeHub *hub);
 // Redraw the active hub or page beneath a blocking picker, without presenting.
 void uiCubeHubDrawBackdrop(void);
@@ -93,9 +105,9 @@ void uiCubeGenreBegin(void);
 void uiCubeGenreDraw(const LunaGenreCrystal *crystals,int count,float sceneScale);
 void uiCubeGenreEnd(void);
 typedef struct {
-  int selected,first,fromY,toY;
-  unsigned int startMs;
-  int glideMs;
+  int selected,first;
+  LunaMenuFocus menuFocus;
+  int repeated; // Input from a standalone page outside the hub controller.
 } LunaCubePageFocus;
 // Replace the active page's contents while retaining its expanded crystal.
 void uiCubeHubPageDraw(const LunaCubePage *page, int selected,

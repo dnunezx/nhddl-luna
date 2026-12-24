@@ -49,17 +49,17 @@ static int ps1ChooseRoot(char root[8]) {
   BrowserRoot *roots = calloc(BROWSER_MAX_ROOTS, sizeof(*roots));
   if (!roots) return 0;
   int count = ps1CollectRoots(roots), selected = 0, result = 0;
+  for(int i=0;i<count;i++)if(!strcmp(root,roots[i].path))selected=i;
   BrowserSelector selector = {.selected = -1};
+  fileMenuResume(&selector);
   for (;;) {
     drawBrowserFrameSelected(lunaText("PlayStation memory cards"), lunaText("Choose a drive"),
         count ? lunaText("Choose where the card set will be stored.") : lunaText("No supported local drives found."),
         PROMPT_TWO(ICON_CROSS, lunaText("Select"), ICON_TRIANGLE, lunaText("Back")),
         count, selected, rootRow, roots, &selector);
-    int input = readInput();
+    int input = vmcListInput(&selector,&selected,count);
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) break;
-    if (count && (input & PAD_UP)) selected = (selected + count - 1) % count;
-    else if (count && (input & PAD_DOWN)) selected = (selected + 1) % count;
-    else if (count && (input & PAD_CROSS)) { snprintf(root, 8, "%.6s", roots[selected].path); result = 1; break; }
+    if (count && (input & PAD_CROSS)) { snprintf(root, 8, "%.6s", roots[selected].path); result = 1; break; }
   }
   free(roots); return result;
 }
@@ -131,8 +131,9 @@ static void ps1CardActions(const char *base,int slot) {
 static void ps1ManageBase(const char *base,int initialSlot) {
   if(initialSlot>=0){ps1CardActions(base,initialSlot);return;}
   static const char *const actions[]={"Slot 1","Slot 2","Create missing cards","Back up both cards","Restore backup","Recover cards"};
+  int action=0;
   for(;;) {
-    int action=ps1Action("PlayStation memory cards",base,"Games selecting these cards share saved data.",actions,6,0);if(action<0)return;
+    action=ps1Action("PlayStation memory cards",base,"Games selecting these cards share saved data.",actions,6,action);if(action<0)return;
     if(action<2){ps1CardActions(base,action);continue;}
     if(action==5){ps1Recover(base);continue;}
     char path[256];const char *error=NULL;
@@ -181,19 +182,19 @@ void uiPs1VmcDescribe(const LunaPsxVmcSettings *s,char name[64],char slots[2][32
   }
 }
 static int ps1BrowseSets(Target *target,LunaPsxVmcSettings *settings) {
-  char root[8];
+  char root[8]="";
   while(ps1ChooseRoot(root)) {
     Ps1SetEntry *sets=calloc(128,sizeof(*sets));if(!sets)return 0;
     ps1Busy("Reading shared memory cards...");int count=ps1LoadSets(root,sets),selected=0;BrowserSelector selector={.selected=-1};
+    fileMenuResume(&selector);
     for(;;) {
       drawBrowserFrameSelected(lunaText("PlayStation memory cards"),root,
           target?lunaText("Choose a shared pair. The selection saves automatically."):lunaText("Create shared cards, or open a pair to manage its saves."),
           PROMPT_TWO(ICON_CROSS,target?lunaText("Select/Create"):lunaText("Open/Create"),ICON_TRIANGLE,lunaText("Back")),
           count+2,selected,ps1SetRow,sets,&selector);
-      int input=readInput();if(input&(PAD_CIRCLE|PAD_TRIANGLE))break;
-      if(input&PAD_UP)selected=(selected+count+1)%(count+2);
-      else if(input&PAD_DOWN)selected=(selected+1)%(count+2);
-      else if(input&PAD_CROSS) {
+      int input=vmcListInput(&selector,&selected,count+2);
+      if(input&(PAD_CIRCLE|PAD_TRIANGLE))break;
+      if(input&PAD_CROSS) {
         int changed=0;
         if(!selected)changed=ps1CreateAt(root,target,settings);
         else if(target)changed=ps1Assign(target,settings,root,selected==1?"":sets[selected-2].key);
@@ -202,7 +203,9 @@ static int ps1BrowseSets(Target *target,LunaPsxVmcSettings *settings) {
           else snprintf(base,sizeof(base),"%s/POPS/CARDS/%s",root,sets[selected-2].key);
           ps1ManageBase(base,-1);
         }
-        if(changed){free(sets);return 1;}count=ps1LoadSets(root,sets);if(selected>count+1)selected=count+1;selector.selected=-1;
+        if(changed){free(sets);return 1;}
+        count=ps1LoadSets(root,sets);if(selected>count+1)selected=count+1;
+        fileMenuResume(&selector);
       }
     }
     free(sets);

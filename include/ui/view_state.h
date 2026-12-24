@@ -48,7 +48,7 @@ AmbientOrbsColor loadAmbientOrbsColor(Target *target, AmbientOrbsColorPart part)
 // Glass color is a library-wide preference; invalid or absent data uses Original.
 GlassColorPreset loadGlassColorPreset(Target *target);
 
-// The UI font defaults to DejaVu Sans when no valid preference exists.
+// Fresh installations use psbbn-Nexus. Existing font choices are preserved.
 UIFont loadUIFont(Target *target);
 
 // Ambient sound defaults to on when no valid preference has been saved.

@@ -2,6 +2,7 @@
 #include "ui/psnow_genre_model.h"
 #include "ui/psnow_genre_render.h"
 #include "ui/cube_menu.h"
+#include "ui/menu_text.h"
 #include "ui/language.h"
 #include "ui/pad.h"
 #include "ui/view_internal.h"
@@ -17,8 +18,9 @@ typedef struct {
   PsnowGenreModel model;
   int genres[PSNOW_GENRE_ITEMS],counts[PSNOW_GENRE_ITEMS],count,assign;
   int inGames,assignFromGames,gameSelected;
-  int assignGenre,assignSelected,assignHeld;
+  int assignGenre,assignSelected,assignHeld,assignFrames;
   LunaCubePageFocus assignFocus;
+  LunaMenuFocus gameFocus;
   uint32_t assignRepeatAt;
   TargetList *library,*games;
   LunaGenreBrowser *state;
@@ -67,6 +69,7 @@ static int openGames(GenreMenu *m,int genre) {
   setGenreCoverArt(1);
   if(lunaGenreFilter(m->games,m->library,m->platform,m->favorites,genre))return -1;
   m->state->genre=genre;m->state->inGames=m->inGames=1;m->assign=0;
+  m->gameFocus=(LunaMenuFocus){0};
   m->gameSelected=targetViewIndex(m->games,m->state->selectedGame);
   if(m->gameSelected<0)m->gameSelected=0;
   int window=m->games->total<PSBBN_COVER_CACHE_COUNT?m->games->total:PSBBN_COVER_CACHE_COUNT;
@@ -87,8 +90,8 @@ static void openAssignment(GenreMenu *m) {
   filterTargetView(m->games,m->library,TARGET_ALL,NULL);
   m->assignSelected=targetViewIndex(m->games,selected);
   if(m->assignSelected<0)m->assignSelected=0;
-  m->assignFocus=(LunaCubePageFocus){.selected=-1,.glideMs=110};
-  m->assignHeld=0;m->assign=1;m->inGames=0;m->status[0]=0;
+  m->assignFocus=(LunaCubePageFocus){.selected=-1};
+  m->assignHeld=m->assignFrames=0;m->assign=1;m->inGames=0;m->status[0]=0;
 }
 static const char *assignmentLabel(void *context,int row) {
   GenreMenu *m=context;
@@ -167,12 +170,17 @@ static void drawGames(GenreMenu *m) {
   }
   Target *selected=getTargetByIdx(m->games,m->gameSelected);m->state->selectedGame=selected;
   /* genre 0x29080 restores title rows to (320,330/350/370). */
-  centerText(320,330,20,faded(FontMainColor,psnowDescriptionAlpha(m->model.descriptionAge)),selected->name);
-  float titleHalfWidth=fmaxf(70,getLineWidth(selected->name)*10.0f/getFontLineHeight()+12);
-  titleHalfWidth=fminf(290,titleHalfWidth);
+  float alpha=psnowDescriptionAlpha(m->model.descriptionAge);
+  int width=uiMenuInkWidth(selected->name,gsGlobal->Width-84);
+  int x=(gsGlobal->Width-width)/2,y=330*gsGlobal->Height/480-getFontLineHeight()/2;
+  uiMenuRowFocusRepeat(&m->gameFocus,m->gameSelected,0,x,y,width,getFontLineHeight(),alpha);
+  uiMenuInkDraw(x,y,x+width,7,selected->name,0,LUNA_INK_LABEL,alpha);
+  float titleHalfWidth=fmaxf(70,width*320.f/gsGlobal->Width+12);
   psnowDescriptionDraw(&m->model,320,330,titleHalfWidth,m->model.descriptionAge);
-  char count[64];snprintf(count,sizeof(count),"%d / %d",m->gameSelected+1,m->games->total);
-  centerText(320,350,20,HeaderTextColor,count);
+  char count[64];snprintf(count,sizeof(count),"%d/%d",m->gameSelected+1,m->games->total);
+  int countY=350*gsGlobal->Height/480-getFontLineHeight()/2;
+  if(countY<y+getFontLineHeight()+2)countY=y+getFontLineHeight()+2;
+  drawLibraryCounter(0, countY, gsGlobal->Width, 7, COUNTER_GAME, ALIGN_HCENTER, 1, count);
 }
 static void draw(GenreMenu *m) {
   gsKit_TexManager_nextFrame(gsGlobal);gsKit_clear(gsGlobal,BGColor);
@@ -257,6 +265,9 @@ int uiGenresLoop(TargetList *library,Target *target,TargetFilter platform,
     if(!menu.assign && menu.model.entryAge<1000)continue;
     if(pressed&PAD_CIRCLE) {
       if(menu.assign) {
+        uiCubePanelGlassClose();
+        uiMenuFocusClose();
+        uiMenuTextClose();
         uiCubeGenreBegin();
         menu.assign=0;
         if(menu.assignFromGames)openGames(&menu,menu.assignGenre);
@@ -272,16 +283,21 @@ int uiGenresLoop(TargetList *library,Target *target,TargetFilter platform,
       openAssignment(&menu);continue;
     }
     if(menu.assign) {
-      int directions=held&(PAD_UP|PAD_DOWN|PAD_LEFT|PAD_RIGHT);
+      menu.assignFocus.repeated=uiMenuRepeatInput(held,pressed,&menu.assignFrames,
+                                                  gsGlobal->Mode==GS_MODE_PAL?50:60);
+      pressed|=menu.assignFocus.repeated;
+      int directions=held&(PAD_LEFT|PAD_RIGHT);
       if(directions!=menu.assignHeld) {
         menu.assignHeld=directions;menu.assignRepeatAt=now+350;
       }else if(directions && (int32_t)(now-menu.assignRepeatAt)>=0) {
         pressed|=directions;menu.assignRepeatAt=now+100;
       }
       int offset=pressed&PAD_UP?-1:pressed&PAD_DOWN?1:
-          pressed&PAD_LEFT?-LUNA_MENU_VISIBLE_ROWS:pressed&PAD_RIGHT?LUNA_MENU_VISIBLE_ROWS:0;
+          pressed&PAD_LEFT?-LUNA_MENU_PANEL_ROWS:pressed&PAD_RIGHT?LUNA_MENU_PANEL_ROWS:0;
       if(offset && menu.games->total) {
-        menu.assignSelected=lunaNavWrap(menu.games->total,menu.assignSelected+offset);
+        menu.assignSelected+=offset;
+        if(menu.assignSelected<0)menu.assignSelected=0;
+        if(menu.assignSelected>=menu.games->total)menu.assignSelected=menu.games->total-1;
         menu.status[0]=0;
       }else if((pressed&PAD_CROSS) && menu.games->total) {
         Target *game=getTargetByIdx(menu.games,menu.assignSelected);

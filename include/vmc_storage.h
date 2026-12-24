@@ -12,6 +12,15 @@ const char *lunaVmcReady(const char *path, int platform);
 const char *lunaVmcCopy(const char *source, const char *destination, int platform, LunaVmcProgress progress);
 const char *lunaVmcBackup(const char *path, int platform, char out[LUNA_VMC_PATH], LunaVmcProgress progress);
 const char *lunaVmcReplace(const char *path, const char *source, int platform, LunaVmcProgress progress);
+/* A successful call gives the caller one private, verified working file.
+ * Discard only that path, after confirming the original card is unchanged.
+ * A failed publish can leave the private name or recovery files, never
+ * remove the latter here. */
+const char *lunaVmcCopyDraft(const char *source, const char *card, char out[LUNA_VMC_PATH],
+                             int platform, LunaVmcProgress progress);
+void lunaVmcDiscardDraft(const char *card, const char *draft);
+/* Consumes a verified same-directory save draft after a successful backup. */
+const char *lunaVmcPublishDraft(const char *path, const char *draft, int platform);
 /* Recovery snapshots every candidate, including invalid ones, before mutation. */
 const char *lunaVmcRecover(const char *path, const char *suffix, int platform, LunaVmcProgress progress);
 const char *lunaVmcCreate(const char *path, int platform, LunaVmcProgress progress);

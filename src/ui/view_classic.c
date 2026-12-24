@@ -2,6 +2,7 @@
 // Original LUNA code: Danny Nunez (dnunezx) 2026
 #include "ui/view_internal.h"
 #include "ui/language.h"
+#include "ui/library_focus.h"
 #include "ui/underground.h"
 #include <stdio.h>
 
@@ -128,6 +129,7 @@ void holdClassicDiscRotation(uint32_t resumeMs) {
 }
 
 static int classicGlowInitialized;
+static uint32_t classicGlowGeneration;
 static int classicGlowSelectedDisplayIdx;
 static int classicGlowFromRow;
 static int classicGlowToRow;
@@ -156,8 +158,9 @@ static void classicGlowSync(int selectedDisplayIdx, int maxTitlesPerPage,
   }
   currentRow = selectedDisplayIdx % maxTitlesPerPage;
 
-  if (!classicGlowInitialized ||
+  if (!classicGlowInitialized || classicGlowGeneration != uiLibraryFocusGeneration() ||
       (classicGlowLastDrawMs != 0 && now - classicGlowLastDrawMs > 500)) {
+    classicGlowGeneration = uiLibraryFocusGeneration();
     classicGlowSelectedDisplayIdx = selectedDisplayIdx;
     classicGlowFromRow = currentRow * CLASSIC_GLOW_ROW_SCALE;
     classicGlowToRow = classicGlowFromRow;
@@ -187,6 +190,24 @@ static int classicGlowY(int listStartY, int lineHeight, uint32_t frameNowMs) {
   const int row = classicGlowFromRow +
                   ((classicGlowToRow - classicGlowFromRow) * progress) / 1000;
   return listStartY + (row * lineHeight) / CLASSIC_GLOW_ROW_SCALE;
+}
+
+// The list already animates the row position and entry slide. Follow those
+// offsets, but let the glow move from the previous title's center as it
+// contracts. Snapping X first would put a long glow behind a short title.
+static int classicTitleFocus(LibraryFocus *games, uint32_t frame, int selected,
+                             int left, int top, int width, int line) {
+  static int previousLeft;
+  LunaMenuFocus *p = &games->plane;
+  float cy = top + line * .5f;
+  float shift = (left - previousLeft) * 640.f / gsGlobal->Width;
+  previousLeft = left;
+  p->from.x += shift;
+  p->current.x += shift;
+  p->from.y = p->current.y = cy * 480.f / gsGlobal->Height;
+  p->dx = p->dy = p->tangentX = p->tangentY = 0;
+  return libraryFocusDraw(games, frame, selected, left + width * .5f, cy,
+                          width, line, 5, 1, 0);
 }
 
 void getClassicCoverSize(int square, int *width, int *height) {
@@ -372,23 +393,16 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
                           gsGlobal->Height - footerHeight + 2, 2, 1);
   uiUndergroundFrameDraw(coverArtX1 - 4, headerHeight, coverArtX2 + 4,
                           gsGlobal->Height - footerHeight + 2, 2, 1);
-  // Match Appearance's logo width and top inset, centered in the List header.
-  drawClassicLunaLogo(gsGlobal->Width * .5f, gsGlobal->Height * 20.0f / 480,
-                     gsGlobal->Width * 78.0f / 640, 3, FontMainColor);
+  drawLunaLogo(gsGlobal->Width * .5f, gsGlobal->Height * 20.0f / 480, 3, FontMainColor, 1);
   const int headerY = headerHeight - getFontLineHeight();
   const int classicRight = baseX + getLineWidth(lunaText("List"));
   const int favoriteTextX = classicRight + 22;
-  const int favoriteRight = favoriteTextX + getLineWidth(lunaText("Favorites"));
-  if (favoritesOnly)
-    drawPSBBNFocusGlow(favoriteTextX, headerY, favoriteRight + 16, favoriteRight);
-  else
-    drawPSBBNFocusGlow(baseX, headerY, classicRight + 16, classicRight);
-  drawTextWindow(baseX, headerY, classicRight + 2, 0, 6,
-                 favoritesOnly ? HeaderTextColor : FontMainColor, ALIGN_LEFT, lunaText("List"));
-  drawTextWindow(favoriteTextX, headerY, favoriteRight + 2, 0, 6,
-                 favoritesOnly ? FontMainColor : HeaderTextColor, ALIGN_LEFT, lunaText("Favorites"));
+  static LibraryFocus tabs, games;
+  libraryTabs(&tabs,frameNowMs,favoritesOnly,lunaText("List"),baseX,headerY,
+              favoriteTextX,headerY,coverArtX1-12);
   snprintf(lineBuffer, 255, "%d/%d", curPage + 1, pageCount);
-  drawTextWindow(baseX, headerHeight - getFontLineHeight(), gsGlobal->Width - baseX, 0, 3, HeaderTextColor, ALIGN_RIGHT, lineBuffer);
+  drawLibraryCounter(baseX, headerHeight - getFontLineHeight(), gsGlobal->Width - baseX, 3,
+                     COUNTER_PAGE, ALIGN_RIGHT, 1, lineBuffer);
 
   // Draw title list
   int listStartY;
@@ -396,7 +410,10 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
 
   titleY += getFontLineHeight() / 2;
   listStartY = titleY;
-  classicGlowSync(selectedDisplayIdx, maxTitlesPerPage, curPage, frameNowMs);
+  // Game Options freezes the artwork timestamp, but the selector's horizontal
+  // glide and pulse keep running. Let the row finish its usual glide too.
+  const uint32_t focusNow = uiNowMs();
+  classicGlowSync(selectedDisplayIdx, maxTitlesPerPage, curPage, focusNow);
   if (favoritesOnly && titles->total == 0) {
     drawTextWindow(listTextX, titleY + getFontLineHeight() * 3, coverArtX1 - 12,
                    titleY + getFontLineHeight() * 5, 6, HeaderTextColor,
@@ -405,28 +422,21 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
   int pageStart = maxTitlesPerPage * curPage;
   int pageEnd = pageStart + maxTitlesPerPage;
   if (pageEnd > titles->total) pageEnd = titles->total;
+  // Draw focus before any row ink, including the neighboring rows it crosses.
+  if (selectedTitleIdx >= pageStart && selectedTitleIdx < pageEnd) {
+    Target *selected = getTargetByIdx(titles, selectedTitleIdx);
+    int limit = coverArtX1 - (favoriteFlags[selected->idx] ? 32 : 12);
+    int width = uiMenuInkWidth(selected->name, limit - listTextX);
+    int line = getFontLineHeight(), glowY = classicGlowY(listStartY,line,focusNow);
+    if (!classicTitleFocus(&games,focusNow,selected->idx,listTextX,glowY,width,line))
+      drawPSBBNFocusGlow(listTextX,glowY,limit,listTextX+width);
+  }
   for (int rowIdx = pageStart; rowIdx < pageEnd; rowIdx++) {
     Target *curTitle = getTargetByIdx(titles, rowIdx);
-    int titleRight;
-
-    titleRight = favoriteFlags[curTitle->idx]
-                     ? coverArtX1 - 32
-                     : coverArtX1 - 5;
-
-    // Draw title name
-    if (selectedTitleIdx == rowIdx) {
-      const int glowY = classicGlowY(listStartY, getFontLineHeight(), frameNowMs);
-      const int selectionRight = coverArtX1 - 12;
-      int textRight = listTextX + getLineWidth(curTitle->name);
-      if (textRight > titleRight)
-        textRight = titleRight;
-      drawPSBBNFocusGlow(listTextX, glowY, selectionRight, textRight);
-    }
-    titleY = drawText(listTextX, titleY, 6, titleRight, 0,
-                      ((selectedTitleIdx == rowIdx)
-                           ? GS_SETREG_RGBA(0xF0, 0xFA, 0xFF, 0x80)
-                           : HeaderTextColor),
-                      curTitle->name);
+    int titleRight = coverArtX1 - (favoriteFlags[curTitle->idx] ? 32 : 12);
+    uiMenuInkDraw(listTextX,titleY,titleRight,6,curTitle->name,0,LUNA_INK_LABEL,
+                  selectedTitleIdx == rowIdx ? 1 : .80f);
+    titleY += getFontLineHeight();
     if (favoriteFlags[curTitle->idx])
       drawFavoriteMarker(coverArtX1 - 23, titleY - getFontLineHeight() / 2, 7);
 

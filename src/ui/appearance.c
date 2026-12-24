@@ -12,7 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#define APPEARANCE_VERSION 13U
+#define APPEARANCE_VERSION 15U
 #define RECORD_LIMIT 4096
 #define RECORD_WRITE_SIZE 2048
 static const char *const recordNames[] = {
@@ -41,12 +41,38 @@ static const char *const cubeColors[LUNA_CUBE_COLOR_COUNT] = {
 };
 static const char *const cubeFinishes[LUNA_CUBE_FINISH_COUNT] = {"clear", "frosted"};
 static const char *const cubeGlows[LUNA_CUBE_GLOW_COUNT] = {"original", "soft", "off"};
+static const char *const cubeMotions[] = {
+  "original", "nexus", "lunar-orbit", "dna", "zero-gravity", "wave", "magnetic"
+};
+_Static_assert(sizeof(cubeMotions)/sizeof(*cubeMotions)==LUNA_CUBE_MOTION_COUNT,"Update cube motions");
 static const char *const backgrounds[] = {
   "stars", "orbs", "red-clouds", "system-config", "neo",
   "aurora", "ronin", "torch", "tempest", "space-flight", "underground", "static-x", "phantom"
 };
 static const char *const glasses[] = {"original", "white-gray", "black", "cyber", "underground", "static-x", "phantom"};
 static const char *const fonts[] = {"dejavu", "psbbn"};
+static const char *const menuAccents[] = {"classic", "violet", "amber", "green", "red", "original"};
+_Static_assert(sizeof(menuAccents)/sizeof(*menuAccents)==LUNA_ACCENT_COUNT,"Update menu accent keys");
+
+static LunaMenuAccent activeAccent = LUNA_ACCENT_CLASSIC;
+void uiMenuAccentSet(LunaMenuAccent accent) {
+  activeAccent = (unsigned)accent < LUNA_ACCENT_COUNT ? accent : LUNA_ACCENT_CLASSIC;
+}
+LunaMenuAccent uiMenuAccent(void) { return activeAccent; }
+const float *uiMenuAccentRGB(int disabled) {
+  // Nexus Menu Accents. Keep the enabled and disabled colors at their
+  // source precision until the renderer converts them for the GS.
+  static const float rgb[LUNA_ACCENT_COUNT][2][3] = {
+    [LUNA_ACCENT_CLASSIC] = {{.215f,.708f,.999f}, {.030f,.180f,.360f}},
+    [LUNA_ACCENT_VIOLET]  = {{.770f,.530f,1.00f}, {.270f,.140f,.430f}},
+    [LUNA_ACCENT_AMBER]   = {{1.00f,.640f,.160f}, {.420f,.240f,.055f}},
+    [LUNA_ACCENT_GREEN]   = {{.320f,1.00f,.550f}, {.070f,.380f,.170f}},
+    [LUNA_ACCENT_RED]     = {{1.00f,.200f,.130f}, {.430f,.055f,.035f}},
+    // LUNA's neutral choice leaves headroom for the additive focus glow.
+    [LUNA_ACCENT_ORIGINAL]= {{.875f,.875f,.875f}, {.375f,.375f,.375f}}
+  };
+  return rgb[activeAccent][!!disabled];
+}
 static const char *const switches[] = {"off", "on"};
 static const char *const layouts[] = {"separate", "overlap"};
 static const char *const cases[] = {"tall", "square"};
@@ -138,6 +164,8 @@ static const AppearanceField fields[] = {
   FIELD(menuCubes.finish, cubeFinishes, 0),
   FIELD(menuCubes.glow, cubeGlows, 0),
   FIELD(themeBase, lunaThemeNames, 0),
+  FIELD(menuCubes.motion, cubeMotions, 0),
+  FIELD(menuAccent, menuAccents, 0),
 };
 #define FIELD_COUNT (sizeof(fields)/sizeof(*fields))
 _Static_assert(FIELD_COUNT<64,"Appearance field mask capacity");
@@ -270,6 +298,7 @@ static int readRecord(const char *path, AppearanceRecord *record) {
   record->settings.neoSpeed=NEO_SPEED_NORMAL;
   record->settings.neoDensity=NEO_DENSITY_NORMAL;
   record->settings.neoColor=NEO_COLOR_GREEN;
+  record->settings.menuAccent=LUNA_ACCENT_CLASSIC;
   char *line = lineEnd + 1;
   lineEnd = strchr(line, '\n');
   if (!lineEnd) return -EINVAL;
@@ -296,6 +325,8 @@ static int readRecord(const char *path, AppearanceRecord *record) {
   unsigned count=FIELD_COUNT-(version<9U?29:0)-(version<8U?1:0)-(version<7U?3:0)-(version<6U?1:0)-(version<5U?1:0)-(version==1U?3:version==2U?2:0);
   if(version<12U) count-=3;
   if(version<13U) count--;
+  if(version<14U) count--; // Earlier saves use Original motion.
+  if(version<15U) count--; // Earlier saves use Classic Blue.
   uint64_t required=(UINT64_C(1) << count)-1U;
   if(version>=9U && version<11U) {
     // Older Instant profiles can retain Off values alongside an adjusted

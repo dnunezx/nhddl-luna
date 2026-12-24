@@ -76,6 +76,10 @@ set(SOURCES
     src/ui/text_file.c
     src/vmc_create.c
     src/vmc_storage.c
+    src/save_title.c
+    src/save_reader.c
+    src/save_vmc.c
+    src/save_physical.c
     src/ui/options_menu.c
     src/ui/game_options.c
     src/ui/graphics.c
@@ -102,6 +106,7 @@ set(SOURCES
   src/ui/wallpapers.c
   src/ui/underground.c
   src/ui/underground_art.S
+  src/ui/save_card_art.S
   src/ui/space_flight.c
     src/ui/pad.c
 
@@ -148,6 +153,10 @@ add_executable(${EE_BIN} ${SOURCES})
 set_source_files_properties(src/ui/psnow_ring_art.S PROPERTIES
     COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_SOURCE_DIR}"
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/psnow-ring.t8z;${CMAKE_CURRENT_SOURCE_DIR}/assets/psnow-small-ring.t8z"
+)
+set_source_files_properties(src/ui/save_card_art.S PROPERTIES
+    COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/memory-cards.t8z"
 )
 set_source_files_properties(src/ui/underground_art.S PROPERTIES
     COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_SOURCE_DIR}/assets/underground"

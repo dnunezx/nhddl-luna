@@ -465,7 +465,7 @@ static UIFont legacyUIFont(Target *target) {
         return (UIFont)selection;
       }
   }
-  return UI_FONT_DEJAVU;
+  return UI_FONT_PSBBN;
 }
 
 static Ps1CaseStyle legacyPs1CaseStyle(Target *target) {
@@ -520,6 +520,7 @@ static int legacyAmbientSoundEnabled(Target *target) {
 
 void loadLegacyAppearance(Target *target, LunaAppearance *settings) {
   settings->themeBase = LUNA_THEME_UNSET;
+  settings->menuAccent = LUNA_ACCENT_CLASSIC;
   settings->menuCubes = (LunaMenuCubes){0};
   settings->neoSpeed = NEO_SPEED_NORMAL;
   settings->neoDensity = NEO_DENSITY_NORMAL;

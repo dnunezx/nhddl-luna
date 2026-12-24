@@ -21,13 +21,12 @@
 #include <unistd.h>
 
 enum { AP_THEMES,AP_BACKGROUND,AP_INTERFACE,AP_CUBES,AP_START,AP_VIEWS,AP_MOTION,AP_CATEGORY_COUNT };
-enum { AP_GLASS,AP_FONT,AP_INTERFACE_COUNT };
+enum { AP_GLASS,AP_FONT,AP_ACCENT,AP_INTERFACE_COUNT };
 enum { AP_RING,AP_EXTERIOR,AP_INTERIOR,AP_RING_RESET,AP_RING_COUNT };
-enum { AP_CUBE_COLOR,AP_CUBE_FINISH,AP_CUBE_GLOW,AP_CUBE_RESET,AP_CUBE_ROW_COUNT };
+enum { AP_CUBE_COLOR,AP_CUBE_FINISH,AP_CUBE_GLOW,AP_CUBE_MOTION,AP_CUBE_RESET,AP_CUBE_ROW_COUNT };
 static const char *const categories[AP_CATEGORY_COUNT]={
   "Themes","Backgrounds","Interface","Menu Cubes","Start Menu","Library Views","Motion & Sound"
 };
-_Static_assert(AP_CATEGORY_COUNT<=LUNA_MENU_VISIBLE_ROWS,"Appearance must fit in the cube hub");
 static const char *const backgrounds[]={"Stars & Cubes","Ambient Orbs","Red Clouds",
   "System Configuration","Neo","Aurora","Ronin","Torch","Tempest","Space Flight","Underground","Static-X","Phantom"};
 typedef struct {
@@ -94,7 +93,9 @@ static void appearanceApplyTheme(LunaAppearance *a,int theme) {
   a->ringColor=t->ring;
   a->ringEffectsColor=t->exterior;
   a->ringOrbInteriorColor=t->interior;
-  a->menuCubes=t->cubes;
+  a->menuCubes.color=t->cubes.color;
+  a->menuCubes.finish=t->cubes.finish;
+  a->menuCubes.glow=t->cubes.glow;
   if(t->background==LIBRARY_BACKGROUND_NEO)a->neoColor=t->rain;
   if(t->background==LIBRARY_BACKGROUND_ORBS) {
     // The PS2 Original artwork ignores custom colors. Keep its motion settings.
@@ -123,11 +124,19 @@ static int appearanceResetThemeIndex(const LunaAppearance *a) {
   return LUNA_THEME_LUNA;
 }
 static const char *const colors[]={"Original","Cyan","Violet","Rose","Green","Gold","White"};
+static const char *const menuAccentLabels[]={
+  "Classic Blue","Midnight Violet","Amber","Green","Red","Original"
+};
+_Static_assert(sizeof(menuAccentLabels)/sizeof(*menuAccentLabels)==LUNA_ACCENT_COUNT,"Update menu accent labels");
 static const char *const menuCubeColors[LUNA_CUBE_COLOR_COUNT]={
   "Original","Cyan","Blue","Violet","Rose","Green","Gold"
 };
 static const char *const menuCubeFinishes[LUNA_CUBE_FINISH_COUNT]={"Clear","Frosted"};
 static const char *const menuCubeGlows[LUNA_CUBE_GLOW_COUNT]={"Original","Soft","Off"};
+static const char *const menuCubeMotions[]={
+  "Original","psbbn-Nexus","Lunar Orbit","DNA","Zero Gravity","Wave","Magnetic"
+};
+_Static_assert(sizeof(menuCubeMotions)/sizeof(*menuCubeMotions)==LUNA_CUBE_MOTION_COUNT,"Update cube labels");
 static const char *const shapes[]={
   "Diamond","Cube","Octahedron","Sphere","LUNA","Skull","Atom","Iron Cross",
   "Spiral Galaxy","Ripple"
@@ -141,6 +150,7 @@ typedef struct {
   const char *message;
   char value[96];
   int rows[AP_CATEGORY_COUNT];
+  int firstRows[AP_CATEGORY_COUNT],animationFirst[2];
   int animationEditor,animationRows[2];
   UILibraryView startupView;
   LunaCubePageFocus pageFocus;
@@ -161,6 +171,7 @@ static int appearancePreview(AppearanceEditor *s,const LunaAppearance *a) {
     setLibraryBackground((LibraryBackground)old->background);setUIFont((UIFont)old->font);return -1;
   }
   setGlassColorPreset((GlassColorPreset)a->glassColor);
+  uiMenuAccentSet((LunaMenuAccent)a->menuAccent);
   uiCubeMenuSetAppearance(&a->menuCubes);
   uiRingSetColor((LunaRingColor)a->ringColor);
   uiRingSetEffectsColor((LunaRingColor)a->ringEffectsColor);
@@ -196,8 +207,8 @@ static const char *appearanceHubDescription(void *context,int row) {
   static const char *const descriptions[AP_CATEGORY_COUNT]={
     [AP_THEMES]="Match the wallpaper, glass, ring, orbs and menu cubes.",
     [AP_BACKGROUND]="Preview the background used throughout LUNA.",
-    [AP_INTERFACE]="Choose a glass style and interface font.",
-    [AP_CUBES]="Customize the color, finish, and glow of menu cubes.",
+    [AP_INTERFACE]="Choose the glass style, font and menu accents.",
+    [AP_CUBES]="Customize the color, finish, glow, and motion of menu cubes.",
     [AP_START]="Customize the Start menu ring and orb colors.",
     [AP_VIEWS]="Choose library views and cover layouts.",
     [AP_MOTION]="Customize animations and ambient sound."};
@@ -220,8 +231,8 @@ static const char *appearanceRowLabel(void *context,int row) {
   switch(s->category) {
     case AP_MOTION:return appearanceAnimationLabel(s,row);
     case AP_THEMES:return row?"Reset theme":"Theme";
-    case AP_INTERFACE:return row==AP_GLASS?"Glass style":"Font";
-    case AP_CUBES:return (const char *const[]){"Color","Finish","Glow","Reset Menu Cubes"}[row];
+    case AP_INTERFACE:return (const char *const[]){"Glass style","Font","Menu Accents"}[row];
+    case AP_CUBES:return (const char *const[]){"Color","Finish","Glow","Motion","Reset Menu Cubes"}[row];
     case AP_START:return (const char *const[]){"Ring color","Exterior glow","Interior glow","Reset colors"}[row];
     case AP_VIEWS:
       if(!row)return "Startup view";
@@ -246,12 +257,14 @@ static const char *appearanceRowValue(void *context,int row) {
       return (row || appearanceMatchesTheme(a,s->theme)) ? lunaThemeNames[s->theme] : "Custom";
     }
     case AP_INTERFACE:
-      if(row==AP_FONT)return a->font==UI_FONT_PSBBN?"PSBBN":"DejaVu";
+      if(row==AP_FONT)return a->font==UI_FONT_PSBBN?"psbbn-Nexus":"DejaVu";
+      if(row==AP_ACCENT)return menuAccentLabels[a->menuAccent];
       return (const char *const[]){"Original","Luminous","Cosmic","Cyber","Underground","Static-X","Phantom"}[a->glassColor];
     case AP_CUBES:
       if(row==AP_CUBE_COLOR)return menuCubeColors[a->menuCubes.color];
       if(row==AP_CUBE_FINISH)return menuCubeFinishes[a->menuCubes.finish];
       if(row==AP_CUBE_GLOW)return menuCubeGlows[a->menuCubes.glow];
+      if(row==AP_CUBE_MOTION)return menuCubeMotions[a->menuCubes.motion];
       return NULL;
     case AP_START:
       if(row==AP_RING_RESET)return NULL;
@@ -296,13 +309,16 @@ static const char *appearanceRowDescription(void *context,int row) {
   if(s->category==AP_THEMES)return row?
     "Press X to restore the listed theme, including cube colors, finish and glow.":
     "Themes save automatically. Customize each setting afterward.";
-  if(s->category==AP_INTERFACE)return row==AP_GLASS?
-    "Style panels and highlights. Menu cubes keep their own colors.":
-    "Choose the interface font. Wide menu headings stay unchanged.";
+  if(s->category==AP_INTERFACE)return (const char *const[]){
+    "Choose a glass style for the panels.",
+    "Choose the font for menus and library text.",
+    "Choose the color of menu text and the selection glow."
+  }[row];
   if(s->category==AP_CUBES)return (const char *const[]){
       "Set the color of the floating menu cubes.",
       "Choose clear or frosted glass for menu cubes.",
       "Set the strength of the outline glow.",
+      "Use Left / Right to preview how the menu cubes move.",
       "Restore the original menu cube appearance."
     }[row];
   if(s->category==AP_START) {
@@ -356,7 +372,8 @@ static void appearanceAdjust(void *context,int row,int direction) {
     }
     case AP_INTERFACE:
       if(row==AP_GLASS)candidate.glassColor=(candidate.glassColor+GLASS_COLOR_COUNT+direction)%GLASS_COLOR_COUNT;
-      else candidate.font=(candidate.font+UI_FONT_COUNT+direction)%UI_FONT_COUNT;
+      else if(row==AP_FONT)candidate.font=(candidate.font+UI_FONT_COUNT+direction)%UI_FONT_COUNT;
+      else candidate.menuAccent=(candidate.menuAccent+LUNA_ACCENT_COUNT+direction)%LUNA_ACCENT_COUNT;
       break;
     case AP_CUBES: {
       LunaMenuCubes *cubes=&candidate.menuCubes;
@@ -364,6 +381,7 @@ static void appearanceAdjust(void *context,int row,int direction) {
         case AP_CUBE_COLOR:cubes->color=(cubes->color+LUNA_CUBE_COLOR_COUNT+direction)%LUNA_CUBE_COLOR_COUNT;break;
         case AP_CUBE_FINISH:cubes->finish=(cubes->finish+LUNA_CUBE_FINISH_COUNT+direction)%LUNA_CUBE_FINISH_COUNT;break;
         case AP_CUBE_GLOW:cubes->glow=(cubes->glow+LUNA_CUBE_GLOW_COUNT+direction)%LUNA_CUBE_GLOW_COUNT;break;
+        case AP_CUBE_MOTION:cubes->motion=(cubes->motion+LUNA_CUBE_MOTION_COUNT+direction)%LUNA_CUBE_MOTION_COUNT;break;
         case AP_CUBE_RESET:*cubes=(LunaMenuCubes){0};break;
       }
       break;
@@ -540,7 +558,7 @@ static void defaultsSubmenuBegin(void *context) {
   state->enabledViews=loadEnabledLibraryViews(state->target);
   state->startupView=enabledStartupView(loadStartupLibraryView(state->target),state->enabledViews);
   state->error=NULL;state->selected=0;
-  state->focus=(LunaCubePageFocus){.selected=-1,.glideMs=150};
+  state->focus=(LunaCubePageFocus){.selected=-1};
 }
 static void defaultsSubmenuDraw(void *context,float opacity) {
   DefaultsEditor *state=context;
@@ -551,11 +569,13 @@ static void defaultsSubmenuDraw(void *context,float opacity) {
 static int defaultsSubmenuInput(void *context,int input) {
   DefaultsEditor *state=context;
   if(input&(PAD_CIRCLE|PAD_TRIANGLE|PAD_START))return LUNA_CUBE_SUBMENU_BACK;
-  if((input&(PAD_UP|PAD_DOWN|PAD_L1|PAD_R1)) && state->selected>DEFAULT_STARTUP_VIEW)
-    state->error=NULL;
-  if(input&(PAD_UP|PAD_L1))state->selected=(state->selected+DEFAULT_COUNT-1)%DEFAULT_COUNT;
-  else if(input&(PAD_DOWN|PAD_R1))state->selected=(state->selected+1)%DEFAULT_COUNT;
-  else if(input&(PAD_LEFT|PAD_RIGHT|PAD_CROSS))
+  if(input&(PAD_UP|PAD_DOWN|PAD_L1|PAD_R1)) {
+    int next=state->selected+((input&(PAD_UP|PAD_L1))?-1:1);
+    if(next>=0 && next<DEFAULT_COUNT) {
+      if(state->selected>DEFAULT_STARTUP_VIEW)state->error=NULL;
+      state->selected=next;
+    }
+  } else if(input&(PAD_LEFT|PAD_RIGHT|PAD_CROSS))
     defaultsAdjust(state,state->selected,input&PAD_LEFT?-1:1);
   return LUNA_CUBE_SUBMENU_STAY;
 }
