@@ -189,15 +189,6 @@ void drawPromptBarTransition(int left, int top, int right, int bottom, int z,
 void drawMenuPromptBar(MenuPromptTransition *state, int left, int top, int right,
                        int bottom, int z, uint64_t color, PromptBar bar, float opacity);
 
-// Menu panels can slide by a fraction of a row and fade with their contents.
-void drawMenuScrollbar(int x, int top, int bottom, int total, float first,
-                       int visible, int z, float opacity);
-// Proportional glass rail for list viewports; hidden when all rows fit.
-void drawListScrollbarFade(int x, int top, int bottom, int total, int first,
-                           int visible, int z, float opacity);
-void drawListScrollbar(int x, int top, int bottom, int total, int first,
-                       int visible, int z);
-
 #include "ui/camera_draw.h"
 
 #endif

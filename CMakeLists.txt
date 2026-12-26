@@ -70,6 +70,7 @@ set(SOURCES
     src/ui/file_manager.c
     src/ui/ring_menu.c
     src/ui/cube_menu.c
+    src/ui/nexus_scrollbar.S
     src/ui/appearance_menu.c
     src/ui/file_browser.c
     src/ui/file_operations.c
@@ -153,6 +154,10 @@ add_executable(${EE_BIN} ${SOURCES})
 set_source_files_properties(src/ui/psnow_ring_art.S PROPERTIES
     COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_SOURCE_DIR}"
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/psnow-ring.t8z;${CMAKE_CURRENT_SOURCE_DIR}/assets/psnow-small-ring.t8z"
+)
+set_source_files_properties(src/ui/nexus_scrollbar.S PROPERTIES
+    COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_SOURCE_DIR}/assets/nexus"
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/nexus/scrbar1.tm2;${CMAKE_CURRENT_SOURCE_DIR}/assets/nexus/scrbar2.tm2;${CMAKE_CURRENT_SOURCE_DIR}/assets/nexus/scrbar3.tm2"
 )
 set_source_files_properties(src/ui/save_card_art.S PROPERTIES
     COMPILE_OPTIONS "-Wa,-I${CMAKE_CURRENT_SOURCE_DIR}/assets"

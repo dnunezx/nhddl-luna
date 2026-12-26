@@ -216,13 +216,14 @@ static void vmcPickerDraw(VmcCatalog *catalog,int selected,int filter,int direct
   } else
 #endif
     fileMenuHeading(left+24,filterY,right-24,category);
+  uiListScrollbarDraw(&list->pageFocus.scrollbar,304,top,top+4*step+getFontLineHeight(),
+                      count,first,5,6,1);
   if(item) {
     vmcHighlight(list,selected,top+(selected-first)*step,item->name,91);
     for(int i=first;i<count && i<first+5;i++) {
       VmcItem *row=vmcCatalogAt(catalog,i);
       uiMenuInkDraw(36,top+(i-first)*step,300,7,row->name,0,LUNA_INK_LABEL,1);
     }
-    drawListScrollbar(304,top,top+4*step+getFontLineHeight(),count,first,5,6);
     vmcStack(catalog,selected,direction,t);
     char detail[120],space[128],position[48];
     snprintf(position,sizeof(position),"%d / %d%s",selected+1,count,catalog->truncated?"+":"");

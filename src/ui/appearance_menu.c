@@ -134,7 +134,7 @@ static const char *const menuCubeColors[LUNA_CUBE_COLOR_COUNT]={
 static const char *const menuCubeFinishes[LUNA_CUBE_FINISH_COUNT]={"Clear","Frosted"};
 static const char *const menuCubeGlows[LUNA_CUBE_GLOW_COUNT]={"Original","Soft","Off"};
 static const char *const menuCubeMotions[]={
-  "Original","psbbn-Nexus","Lunar Orbit","DNA","Zero Gravity","Wave","Magnetic"
+  "Original","psbbn-Nexus","Lunar Orbit","Wave","Magnetic"
 };
 _Static_assert(sizeof(menuCubeMotions)/sizeof(*menuCubeMotions)==LUNA_CUBE_MOTION_COUNT,"Update cube labels");
 static const char *const shapes[]={

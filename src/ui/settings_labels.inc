@@ -7,6 +7,8 @@ static uint64_t menuInk(int disabled,float opacity) {
   return cubeColor((int)(rgb[0]*128),(int)(rgb[1]*128),(int)(rgb[2]*128),opacity);
 }
 
+#include "nexus_scrollbar.inc"
+
 static void menuLabelDraw(const LunaMenuLine *line,float x,float y,int disabled,float opacity) {
   uiMenuLineDraw(line,x+2,y+2,cubeColor(0,0,0,.371f*opacity));
   cubeBlend(2);
@@ -24,12 +26,9 @@ static HubRowBounds hubRowsClip(const CubeMenu *m,float first) {
   return (HubRowBounds){top,bottom};
 }
 
-static void hubRowsFinish(const CubeMenu *m,HubRowBounds bounds,float opacity) {
+static void hubRowsFinish(HubRowBounds bounds) {
   if(!bounds.bottom)return;
   gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(0,gsGlobal->Width-1,0,gsGlobal->Height-1));
-  // The Apps window slides between rows. Its thumb follows that same fractional offset.
-  drawMenuScrollbar((int)cubeSX(30),bounds.top,bounds.bottom,m->totalRows,m->scroll,
-                    m->itemCount,6,opacity);
 }
 
 static int hubLabelsDraw(CubeMenu *m,const LunaCubeHub *hub,int firstRow,int pastRow,
@@ -66,7 +65,7 @@ static int hubLabelsDraw(CubeMenu *m,const LunaCubeHub *hub,int firstRow,int pas
     float rowY=first+(row-m->scroll)*m->listStep;
     menuLabelDraw(rows[row-firstRow],center,rowY,0,opacity*cubeListVisibility(m,row));
   }
-  hubRowsFinish(m,bounds,opacity);
+  hubRowsFinish(bounds);
   if(question)uiMenuLineDraw(question,center,399,white);
   return 1;
 }

@@ -4,6 +4,7 @@ static int cubePanelGlassActive;
 static GlassColorPreset cubeQuickGlassTheme;
 
 void uiCubePanelGlassClose(void) {
+  if (!activeCubeMenu) nexusScrollbarClose();
   if (!cubePanelGlassActive) return;
   cubeMaterialClose();
   cubePanelGlassActive = 0;

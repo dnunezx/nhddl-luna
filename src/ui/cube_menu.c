@@ -23,12 +23,13 @@ typedef struct {
   float entry,exit,time,moveAge,moveDuration;
   float scrollFrom,scroll,listTop,listStep,listLine;
   float cubeTop,cubeStep;
-  float roamTop,cubeSide,contentOffsetX;
+  float roamTop,cubeSide,contentOffsetX,waveSpan,orbitRadiusY;
   // Motion paths repeat independently of the nine possible visible highlights.
   int lightRow[CUBE_DRAW_CAPACITY];
   float light[CUBE_DRAW_CAPACITY],lightFrom[CUBE_DRAW_CAPACITY],lightTarget[CUBE_DRAW_CAPACITY];
   float lightAge[CUBE_DRAW_CAPACITY],lightDuration[CUBE_DRAW_CAPACITY];
   float phase[NEXUS_TIMER_COUNT],spinProgress[NEXUS_TIMER_COUNT];
+  float lunarSpin[CUBE_DRAW_CAPACITY];
   float magnetFrom[CUBE_MAGNET_CAPACITY],magnetProgress;
   int magnetFirst;
   int nexusOffset,totalRows;
@@ -38,6 +39,7 @@ typedef struct {
   uint32_t lastMs;
   int selected,closing,entering;
   int itemCount,firstRow;
+  LunaScrollbar scrollbar;
   int settingsRepeat;
   LunaMenuFocus menuFocus;
   float submenuAge;
@@ -65,17 +67,38 @@ static CubeVec cubeRotation(int i,float seconds) {
 static CubeVec cubeRowPosition(const CubeMenu *m,int row,float scroll) {
   return cubeFormationPosition(m,row,scroll,0);
 }
+/* Nexus top_camera INTO / BACK use mode 6 followed by a resting Hermite.
+ * top_list unlocks after one second in both directions. Fit the first second
+ * of the two-second BACK curve to that window so the parent settles on time. */
+static float cubeDollyProgress(int back,int fps,int frame) {
+  if(frame>=fps)return 1;
+  float rate=1/(((back?2:1)*fps-5)*.333333f+2.2f);
+  float u=0;
+  for(int i=1;i<=frame;i++) {
+    float gain=back?1:fminf(1,.5f+2.0f*i/fps);
+    u+=(1-u)*rate*gain;
+  }
+  if(back)u/=1-powf(1-rate,fps);
+  return cubeSmooth(u);
+}
+static int cubeMotionSlots(void) {
+  if(cubeMenuStyle.motion==LUNA_CUBE_MOTION_LUNAR_ORBIT)return CUBE_DRAW_CAPACITY;
+  return cubeMenuStyle.motion==LUNA_CUBE_MOTION_NEXUS?NEXUS_TIMER_COUNT:CUBE_SCENE_CAPACITY;
+}
 /* top_list 0x883c/0xb708/0xb804: selection advances the existing motion
  * timer by 1000 times the change in native mode-6 progress. Evaluate its
  * stateful recurrence at the video cadence, retaining fractional ticks. */
 static void cubeMotionStep(CubeMenu *m,float milliseconds) {
   float tick=1000/m->motionFps,seconds=1/m->motionFps;
   float coefficient=1/((3*m->motionFps-5)*.333333f+2.2f);
+  int slots=cubeMotionSlots();
+  int lunar=cubeMenuStyle.motion==LUNA_CUBE_MOTION_LUNAR_ORBIT;
+  int nexus=cubeMenuStyle.motion==LUNA_CUBE_MOTION_NEXUS;
   m->motionRemainder+=milliseconds;
   while(m->motionRemainder>=tick) {
     m->motionRemainder-=tick;
-    int nexus=cubeMenuStyle.motion==LUNA_CUBE_MOTION_NEXUS;
-    for(int i=0;i<(nexus?NEXUS_TIMER_COUNT:CUBE_SCENE_CAPACITY);i++) {
+    if(lunar && !m->spinning)continue;
+    for(int i=0;i<slots;i++) {
       float boost=0;
       if(m->spinning&(1U<<i)) {
         float previous=m->spinProgress[i];
@@ -84,15 +107,18 @@ static void cubeMotionStep(CubeMenu *m,float milliseconds) {
         boost=(m->spinProgress[i]-previous)*1000;
         if(boost<.5f) {m->spinning&=~(1U<<i);boost=0;}
       }
-      m->phase[i]+=seconds*(1+boost);
-      if(nexus && m->phase[i]>=1000)m->phase[i]=0;
+      // Lunar Orbit keeps the ring on its own clock. Only the cube turns faster.
+      if(lunar)m->lunarSpin[i]+=seconds*boost;
+      else {
+        m->phase[i]+=seconds*(1+boost);
+        if(nexus && m->phase[i]>=1000)m->phase[i]=0;
+      }
     }
   }
 }
 static void cubeSpin(CubeMenu *m) {
   if(lunaAnimationInstant(LUNA_ANIM_MENU_MOVE)) {m->spinning=0;return;}
-  int index=m->selected%(cubeMenuStyle.motion==LUNA_CUBE_MOTION_NEXUS?
-      NEXUS_TIMER_COUNT:CUBE_SCENE_CAPACITY);
+  int index=m->selected%cubeMotionSlots();
   m->spinProgress[index]=0;
   m->spinning|=1U<<index;
 }
@@ -105,6 +131,8 @@ static int cubeNexusOffset(uint32_t now) {
 static void cubeInit(CubeMenu *m,uint32_t now,int selected,float fps) {
   memset(m,0,sizeof(*m));m->lastMs=now;m->selected=selected;
   m->roamTop=CUBE_ROAM_TOP;
+  m->waveSpan=CUBE_ROAM_BOTTOM-CUBE_ROAM_TOP-84;
+  m->orbitRadiusY=110;
   if(cubeMenuStyle.motion==LUNA_CUBE_MOTION_NEXUS)m->nexusOffset=cubeNexusOffset(now);
   m->motionFps=fps;
   m->magnetProgress=1;
@@ -149,6 +177,7 @@ static void cubeSelect(CubeMenu *m,int selected,int count) {
   if(m->lightRow[slot]!=selected) {
     m->lightRow[slot]=selected;
     m->light[slot]=0;
+    m->lunarSpin[slot]=0;
   }
   for(int i=0;i<CUBE_DRAW_CAPACITY;i++) {
     m->lightFrom[i]=m->light[i];m->lightTarget[i]=i==slot;
@@ -177,13 +206,14 @@ static void cubeStep(CubeMenu *m,uint32_t now) {
   if(dt>250)return;
   if(cubeMenuStyle.motion==LUNA_CUBE_MOTION_MAGNETIC && m->magnetProgress<1) {
     if(lunaAnimationInstant(LUNA_ANIM_MENU_MOVE)||lunaAnimationEffects()<=0)m->magnetProgress=1;
-    else if(!m->submenuOpen)m->magnetProgress=fminf(1,m->magnetProgress+dt/900.0f);
+    else if(!m->submenuOpen)m->magnetProgress=fminf(1,m->magnetProgress+dt/600.0f);
   }
   m->entry=fminf(500,m->entry+lunaAnimationStep(LUNA_ANIM_MENU_ENTRY,dt,500));
   if(m->closing)m->exit+=lunaAnimationStep(m->entering?LUNA_ANIM_MENU_ENTRY:LUNA_ANIM_MENU_EXIT,dt,m->entering?1440:500);
   else if(!m->submenuOpen && lunaAnimationEffects()>0) {
     m->time+=dt*.001f;
     if(cubeMenuStyle.motion==LUNA_CUBE_MOTION_ORIGINAL ||
+       cubeMenuStyle.motion==LUNA_CUBE_MOTION_LUNAR_ORBIT ||
        cubeMenuStyle.motion==LUNA_CUBE_MOTION_NEXUS)cubeMotionStep(m,dt);
   }
   if(m->submenuDirection) {
@@ -215,10 +245,17 @@ static int cubePageSceneOnly;
 static CubeMenu *activeCubeMenu;
 
 void uiCubeMenuSetAppearance(const LunaMenuCubes *style) {
+  unsigned previous=cubeMenuStyle.motion;
   if(activeCubeMenu && style->motion==LUNA_CUBE_MOTION_NEXUS &&
-      cubeMenuStyle.motion!=LUNA_CUBE_MOTION_NEXUS)
+      previous!=LUNA_CUBE_MOTION_NEXUS)
     activeCubeMenu->nexusOffset=cubeNexusOffset(uiNowMs());
   cubeMenuStyle=*style;
+  // Switching presets in Appearance must not replay spins queued by other rows.
+  if(activeCubeMenu && previous!=style->motion &&
+      (previous==LUNA_CUBE_MOTION_LUNAR_ORBIT || style->motion==LUNA_CUBE_MOTION_LUNAR_ORBIT)) {
+    activeCubeMenu->spinning=0;
+    cubeSpin(activeCubeMenu);
+  }
 }
 
 #include "cube_draw.inc"
@@ -236,7 +273,7 @@ static void cubeMotionPreview(float opacity) {
     preset=cubeMenuStyle.motion;selectedAt=now;
   }
   // Give the magnetic transfer time to finish and show the settled orbit.
-  uint32_t interval=preset==LUNA_CUBE_MOTION_ORIGINAL?2000:
+  uint32_t interval=(preset==LUNA_CUBE_MOTION_ORIGINAL || preset==LUNA_CUBE_MOTION_LUNAR_ORBIT)?2000:
       preset==LUNA_CUBE_MOTION_MAGNETIC?8000:0;
   if(interval && lunaAnimationEffects()>0 && now-selectedAt>=interval) {
     cubeSelect(&demo,(demo.selected+1)%count,count);
@@ -260,7 +297,8 @@ static void cubeMotionPreview(float opacity) {
   } else {
     cubeSceneScale=.52f;
     cubeSceneOffsetX=405-470*cubeSceneScale;
-    cubeSceneOffsetY=240-(demo.roamTop+CUBE_ROAM_BOTTOM)*.5f*cubeSceneScale;
+    float centerY=preset==LUNA_CUBE_MOTION_MAGNETIC?(demo.roamTop+CUBE_ROAM_BOTTOM)*.5f:240.0f;
+    cubeSceneOffsetY=240-centerY*cubeSceneScale;
   }
   for(int i=0;i<count;i++)cubeGlassBuild(&samples[i],i,&demo,camera,opacity);
   cubeSortScene(samples,order,count);
@@ -398,7 +436,7 @@ void uiCubeHubDrawBackdrop(void) {
   int saved=cubeBackdropOnly;
   cubeBackdropOnly=1;
   if(activeCubeMenu)cubeDraw(activeCubeMenu,activeCubeStatus,activeCubeConfirm,
-                             activeCubeHub,activeCubeSubmenu);
+                             activeCubeHub,activeCubeSubmenu,0,NULL);
   cubeBackdropOnly=saved;
 }
 
@@ -413,6 +451,7 @@ void uiCubeHubPageDraw(const LunaCubePage *page,int selected,LunaCubePageFocus *
 
 static void cubeHubClose(void) {
   activeCubeMenu=NULL;activeCubeHub=NULL;activeCubeSubmenu=NULL;
+  nexusScrollbarClose();
   cubeMaterialClose();
   uiMenuFocusClose();
   uiMenuTextClose();
@@ -435,7 +474,7 @@ int uiMenuRepeatInput(int held,int input,int *frames,int fps) {
   return 0;
 }
 
-static void cubeHubLayout(CubeMenu *m,const LunaCubeHub *hub) {
+static void cubeHubLayout(CubeMenu *m,const LunaCubeHub *hub,const char *status) {
   // Titled top_list reserves at least four intervals and centers them at y=261.
   m->totalRows=hub->count;
   m->itemCount=uiMenuPanelRows(hub->count);
@@ -447,6 +486,19 @@ static void cubeHubLayout(CubeMenu *m,const LunaCubeHub *hub) {
   m->listTop=261-(intervals*m->listStep+m->listLine)*.5f;
   m->firstRow=uiMenuFirstRow(hub->firstRow?*hub->firstRow:0,m->itemCount,m->selected,hub->count);
   m->scroll=m->scrollFrom=m->firstRow;
+  m->cubeSide=hub->settingsLayout?63.0f:CUBE_SIDE;
+  if(hub->subtitle)m->roamTop=144;
+  else if(status)m->roamTop=100;
+  m->contentOffsetX=hub->settingsLayout?-7.0f:0;
+  // Keep Wave centered at y=240. Leave room for the rotating ends and glow
+  // below the title at y=124 and above the help text at y=398.
+  if(hub->subtitle)m->waveSpan=2*(240-124-56);
+  else if(hub->description)m->waveSpan=2*(398-240-64);
+  else if(status)m->waveSpan=CUBE_ROAM_BOTTOM-m->roamTop-84;
+  // Lunar Orbit's nearest cubes need extra clearance above the help text.
+  if(hub->subtitle)m->orbitRadiusY=60;
+  else if(hub->description)m->orbitRadiusY=77;
+  else if(status)m->orbitRadiusY=94;
 
   // Keep the Original crystal formations independent of the shared text column.
   if(hub->settingsLayout) {
@@ -463,8 +515,35 @@ static void cubeHubLayout(CubeMenu *m,const LunaCubeHub *hub) {
   }
 }
 
+static void cubePresent(void) {
+  gsKit_queue_exec(gsGlobal);gsKit_finish();gsKit_sync_flip(gsGlobal);usleep(1000);
+}
+
+static void cubeHubDolly(CubeMenu *parent,const LunaCubeHub *hub,const char *status,
+                         CubeMenu *child,const LunaCubeHub *list,int back) {
+  if(lunaAnimationInstant(back?LUNA_ANIM_MENU_EXIT:LUNA_ANIM_MENU_ENTRY))return;
+  uint32_t start=uiNowMs();
+  if(back)nexusScrollbarExit(&child->scrollbar,start);
+  parent->lastMs=child->lastMs=start;
+  for(;;) {
+    uint32_t now=uiNowMs(),elapsed=now-start;
+    cubeStep(parent,now);
+    cubeStep(child,now);
+    if(elapsed>=1000)break;
+    int fps=(int)parent->motionFps;
+    float u=cubeDollyProgress(back,fps,elapsed*fps/1000);
+    float travel=back?1-u:u;
+    // One scene per frame. Switch lists as the selected cube passes the near plane.
+    const float split=.78f;
+    if(travel<split)cubeDraw(parent,status,0,hub,NULL,travel/split,back?child:NULL);
+    else cubeDraw(child,NULL,0,list,NULL,(travel-1)/(1-split),NULL);
+    cubePresent();
+  }
+}
+
 int uiCubeHubLoop(int *selected,const char *status,const LunaCubeHub *hub) {
-  static CubeMenu menu;
+  static CubeMenu menu,child;
+  LunaCubeHub list;
   if(!hub||!hub->labels||hub->count<1)return -1;
   // Page jumps are for standalone lists.
   const int scrollShortcuts=hub->scrollable&&!hub->submenuCount;
@@ -472,46 +551,56 @@ int uiCubeHubLoop(int *selected,const char *status,const LunaCubeHub *hub) {
   int initial=*selected;
   if(initial<0||initial>=hub->count)initial=0;
   cubeInit(&menu,uiNowMs(),initial,gsGlobal->Mode==GS_MODE_PAL?50:60);
-  cubeHubLayout(&menu,hub);
+  cubeHubLayout(&menu,hub,status);
   *selected=initial;
-  menu.cubeSide=hub->settingsLayout?63.0f:CUBE_SIDE;
-  if(hub->subtitle)menu.roamTop=144;
-  else if(status)menu.roamTop=100;
-  menu.contentOffsetX=hub->settingsLayout?-7.0f:0;
   cubeMaterialInit();
   crystalReady=uiBorrowCubeGlassMaps(&crystalBump,&crystalReflection,&crystalScratch);
   int previous=pollInput(),destination=-1,confirm=0;
   const LunaCubeSubmenu *submenu=NULL;
   int repeatFrames=0;
   for(;;) {
+    int inList=submenu && submenu->list;
+    CubeMenu *shown=inList?&child:&menu;
     int wasSubmenuOpen=menu.submenuOpen;
-    cubeStep(&menu,uiNowMs());
+    cubeStep(shown,uiNowMs());
     if(wasSubmenuOpen&&!menu.submenuOpen) {
       if(submenu->end)submenu->end(submenu->context);
       submenu=NULL;
     }
     *selected=menu.selected;
     if(hub->firstRow)*hub->firstRow=menu.firstRow;
-    activeCubeMenu=&menu;activeCubeHub=hub;activeCubeSubmenu=submenu;
-    activeCubeStatus=status;activeCubeConfirm=confirm;
-    int sceneReady=cubeDraw(&menu,status,confirm,hub,submenu);
-    gsKit_queue_exec(gsGlobal);gsKit_finish();gsKit_sync_flip(gsGlobal);usleep(1000);
+    activeCubeMenu=shown;activeCubeHub=inList?&list:hub;activeCubeSubmenu=inList?NULL:submenu;
+    activeCubeStatus=inList?NULL:status;activeCubeConfirm=confirm;
+    int sceneReady=cubeDraw(shown,activeCubeStatus,confirm,activeCubeHub,activeCubeSubmenu,0,NULL);
+    cubePresent();
     int held=pollInput(),input=held&~previous;previous=held;
     int repeated=0;
     if(menu.submenuDirection || menu.closing || confirm)repeatFrames=0;
     else repeated=uiMenuRepeatInput(held,input,&repeatFrames,(int)menu.motionFps);
-    menu.settingsRepeat=repeated!=0;
+    shown->settingsRepeat=repeated!=0;
     input|=repeated;
-    if(menu.submenuOpen) {
+    if(menu.submenuOpen || inList) {
       if(menu.submenuDirection)continue;
       int result=submenu->input(submenu->context,input);
       /* Resample after actions that may open a blocking dialog. Idle frames
        * keep their original sample so a new press cannot be swallowed. */
       if(input)previous=pollInput();
-      if(result==LUNA_CUBE_SUBMENU_BACK)menu.submenuDirection=-1;
-      else if(result==LUNA_CUBE_SUBMENU_DONE) {
+      if(result==LUNA_CUBE_SUBMENU_BACK) {
+        if(inList) {
+          cubeHubDolly(&menu,hub,status,&child,&list,1);
+          nexusScrollbarClose();
+          if(submenu->end)submenu->end(submenu->context);
+          submenu=NULL;previous=pollInput();repeatFrames=0;
+        } else menu.submenuDirection=-1;
+      } else if(result==LUNA_CUBE_SUBMENU_DONE) {
         if(submenu->end)submenu->end(submenu->context);
         cubeHubClose();return menu.selected;
+      } else if(inList && input) {
+        int row=submenu->list(submenu->context,&list);
+        if(child.totalRows!=list.count || child.selected!=row) {
+          child.totalRows=list.count;
+          cubeSelect(&child,row,list.count);
+        }
       }
       continue;
     }
@@ -536,11 +625,21 @@ int uiCubeHubLoop(int *selected,const char *status,const LunaCubeHub *hub) {
     else if(input&PAD_CROSS) {
       if(menu.selected==hub->confirmRow)confirm=1;
       else if(menu.selected<hub->submenuCount&&hub->submenus&&
-              hub->submenus[menu.selected].draw&&hub->submenus[menu.selected].input) {
+              (hub->submenus[menu.selected].draw||hub->submenus[menu.selected].list)&&
+              hub->submenus[menu.selected].input) {
         submenu=&hub->submenus[menu.selected];
-        menu.submenuWidth=submenu->paneWidth;
         if(submenu->begin)submenu->begin(submenu->context);
-        menu.submenuOpen=1;menu.submenuDirection=1;menu.submenuAge=0;
+        if(submenu->list) {
+          int row=submenu->list(submenu->context,&list);
+          cubeInit(&child,uiNowMs(),row,menu.motionFps);
+          cubeHubLayout(&child,&list,NULL);
+          child.entry=500;
+          cubeHubDolly(&menu,hub,status,&child,&list,0);
+          previous=pollInput();repeatFrames=0;
+        } else {
+          menu.submenuWidth=submenu->paneWidth;
+          menu.submenuOpen=1;menu.submenuDirection=1;menu.submenuAge=0;
+        }
       }
       else {destination=menu.selected;cubeClose(&menu,1);}
     }

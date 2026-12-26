@@ -19,6 +19,16 @@ int uiCubeMenuRepeating(void);
 int uiMenuRepeatInput(int held,int input,int *frames,int fps);
 void uiMenuPageTitle(const char *section,const char *title,float opacity);
 
+// A list and an overlaid picker can both be visible. Only their textures are shared.
+typedef struct {
+  int active,leaving;
+  uint32_t entered,changed,exitStart;
+  float fromY,fromH,targetY,targetH,y,h,exitAlpha;
+} LunaScrollbar;
+// Right-side list gutter in screen pixels. The glow extends inward.
+void uiListScrollbarDraw(LunaScrollbar *bar,int left,int top,int bottom,
+                         int total,int first,int visible,int z,float opacity);
+
 // Native-size menu text, fitted at UTF-8 boundaries with an ellipsis when needed.
 void uiCubeMenuTextDraw(int left, int top, int right, int z, uint64_t color,
                         const char *text, int rightAligned);
@@ -53,6 +63,7 @@ typedef struct {
   int *firstRow; // Optional scroll position owned by this section.
 } LunaCubePage;
 enum { LUNA_CUBE_SUBMENU_STAY, LUNA_CUBE_SUBMENU_BACK, LUNA_CUBE_SUBMENU_DONE };
+struct LunaCubeHub;
 typedef struct {
   void *context;
   void (*begin)(void *context);
@@ -60,8 +71,10 @@ typedef struct {
   int (*input)(void *context, int buttons);
   void (*end)(void *context);
   int paneWidth;  // Design units at 640 wide. Zero uses the standard 500.
+  // Use a second cube list in place of a panel. Refresh after input and return its selection.
+  int (*list)(void *context, struct LunaCubeHub *hub);
 } LunaCubeSubmenu;
-typedef struct {
+typedef struct LunaCubeHub {
   const char *title;
   const char *const *labels;
   int count;
@@ -107,6 +120,7 @@ void uiCubeGenreEnd(void);
 typedef struct {
   int selected,first;
   LunaMenuFocus menuFocus;
+  LunaScrollbar scrollbar;
   int repeated; // Input from a standalone page outside the hub controller.
 } LunaCubePageFocus;
 // Replace the active page's contents while retaining its expanded crystal.

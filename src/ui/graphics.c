@@ -380,45 +380,6 @@ static uint64_t fadeColor(uint64_t color,float opacity) {
   return (color&~(0xffULL<<24))|((uint64_t)(alpha*opacity)<<24);
 }
 
-static void scrollbarRail(int x, int top, int bottom, float y, float thumb, int z, float opacity) {
-  // Vertical edges and a substantial thumb stay legible on interlaced output.
-  gsKit_prim_sprite(gsGlobal, x + 2, top, x + 4, bottom, z,
-                    fadeColor(glassPresetColor(0x78, 0x9A, 0xB0, 0x24), opacity));
-  gsKit_prim_sprite(gsGlobal, x, y, x + 6, y + thumb, z + 1,
-                    fadeColor(glassPresetColor(0x78, 0xBD, 0xD7, 0x58), opacity));
-  gsKit_prim_sprite(gsGlobal, x + 2, y, x + 4, y + thumb, z + 2,
-                    fadeColor(glassPresetColor(0xB0, 0xE8, 0xFF, 0x70), opacity));
-}
-
-void drawMenuScrollbar(int x, int top, int bottom, int total, float first,
-                       int visible, int z, float opacity) {
-  if (visible <= 0 || total <= visible || bottom <= top || opacity <= 0) return;
-  float height = bottom - top;
-  float thumb = fminf(height, fmaxf(16, height * visible / total));
-  float progress = fminf(1, fmaxf(0, first / (total - visible)));
-  scrollbarRail(x, top, bottom, top + (height - thumb) * progress, thumb, z, fminf(1, opacity));
-}
-
-void drawListScrollbarFade(int x, int top, int bottom, int total, int first,
-                           int visible, int z, float opacity) {
-  if (visible <= 0 || total <= visible || bottom <= top || opacity <= 0)
-    return;
-  const int height = bottom - top;
-  int thumb = (int)((int64_t)height * visible / total);
-  if (thumb < 16) thumb = 16;
-  if (thumb > height) thumb = height;
-  if (first < 0) first = 0;
-  if (first > total - visible) first = total - visible;
-  const int y = top + (int)((int64_t)(height - thumb) * first /
-                             (total - visible));
-  scrollbarRail(x, top, bottom, y, thumb, z, fminf(1, opacity));
-}
-
-void drawListScrollbar(int x, int top, int bottom, int total, int first,
-                       int visible, int z) {
-  drawListScrollbarFade(x, top, bottom, total, first, visible, z, 1);
-}
-
 // Scale the controls around the existing footer center. The reserved height
 // also determines library pagination and must stay independent of this scale.
 static const float footerScale = .8f;

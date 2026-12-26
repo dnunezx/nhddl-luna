@@ -411,6 +411,8 @@ static void drawBrowserFrameSelected(const char *heading, const char *path,
   drawTextWindow(left + 8, 82, right - 8, 82 + lineHeight,
                  0, FontMainColor, ALIGN_LEFT, trail);
   int nameRight=rowRight-detailWidth-10;
+  uiListScrollbarDraw(&selector->pageFocus.scrollbar,right-6,listTop,listTop+visible*rowStep,
+                      count,first,visible,6,1);
   if(selected>=0 && selected<count) {
     fileMenuClip(left,82+lineHeight,rowRight,listBottom);
     fileMenuFocus(selector,selected,left+18,listTop+(selected-first)*rowStep,
@@ -424,8 +426,6 @@ static void drawBrowserFrameSelected(const char *heading, const char *path,
     if(rows.detail[0])
       uiMenuInkDraw(rowRight-detailWidth,y,rowRight-12,7,rows.detail,1,LUNA_INK_LABEL,1);
   }
-  drawListScrollbar(right - 6, listTop, listTop + visible * rowStep,
-                     count, first, visible, 6);
   if (count == 0 && row)
     drawTextWindow(left + 18, listTop, right, listTop + lineHeight,
                    0, HeaderTextColor, ALIGN_LEFT, lunaText("Nothing to show"));
@@ -654,6 +654,8 @@ static void drawFileManagerList(const char *title, const char *subtitle,
   char name[PATH_MAX+16],detail[PATH_MAX+16];
   if(modal) {
     modal->list.first=first;
+    uiListScrollbarDraw(&modal->list.pageFocus.scrollbar,right-16,y,y+(visible-1)*step+line,
+                        count,first,visible,14,1);
     if(!modal->list.initialized)fileMenuResume(&modal->list);
     if(selected>=0 && selected<count && row(selected,name,sizeof(name),detail,sizeof(detail),context)) {
       fileMenuClip(left+6,y-10,rowRight,bottom-line-16);
@@ -667,8 +669,6 @@ static void drawFileManagerList(const char *title, const char *subtitle,
     fileMenuAction(left+18,rowY,rowRight-8,name,
                    modal && modal->destructiveFrom>=0 && i>=modal->destructiveFrom);
   }
-  drawListScrollbar(right - 16, y, y + (visible - 1) * step + line,
-                     count, first, visible, 14);
   drawFileManagerModalHelp(left, right, bottom, help);
   presentBrowserFrame();
 }
@@ -1114,6 +1114,8 @@ static int chooseFileAction(const BrowserPane *pane, const CopyQueue *queue,
     int first = uiMenuFirstRow(selector.first, rows, selected, menu.count);
     selector.first=first;
     int rowRight = x + width - 8 - (menu.count > rows ? 14 : 0);
+    uiListScrollbarDraw(&selector.pageFocus.scrollbar,x+width-14,top+line+30,top+line+30+rows*step,
+                        menu.count,first,rows,14,1);
     fileMenuClip(x+4,top+line+20,rowRight,bottom-line-16);
     fileMenuFocus(&selector,selected,x+16,top+line+30+(selected-first)*step,
                   rowRight-20,fileActionLabel(menu.actions[selected]));
@@ -1129,8 +1131,6 @@ static int chooseFileAction(const BrowserPane *pane, const CopyQueue *queue,
           page == FILE_ACTION_SORT_MENU && action - FILE_ACTION_SORT_NAME == (int)pane->sort ? "*" : "";
       uiMenuInkDraw(rowRight-20,y,rowRight-6,14,detail,1,LUNA_INK_LABEL,1);
     }
-    drawListScrollbar(x + width - 14, top + line + 30,
-                       top + line + 30 + rows * step, menu.count, first, rows, 14);
     drawFileManagerModalHelp(x, x + width, bottom, PROMPT_TWO(
         ICON_CROSS, lunaText("Select"), ICON_CIRCLE, lunaText("Back")));
     presentBrowserFrame();
@@ -1440,6 +1440,8 @@ static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
   int isRoot=browser->root<0;
   int nameLeft=x1+(isRoot?23:43);
   char detail[48];
+  uiListScrollbarDraw(&selector->pageFocus.scrollbar,browserRight-16,layout.listTop,layout.listBottom,
+                      total,first,layout.visible,5,1);
   if(selected>=0 && selected<total) {
     const BrowserEntry *item=isRoot?NULL:browserPaneEntry(browser,selected);
     int width=fileManagerDetail(item,detail,sizeof(detail),x2-nameLeft);
@@ -1464,8 +1466,6 @@ static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
       drawTextWindow(x2 - detailWidth, y, x2, y + line, 5,
                      HeaderTextColor, ALIGN_RIGHT, detail);
   }
-  drawListScrollbar(browserRight - 16, layout.listTop, layout.listBottom,
-                     total, first, layout.visible, 5);
   if (!total && !browser->scanning)
     drawTextWindow(x1 + 4, layout.listTop, x2, layout.listTop + line, 5,
                    FontMainColor, ALIGN_LEFT, lunaText("Nothing to show"));
@@ -2753,87 +2753,27 @@ static int storageRow(int index, char *name, size_t nameSize,
 typedef struct {
   StorageSettings settings;
   char status[160];
-  int selected, first;
-  LunaMenuFocus focus;
+  int selected;
+  const char *labels[STORAGE_MENU_ROWS];
+  char lines[STORAGE_MENU_ROWS][48];
+  char help[320];
 } StorageEditor;
 
 static void storageSubmenuBegin(void *context) {
   StorageEditor *editor = context;
   editor->settings = STORAGE_SETTINGS;
-  editor->selected = editor->first = 0;
-  editor->focus = (LunaMenuFocus){0};
-  snprintf(editor->status, sizeof(editor->status), "%s",
-           lunaText("Select a source to enable or disable it."));
+  editor->selected = 0;
+  editor->status[0] = 0;
 }
 
-static int storageX(int x) { return x * gsGlobal->Width / 640; }
-static int storageY(int y) { return y * gsGlobal->Height / 480; }
-static uint64_t storageInk(uint64_t color, float opacity) {
-  unsigned alpha = (unsigned)((color >> 24) & 255);
-  return (color & ~(0xffULL << 24)) | ((uint64_t)(alpha * opacity) << 24);
-}
-
-static void storageSubmenuDraw(void *context, float opacity) {
+static const char *storageListHelp(void *context, int index) {
   StorageEditor *editor = context;
-  int left = storageX(32), right = storageX(506);
-  int line = getFontLineHeight(), step = line + line / 3;
-  int top = storageY(127), bottom = storageY(370);
-  int visible = uiMenuPanelRows(1 + (bottom - top - line) / step);
-  int rows = storageRowCount(&editor->settings);
-  int first = uiMenuFirstRow(editor->first, visible, editor->selected, rows);
-  editor->first = first;
-  uint64_t ink = storageInk(HeaderTextColor, opacity);
-  uiMenuPageTitle("System Configuration", "Storage Devices", opacity);
-  /* The expanded crystal supplies the pane's glass and rim. */
-  gsKit_prim_sprite(gsGlobal,storageX(22),storageY(99),storageX(518),storageY(383),5,
-      glassPresetColor(5,13,34,(int)(48*opacity)));
-  drawTextWindow(left, storageY(100), right, storageY(100) + line, 6, ink,
-                 ALIGN_LEFT, lunaText("Choose devices for your library."));
-  char name[PATH_MAX+3],detail[96];
-  int content=right-left-16;
-  int detailWidth=0,maxLabel=0;
-  for(int index=first;index<rows&&index<first+visible;index++) {
-    storageRow(index,name,sizeof(name),detail,sizeof(detail),&editor->settings);
-    int width=uiMenuInkWidth(name,content);if(width>maxLabel)maxLabel=width;
-    width=uiMenuInkWidth(detail,content);if(width>detailWidth)detailWidth=width;
-  }
-  int maximum=content-maxLabel-16;if(maximum<content/2)maximum=content/2;
-  if(detailWidth>maximum)detailWidth=maximum;
-  int detailLeft=right-12-detailWidth;
-  int nameRight=detailWidth?detailLeft-16:right-12;
-  int focusY=top+(editor->selected-first)*step;
-  storageRow(editor->selected,name,sizeof(name),detail,sizeof(detail),&editor->settings);
-  int width=uiMenuInkWidth(name,nameRight-left-4);
-  gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(storageX(22),detailLeft-1,storageY(100)+line,storageY(383)-1));
-  uiMenuRowFocus(&editor->focus,editor->selected,left+4,focusY,width,line,opacity);
-  gsKit_set_scissor(gsGlobal,GS_SETREG_SCISSOR(0,gsGlobal->Width-1,0,gsGlobal->Height-1));
-  for (int index = first; index < rows && index < first + visible; index++) {
-    storageRow(index, name, sizeof(name), detail, sizeof(detail), &editor->settings);
-    int y = top + (index - first) * step;
-    uiMenuInkDraw(left+4,y,nameRight,7,name,0,LUNA_INK_LABEL,opacity);
-    if (!detail[0]) continue;
-    // The source itself can still be toggled when its scan is disabled.
-    int source=storageSourceForRow(storageRowId(&editor->settings,index));
-    ModeType mode=source>=0?storageSourceMode(source):MODE_NONE;
-    int disabled=mode && !(editor->settings.enabled & mode);
-    if (source>=0 && !disabled && (STORAGE_SETTINGS.enabled & mode) &&
-        (STORAGE_STATUS[source].error || STORAGE_STATUS[source].incomplete))
-      uiCubeMenuTextDraw(detailLeft,y,right-12,7,storageInk(ErrorTextColor,opacity),detail,1);
-    else uiMenuInkDraw(detailLeft,y,right-12,7,detail,1,disabled?LUNA_INK_DISABLED:LUNA_INK_LABEL,opacity);
-  }
-  drawListScrollbarFade(right - 6, top, top + (visible - 1) * step + line,
-                         rows, first, visible, 7, opacity);
+  return editor->help;
+}
+
+static void storageListFooter(void *context, float opacity) {
+  StorageEditor *editor = context;
   int row = storageRowId(&editor->settings, editor->selected);
-  const char *help = editor->status;
-  if (row == STORAGE_MMCE_MODE_ROW && storageCardConflict(&editor->settings))
-    help = lunaText("MMCE Shared needs physical PS2 cards. Select Physical cards in Defaults.");
-  else if (row == STORAGE_MMCE_MODE_ROW)
-    help = editor->settings.mmceMode == MMCE_PER_GAME ?
-        lunaText("Switch cards per game and restore the boot card on IGR.") :
-        lunaText("Shared uses slot 1 for PS2 saves and requires IGR.");
-  else if (row == STORAGE_MMCE_CARD_ROW || row == STORAGE_MMCE_CHANNEL_ROW)
-    help = lunaText("Left / Right to change. Use an existing PS2 card.");
-  uiCubeMenuHelpDraw(left, storageX(608), ink, help);
   ButtonPrompt prompts[3] = {{ICON_CROSS, lunaText("Select")}};
   int count = 1;
   if (storageSourceForRow(row) >= 0)
@@ -2847,6 +2787,68 @@ static int storageHasChanges(const StorageSettings *settings) {
          settings->mmceMode != STORAGE_SETTINGS.mmceMode ||
          settings->mmceCard != STORAGE_SETTINGS.mmceCard ||
          settings->mmceChannel != STORAGE_SETTINGS.mmceChannel;
+}
+
+// The standard hub has one text column. Keep toggles visible there and put
+// the selected source's full name and live scan result below the list.
+static int storageList(void *context, LunaCubeHub *hub) {
+  StorageEditor *editor = context;
+  StorageSettings *settings = &editor->settings;
+  int count = storageRowCount(settings);
+  for (int i = 0; i < count; i++) {
+    int row = storageRowId(settings, i);
+    int source = storageSourceForRow(row);
+    char *line = editor->lines[i];
+    size_t size = sizeof(editor->lines[i]);
+    editor->labels[i] = line;
+    if (source >= 0) {
+      ModeType mode = storageSourceMode(source);
+      const char *name = mode == MODE_ATA ? "HDD (exFAT)" : mode == MODE_HDL ? "HDD (APA/HDL)" :
+                         mode == MODE_UDPFS ? "UDPFS" : storageSourceName(source);
+      int enabled = (settings->enabled & mode) != 0;
+      int warning = enabled && (STORAGE_SETTINGS.enabled & mode) &&
+                    (STORAGE_STATUS[source].error || STORAGE_STATUS[source].incomplete);
+      snprintf(line, size, "%s  %s%s", name, lunaText(enabled ? "On" : "Off"), warning ? " !" : "");
+    } else if (row == STORAGE_MMCE_MODE_ROW) {
+      int choice = storageMmceChoice(settings->mmceMode);
+      snprintf(line, size, "%s  %s", lunaText("MMCE cards"), lunaText(storageMmceChoices[choice].label));
+    } else if (row == STORAGE_MMCE_CARD_ROW || row == STORAGE_MMCE_CHANNEL_ROW) {
+      int card = row == STORAGE_MMCE_CARD_ROW;
+      unsigned value = card ? settings->mmceCard : settings->mmceChannel;
+      snprintf(line, size, "%s  %u", lunaText(card ? "Card number" : "Channel"), value);
+    } else {
+      editor->labels[i] = lunaText(row == STORAGE_IP_ROW ? "UDPFS console IP" :
+                                   row == STORAGE_APPLY_ROW ? "Apply changes & scan" : "Rescan all");
+    }
+  }
+  int row = storageRowId(settings, editor->selected);
+  char name[64], detail[64];
+  storageRow(editor->selected, name, sizeof(name), detail, sizeof(detail), settings);
+  const char *hint = editor->status;
+  if (row == STORAGE_MMCE_MODE_ROW && storageCardConflict(settings))
+    hint = lunaText("For Shared, select Physical cards in Defaults.");
+  else if (row == STORAGE_MMCE_MODE_ROW)
+    hint = settings->mmceMode == MMCE_PER_GAME ?
+        lunaText("Switch per game and restore the boot card on IGR.") :
+        lunaText("Shared uses slot 1 for PS2 saves and requires IGR.");
+  else if (row == STORAGE_MMCE_CARD_ROW || row == STORAGE_MMCE_CHANNEL_ROW)
+    hint = lunaText("Left / Right to change. Use an existing PS2 card.");
+  else if (!hint[0] && storageHasChanges(settings))
+    hint = lunaText("Choose Apply changes & scan to save your selection.");
+  else if (!hint[0] && storageSourceForRow(row) >= 0)
+    hint = lunaText("Select a source to enable or disable it.");
+  else if (!hint[0] && row == STORAGE_IP_ROW)
+    hint = lunaText("Leave the address empty to use IPCONFIG.DAT.");
+  // Give longer errors both lines, including failures reported by Apply.
+  if (hint[0] && (!detail[0] || getLineDrawWidth(hint) > gsGlobal->Width * 576 / 640))
+    snprintf(editor->help, sizeof(editor->help), "%s", hint);
+  else
+    snprintf(editor->help, sizeof(editor->help), "%s  %s%s%s", name, detail, hint[0] ? "\n" : "", hint);
+
+  *hub = (LunaCubeHub){.title="Storage Devices", .labels=editor->labels, .count=count,
+      .confirmRow=-1, .context=editor, .description=storageListHelp, .footer=storageListFooter,
+      .logo=CUBE_LOGO_SETTINGS, .scrollable=1, .settingsLayout=1, .literalLabels=1};
+  return editor->selected;
 }
 
 static int storageCheckCards(StorageEditor *editor) {
@@ -2983,6 +2985,7 @@ static int storageSubmenuInput(void *context, int input) {
     }
     if (!storageRequest(settings, scan)) return LUNA_CUBE_SUBMENU_DONE;
   }
+  if (selected != editor->selected) editor->status[0] = 0;
   editor->selected = selected;
   return LUNA_CUBE_SUBMENU_STAY;
 }
@@ -3096,7 +3099,7 @@ static int uiSystemSettingsLoop(int hasLibrary, Target *target) {
   const LunaCubeSubmenu submenus[LUNA_SETTINGS_SUBMENU_COUNT] = {
     {.context=&vmc,.begin=vmcSubmenuBegin,.draw=vmcSubmenuDraw,
      .input=vmcSubmenuInput,.end=vmcCardArtRelease,.paneWidth=296},
-    {.context=&storage,.begin=storageSubmenuBegin,.draw=storageSubmenuDraw,
+    {.context=&storage,.begin=storageSubmenuBegin,.list=storageList,
      .input=storageSubmenuInput},
     uiDisplaySubmenu(),
     uiDefaultsSubmenu(target),

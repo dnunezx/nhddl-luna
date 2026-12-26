@@ -128,86 +128,51 @@ void holdClassicDiscRotation(uint32_t resumeMs) {
     classicDiscPausedMs += lunaAnimationElapsed(LUNA_ANIM_ARTWORK,resumeMs - classicDiscLastFrameMs);
 }
 
-static int classicGlowInitialized;
-static uint32_t classicGlowGeneration;
-static int classicGlowSelectedDisplayIdx;
-static int classicGlowFromRow;
-static int classicGlowToRow;
-static uint32_t classicGlowStartMs;
-static uint32_t classicGlowLastDrawMs;
+typedef struct {
+  int row, width;
+} ClassicGlowPose;
 
-static int classicGlowEasedProgress(uint32_t now) {
-  uint32_t elapsed = lunaAnimationElapsed(LUNA_ANIM_LIBRARY_MOVE,now - classicGlowStartMs);
-  int progress;
-
+static ClassicGlowPose classicGlowAt(ClassicGlowPose from, ClassicGlowPose to,
+                                    uint32_t elapsedMs) {
+  const uint32_t elapsed = lunaAnimationElapsed(LUNA_ANIM_LIBRARY_MOVE, elapsedMs);
   if (elapsed >= CLASSIC_SELECTION_GLOW_DURATION_MS)
-    return 1000;
-  progress = (int)((elapsed * 1000ULL) / CLASSIC_SELECTION_GLOW_DURATION_MS);
-  // Smoothstep gives the glow a soft start and stop without moving the text.
-  return (int)(((int64_t)progress * progress * (3000 - 2 * progress)) / 1000000);
+    return to;
+  // Ease the right edge with the row while the left edge follows the list.
+  const int t = (int)((elapsed * 1000ULL) / CLASSIC_SELECTION_GLOW_DURATION_MS);
+  const int progress = (int)(((int64_t)t * t * (3000 - 2 * t)) / 1000000);
+  return (ClassicGlowPose){
+    from.row + (to.row - from.row) * progress / 1000,
+    from.width + (to.width - from.width) * progress / 1000
+  };
 }
 
-static void classicGlowSync(int selectedDisplayIdx, int maxTitlesPerPage,
-                            int curPage, uint32_t frameNowMs) {
-  const uint32_t now = frameNowMs;
-  int currentRow;
-
-  if (selectedDisplayIdx < 0 || maxTitlesPerPage <= 0) {
-    classicGlowInitialized = 0;
-    return;
+static void drawClassicTitleFocus(LibraryFocus *games, int selected, int pageStart,
+                                  int left, int listStartY, int limit, int width) {
+  static ClassicGlowPose from, to;
+  static int previousPageStart;
+  static uint32_t startMs;
+  // Game Options freezes the artwork timestamp. Keep the selector clock live.
+  const uint32_t now = uiNowMs();
+  const ClassicGlowPose target = {(selected - pageStart) * CLASSIC_GLOW_ROW_SCALE, width};
+  if (!games->plane.active || games->generation != uiLibraryFocusGeneration() ||
+      now - games->lastFrame > 500 || previousPageStart != pageStart) {
+    from = target;
+    startMs = now;
+  } else if (target.row != to.row) {
+    // A second press can arrive before the last slide has finished.
+    from = classicGlowAt(from, to, now - startMs);
+    startMs = now;
   }
-  currentRow = selectedDisplayIdx % maxTitlesPerPage;
-
-  if (!classicGlowInitialized || classicGlowGeneration != uiLibraryFocusGeneration() ||
-      (classicGlowLastDrawMs != 0 && now - classicGlowLastDrawMs > 500)) {
-    classicGlowGeneration = uiLibraryFocusGeneration();
-    classicGlowSelectedDisplayIdx = selectedDisplayIdx;
-    classicGlowFromRow = currentRow * CLASSIC_GLOW_ROW_SCALE;
-    classicGlowToRow = classicGlowFromRow;
-    classicGlowStartMs = now;
-    classicGlowInitialized = 1;
-  } else if (classicGlowSelectedDisplayIdx != selectedDisplayIdx) {
-    const int previousPage = classicGlowSelectedDisplayIdx / maxTitlesPerPage;
-    int currentPosition = classicGlowToRow;
-
-    if (classicGlowEasedProgress(now) < 1000)
-      currentPosition = classicGlowFromRow +
-                        ((classicGlowToRow - classicGlowFromRow) *
-                         classicGlowEasedProgress(now)) / 1000;
-    if (previousPage != curPage)
-      currentPosition = currentRow * CLASSIC_GLOW_ROW_SCALE;
-
-    classicGlowSelectedDisplayIdx = selectedDisplayIdx;
-    classicGlowFromRow = currentPosition;
-    classicGlowToRow = currentRow * CLASSIC_GLOW_ROW_SCALE;
-    classicGlowStartMs = now;
-  }
-  classicGlowLastDrawMs = now;
-}
-
-static int classicGlowY(int listStartY, int lineHeight, uint32_t frameNowMs) {
-  const int progress = classicGlowEasedProgress(frameNowMs);
-  const int row = classicGlowFromRow +
-                  ((classicGlowToRow - classicGlowFromRow) * progress) / 1000;
-  return listStartY + (row * lineHeight) / CLASSIC_GLOW_ROW_SCALE;
-}
-
-// The list already animates the row position and entry slide. Follow those
-// offsets, but let the glow move from the previous title's center as it
-// contracts. Snapping X first would put a long glow behind a short title.
-static int classicTitleFocus(LibraryFocus *games, uint32_t frame, int selected,
-                             int left, int top, int width, int line) {
-  static int previousLeft;
-  LunaMenuFocus *p = &games->plane;
-  float cy = top + line * .5f;
-  float shift = (left - previousLeft) * 640.f / gsGlobal->Width;
-  previousLeft = left;
-  p->from.x += shift;
-  p->current.x += shift;
-  p->from.y = p->current.y = cy * 480.f / gsGlobal->Height;
-  p->dx = p->dy = p->tangentX = p->tangentY = 0;
-  return libraryFocusDraw(games, frame, selected, left + width * .5f, cy,
-                          width, line, 5, 1, 0);
+  previousPageStart = pageStart;
+  to = target;
+  const ClassicGlowPose pose = classicGlowAt(from, to, now - startMs);
+  const int line = getFontLineHeight();
+  const int top = listStartY + pose.row * line / CLASSIC_GLOW_ROW_SCALE;
+  // One persistent selector keeps the shared idle pulse running across rows.
+  // Passing a different focus ID would contract and fade it on each press.
+  if (!libraryFocusDraw(games, now, 0, left + pose.width * .5f, top + line * .5f,
+                        pose.width, line, 5, 1, 1))
+    drawPSBBNFocusGlow(left, top, limit, left + pose.width);
 }
 
 void getClassicCoverSize(int square, int *width, int *height) {
@@ -405,15 +370,9 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
                      COUNTER_PAGE, ALIGN_RIGHT, 1, lineBuffer);
 
   // Draw title list
-  int listStartY;
   const int listTextX = baseX + (1000 - listEntryProgress) * 64 / 1000;
 
   titleY += getFontLineHeight() / 2;
-  listStartY = titleY;
-  // Game Options freezes the artwork timestamp, but the selector's horizontal
-  // glide and pulse keep running. Let the row finish its usual glide too.
-  const uint32_t focusNow = uiNowMs();
-  classicGlowSync(selectedDisplayIdx, maxTitlesPerPage, curPage, focusNow);
   if (favoritesOnly && titles->total == 0) {
     drawTextWindow(listTextX, titleY + getFontLineHeight() * 3, coverArtX1 - 12,
                    titleY + getFontLineHeight() * 5, 6, HeaderTextColor,
@@ -427,9 +386,9 @@ void drawTitleList(TargetList *titles, int selectedTitleIdx, int maxTitlesPerPag
     Target *selected = getTargetByIdx(titles, selectedTitleIdx);
     int limit = coverArtX1 - (favoriteFlags[selected->idx] ? 32 : 12);
     int width = uiMenuInkWidth(selected->name, limit - listTextX);
-    int line = getFontLineHeight(), glowY = classicGlowY(listStartY,line,focusNow);
-    if (!classicTitleFocus(&games,focusNow,selected->idx,listTextX,glowY,width,line))
-      drawPSBBNFocusGlow(listTextX,glowY,limit,listTextX+width);
+    drawClassicTitleFocus(&games, selectedDisplayIdx, pageStart, listTextX, titleY, limit, width);
+  } else {
+    games = (LibraryFocus){0};
   }
   for (int rowIdx = pageStart; rowIdx < pageEnd; rowIdx++) {
     Target *curTitle = getTargetByIdx(titles, rowIdx);

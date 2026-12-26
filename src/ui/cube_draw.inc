@@ -198,6 +198,8 @@ void uiCubeSubmenuPageDraw(const LunaCubePage *page,int selected,
   int valueSpace=(int)fminf(maxValue,fmaxf(content/2,content-maxLabel-16));
   int valueLeft=textRight-valueSpace;
   int nameRight=valueSpace?valueLeft-16:textRight;
+  uiListScrollbarDraw(&focus->scrollbar,right-6,top,top+(visible-1)*step+rowHeight,
+                      page->count,first,visible,7,opacity);
   if(page->count>0) {
     const char *value=page->value?page->value(page->context,selected):NULL;
     int end=page->listRight&&!value?textRight:nameRight;
@@ -223,8 +225,6 @@ void uiCubeSubmenuPageDraw(const LunaCubePage *page,int selected,
   }
   if(page->count==0)drawTextWindow(textLeft,top,textRight,top+line,7,ink,
                                   ALIGN_LEFT,lunaText("Nothing to show"));
-  drawMenuScrollbar(right-6,top,top+(visible-1)*step+rowHeight,
-                    page->count,first,visible,7,opacity);
   cubePageFooter(page,selected,opacity);
 }
 // Keep navigation readable if the optional line atlas cannot be allocated.
@@ -245,7 +245,7 @@ static void cubeHubTextFallback(const CubeMenu *m,const LunaCubeHub *hub,
     if(row==m->selected)uiCubeSubmenuFocusDraw(x-6,y-1,x+width+6,y+height+1,fade);
     uiMenuInkDraw(x,y,x+limit,6,name,0,LUNA_INK_LABEL,fade);
   }
-  hubRowsFinish(m,bounds,opacity);
+  hubRowsFinish(bounds);
   if(confirming && hub->confirmText) {
     const char *question=lunaText(hub->confirmText);
     x=cx-uiMenuInkWidth(question,limit)/2;
@@ -259,7 +259,8 @@ static void cubeSortScene(const CubeGlass *scene,int *order,int count) {
     order[j]=i;
   }
 }
-static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCubeHub *hub,const LunaCubeSubmenu *submenu) {
+static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCubeHub *hub,
+                    const LunaCubeSubmenu *submenu,float dolly,CubeMenu *outgoing) {
   gsKit_clear(gsGlobal,BGColor);gsKit_TexManager_nextFrame(gsGlobal);
   GSTEST savedTest=*gsGlobal->Test;uint64_t savedBlend=gsGlobal->PrimAlpha;
   int savedAlpha=gsGlobal->PrimAlphaEnable,savedPabe=gsGlobal->PABE;
@@ -274,9 +275,20 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
   float overall=entry*(m->entering?1-cubeClamp((m->exit-1140)/300):1-cubeClamp(m->exit/500));
   float text=overall*(m->entering?1-cubeClamp(m->exit/200):1);
   if(m->submenuOpen)text*=1-cubeSmooth(m->submenuAge/(CUBE_SUBMENU_MS*.6f));
+  float logoOpacity=text;
   CubeVec camera={0,0,0};
   float submenuProgress=m->submenuOpen?m->submenuAge/CUBE_SUBMENU_MS:0;
-  if(m->entering) {
+  if(dolly>0) {
+    // Track the moving parent crystal. Nexus stops 20 units from a 25-unit cube.
+    CubeVec p=cubeRowPosition(m,m->selected,m->scroll);
+    float stop=20*cubeMotionSide(m)/25;
+    camera=(CubeVec){-p.x*dolly,p.y*dolly,(500+p.z-stop)*dolly};
+    text*=1-cubeSmooth((dolly-.06f)/.54f);
+  } else if(dolly<0) {
+    // The child formation approaches from behind its normal camera position.
+    camera.z=200*dolly;
+    text*=cubeSmooth(1+dolly);
+  } else if(m->entering) {
     /* LUNA easing adaptation. The native two-manager blend is not yet
      * recovered; preserve its 1200/1440 ms camera/exit timing landmarks. */
     float t=cubeClamp(m->exit/1200),u=1-powf(1-t,3);
@@ -302,6 +314,8 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
     if(i!=portal)fade*=cubeListVisibility(m,row);
     if(m->submenuOpen&&row!=m->selected)fade*=1-cubeSmooth(submenuProgress);
     if(m->entering&&row!=m->selected)fade*=1-cubeClamp(m->exit/1000);
+    if(dolly>0)fade*=row==m->selected?1-cubeSmooth((dolly-.68f)/.32f):1-cubeSmooth(dolly/.6f);
+    else if(dolly<0)fade*=1-cubeSmooth(-dolly);
     cubeGlassBuild(&scene[i],row,m,camera,fade);
   }
   cubeSortScene(scene,order,sceneCount);
@@ -334,11 +348,14 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
   }
   cubeRestoreGlassState();
   if(!cubePageSceneOnly) {
+  // The outgoing scrollbar finishes its own fade across the camera handoff.
+  if(outgoing)nexusHubScrollbarDraw(outgoing,1);
+  else nexusHubScrollbarDraw(m,m->submenuOpen || m->closing || dolly>0 ? text : 1);
   // Keep the original left inset on CRTs as the header grows to the right.
   float logoLeft=hub->settingsLayout?25:fmaxf(17,21+m->contentOffsetX);
   int themed=hub->logo==CUBE_LOGO_DEFAULT || hub->logo==CUBE_LOGO_SETTINGS_THEMED;
   drawSettingsLunaLogo(cubeSX(logoLeft),cubeSY(hub->settingsLayout?32:20),6,
-                       cubeColor(185,210,235,text),themed);
+                       cubeColor(185,210,235,logoOpacity),themed);
   if(text>0 && !hubLabelsDraw(m,hub,firstRow,pastRow,text,confirming))
     cubeHubTextFallback(m,hub,firstRow,pastRow,text,confirming);
   if(status)cubeText(320+m->contentOffsetX,53,cubeColor(215,229,244,text),status);

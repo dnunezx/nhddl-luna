@@ -1,20 +1,11 @@
-// The five formations orbit a point on the Nexus seven-row depth plane.
-// Turn their local X/Z axes toward the camera so both sides have room.
-// Distances stay in world units through projection, with no edge clamps.
 #define CUBE_ROAM_TOP 20.0f
 #define CUBE_ROAM_BOTTOM 378.0f
-static CubeVec cubeWorldPosition(const CubeMenu *m,float x,float y,float z) {
-  // Reserve labels and subtitles by sizing the formation at its nearest plane.
-  float halfHeight=(CUBE_ROAM_BOTTOM-m->roamTop)*.5f;
-  float centerY=m->roamTop+halfHeight;
-  float height=(halfHeight*.44f-24)/55;
-  return (CubeVec){-(94+.9682458f*x+.25f*z),
-      (240-centerY)*.44f+height*y,-170-.25f*x+.9682458f*z};
-}
 
 static float cubeMotionSide(const CubeMenu *m) {
-  // top_list 0x9a24. Read the live preset even while the hub is open.
-  return cubeMenuStyle.motion==LUNA_CUBE_MOTION_ORIGINAL?m->cubeSide:25.0f;
+  if(cubeMenuStyle.motion==LUNA_CUBE_MOTION_ORIGINAL)return m->cubeSide;
+  // Wave shares the 25-unit size from Nexus top_list 0x9a24.
+  return (cubeMenuStyle.motion==LUNA_CUBE_MOTION_NEXUS ||
+          cubeMenuStyle.motion==LUNA_CUBE_MOTION_WAVE)?25.0f:31.0f;
 }
 
 /* Nexus top_list 0xbf54 and 0xca48. Position and rotation share one
@@ -96,17 +87,15 @@ static CubeVec cubeOriginalPosition(const CubeMenu *m,int row,float scroll) {
   return p;
 }
 
-static int cubeFormationSlot(int row) {
-  // Zero Gravity uses the slot itself for position, independent of scroll.
-  // A row entering the eight-item window needs a path distinct from the one leaving.
-  return row%(cubeMenuStyle.motion==LUNA_CUBE_MOTION_ZERO_GRAVITY?
-             CUBE_DRAW_CAPACITY:CUBE_SCENE_CAPACITY);
-}
-
 static CubeVec cubeFormationRotation(const CubeMenu *m,int row) {
   if(cubeMenuStyle.motion==LUNA_CUBE_MOTION_NEXUS)return cubeNexusRotation(m,row);
-  int i=cubeFormationSlot(row);
-  float t=m->time*(1.10f*6.63f/16.54f);
+  int i=row%CUBE_SCENE_CAPACITY;
+  float seconds=m->time;
+  if(cubeMenuStyle.motion==LUNA_CUBE_MOTION_LUNAR_ORBIT) {
+    int slot=row%CUBE_DRAW_CAPACITY;
+    if(m->lightRow[slot]==row)seconds+=m->lunarSpin[slot];
+  }
+  float t=seconds*(1.10f*6.63f/16.54f);
   return (CubeVec){.42f+i*.53f+t*(.11f+.019f*i),
       .65f+i*.81f+t*((i&1)?-.23f:.17f),i*.39f+t*(.08f+.015f*i)};
 }
@@ -118,83 +107,69 @@ static float cubeAttraction(const CubeMenu *m,int row,float progress) {
   return from+((row==m->selected)-from)*progress;
 }
 
+// Close the selected cube's gap equally from both sides of the ring.
+static float cubeMagnetOffset(int row,int selected,int count) {
+  if(count<3)return 0;
+  int distance=(row-selected)%count;
+  if(!distance)return 0;
+  if(distance<0)distance+=count;
+  return CUBE_PI*(2*distance-count)/(count*(count-1));
+}
+
 static CubeVec cubeFormationPosition(const CubeMenu *m,int row,float scroll,int settled) {
   if(cubeMenuStyle.motion==LUNA_CUBE_MOTION_ORIGINAL)return cubeOriginalPosition(m,row,scroll);
   if(cubeMenuStyle.motion==LUNA_CUBE_MOTION_NEXUS)return cubeNexusPosition(m,row,scroll);
-  int i=cubeFormationSlot(row);
-  float slot=row-scroll,level=slot-(m->itemCount-1)*.5f;
-  // A fading edge row continues around the curve at the end row's height.
-  float heightLevel=fminf(3,fmaxf(-3,level));
+  float slot=row-scroll;
   float phase=2*CUBE_PI*slot/m->itemCount;
-  // A subtitle shortens vertical travel, especially for free-floating paths.
-  float inset=(m->roamTop-CUBE_ROAM_TOP)/(144-CUBE_ROAM_TOP);
   float x=0,y=0,z=0;
   // Rates in radians per second, calibrated after projection for each path.
   switch(cubeMenuStyle.motion) {
     case LUNA_CUBE_MOTION_LUNAR_ORBIT: {
-      // Tilt the ellipse into depth, then bank it across the menu.
-      float a=phase+.35f+m->time*(.0145f+.0006f*inset);
-      float u=55*cosf(a),v=124*sinf(a);
-      float tilt=1.08f+.045f*((i%3)-1);
-      float lift=v*cosf(tilt);
-      x=.96f*u+.28f*lift;
-      y=14-.28f*u+.96f*lift;
-      z=v*sinf(tilt);
-      break;
-    }
-    case LUNA_CUBE_MOTION_DNA: {
-      // Opposite helical strands share one gently rocking vertical axis.
-      float a=2.46f+m->time*.0219f+.88f*level+(row&1)*CUBE_PI;
-      float tilt=.115f*sinf(m->time*.016f);
-      float u=52*cosf(a),v=-18*heightLevel;
-      x=u*cosf(tilt)-v*sinf(tilt);
-      y=u*sinf(tilt)+v*cosf(tilt);
-      z=91*sinf(a);
-      break;
-    }
-    case LUNA_CUBE_MOTION_ZERO_GRAVITY: {
-      // Each crystal follows independent smooth oscillations on three axes.
-      static const struct {float x,y,z;} start[CUBE_DRAW_CAPACITY]={
-        {-.95f,1.1f,1.1f},{.46f,1.9f,2.2f},{1.6f,.28f,.2f},{-.07f,.12f,3.1f},
-        {-1.45f,-.45f,4.1f},{-.48f,-1.5f,5.3f},{.96f,-1.1f,2.8f},{1.2f,.7f,4.6f},
-        {.22f,-.49f,1.8f}
-      };
-      float t=m->time*(.016f+.0025f*inset);
-      float a=start[i].x+t*(.81f+.053f*i);
-      float b=start[i].y+t*(1.18f-.061f*i);
-      float c=start[i].z+t*(.91f+.043f*i);
-      z=106*sinf(c);
-      x=(48+.14f*z)*sinf(a)+5*cosf(b);
-      y=(57+.12f*z)*sinf(b)+5*cosf(a);
+      // One turn per minute. Bank the ellipse around the right column's midpoint.
+      float a=phase+.35f+m->time*(2*CUBE_PI/60);
+      float c=cosf(a),s=sinf(a);
+      float u=94*c,v=m->orbitRadiusY*s;
+      x=150+.96f*u+.28f*v;
+      y=-.28f*u+.96f*v;
+      z=-170-14*c+103*s;
       break;
     }
     case LUNA_CUBE_MOTION_WAVE: {
-      // A crest travels down the list, with a second ripple running across it.
-      float a=2.78f+1.09f*level-m->time*.023f;
-      float b=.67f*level+m->time*.016f;
-      x=48*sinf(a)+10*cosf(b);
-      y=-17*heightLevel-7*sinf(a)+4*sinf(b);
-      z=-100*cosf(a)+9*sinf(b);
-      break;
+      // One continuous helix. Each row follows the preceding cube around the axis.
+      float halfRows=(m->itemCount-1)*.5f,level=slot-halfRows;
+      float angle=2.78f+1.12f*level-m->time*(2*CUBE_PI/14);
+      float front=cosf(angle);
+      z=-170-68*front;
+      // Fading rows keep turning at the ends of the centered column.
+      float pitch=fminf(57,m->waveSpan/fmaxf(1,2*halfRows));
+      float rowY=240+pitch*fminf(halfRows,fmaxf(-halfRows,level))+5*front;
+      float depthScale=(500+z)/500;
+      return (CubeVec){-150*depthScale-58*sinf(angle),(240-rowY)*depthScale,z};
     }
     case LUNA_CUBE_MOTION_MAGNETIC: {
+      float inset=(m->roamTop-CUBE_ROAM_TOP)/(144-CUBE_ROAM_TOP);
       float u=settled?1:cubeSmooth(m->magnetProgress);
       float weight=cubeAttraction(m,row,u);
-      int prev=row-1,next=row+1;
-      if(m->totalRows==m->itemCount) {
-        if(prev<0)prev=m->itemCount-1;
-        if(next==m->itemCount)next=0;
+      float offset=u*cubeMagnetOffset(row,m->selected,m->itemCount);
+      // Blend from the same attraction weights when a press interrupts a transfer.
+      if(u<1)for(int i=0;i<CUBE_MAGNET_CAPACITY;i++) {
+        int previous=m->magnetFirst+i;
+        float from=m->magnetFrom[previous%CUBE_MAGNET_CAPACITY];
+        if(from>0)offset+=(1-u)*from*cubeMagnetOffset(row,previous,m->itemCount);
       }
-      float pull=fmaxf(cubeAttraction(m,prev,u),cubeAttraction(m,next,u));
-      float t=m->time*(.0185f+.001f*inset);
-      // Close neighbors spiral inward. The released crystal eases back out.
-      float radius=(1-weight)*(1-.20f*pull);
-      float bend=phase+1.15f+t+.38f*weight;
-      x=7*sinf(t)+radius*53*cosf(bend);
-      y=10+5*sinf(t)+radius*56*sinf(bend);
-      z=radius*92*sinf(bend+.38f)-(108+9*sinf(t))*weight;
+      float t=m->time*(.037f+.002f*inset),sway=sinf(t);
+      float bend=phase+offset+1.15f+t+.38f*weight;
+      float radius=1-weight;
+      // Keep the ring centered in the right column as the crystals move in depth.
+      // The short layout reserves the title band above Game Options.
+      float centerY=(m->roamTop+CUBE_ROAM_BOTTOM)*.5f;
+      x=150+6*sway*weight+radius*106*cosf(bend);
+      y=240-centerY+4*sway*weight+radius*(118-49*inset)*sinf(bend);
+      z=-170+radius*48*sinf(bend+.38f)-(108+9*sway)*weight;
       break;
     }
   }
-  return cubeWorldPosition(m,x,y,z);
+  // Project the ring about a fixed center as the cubes move in depth.
+  float depthScale=(500+z)/500;
+  return (CubeVec){-x*depthScale,y*depthScale,z};
 }

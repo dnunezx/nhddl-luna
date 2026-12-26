@@ -42,7 +42,7 @@ static const char *const cubeColors[LUNA_CUBE_COLOR_COUNT] = {
 static const char *const cubeFinishes[LUNA_CUBE_FINISH_COUNT] = {"clear", "frosted"};
 static const char *const cubeGlows[LUNA_CUBE_GLOW_COUNT] = {"original", "soft", "off"};
 static const char *const cubeMotions[] = {
-  "original", "nexus", "lunar-orbit", "dna", "zero-gravity", "wave", "magnetic"
+  "original", "nexus", "lunar-orbit", "wave", "magnetic"
 };
 _Static_assert(sizeof(cubeMotions)/sizeof(*cubeMotions)==LUNA_CUBE_MOTION_COUNT,"Update cube motions");
 static const char *const backgrounds[] = {
