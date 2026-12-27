@@ -197,13 +197,17 @@ static int loadBiosFogTexture(void) {
   uint32_t fogSize;
   // TEXOFOG0 expands to a 20-byte container header, 16-bit pixels,
   // and four spare bytes. The 16-bit fog pixels start at +20.
-  static unsigned char expanded[20 + 128 * 128 * 2 + 4];
+  enum { fogBytes = 20 + 128 * 128 * 2 + 4 };
+  unsigned char *expanded = (unsigned char *)fogPixels;
   int result = tunnelFindResource(rom, "TEXOFOG0", &fogOffset, &fogSize) ||
-               tunnelExpandResource(rom, fogOffset, fogSize, expanded, sizeof(expanded));
+               tunnelExpandResource(rom, fogOffset, fogSize, expanded, fogBytes);
   if (!result) {
-    for (int i = 0; i < 128 * 128; i++) {
-      const uint16_t pixel = (uint16_t)expanded[20 + i * 2] |
-                             (uint16_t)expanded[20 + i * 2 + 1] << 8;
+    // Remove the header before widening in place, so the first pixels
+    // cannot overlap any unread input as we walk backwards.
+    memmove(expanded, expanded + 20, 128 * 128 * 2);
+    for (int i = 128 * 128 - 1; i >= 0; i--) {
+      const uint16_t pixel = (uint16_t)expanded[i * 2] |
+                             (uint16_t)expanded[i * 2 + 1] << 8;
       const u32 r5 = pixel & 31U;
       const u32 g5 = (pixel >> 5) & 31U;
       const u32 b5 = (pixel >> 10) & 31U;
@@ -224,11 +228,11 @@ static int loadBiosFogTexture(void) {
 static int loadCubeMap(FILE *rom, const char *name, u32 *pixels) {
   long offset;
   uint32_t size;
-  static unsigned char expanded[64 * 64];
+  unsigned char *expanded = (unsigned char *)pixels;
   if (tunnelFindResource(rom, name, &offset, &size) ||
-      tunnelExpandResource(rom, offset, size, expanded, sizeof(expanded)))
+      tunnelExpandResource(rom, offset, size, expanded, 64 * 64))
     return -1;
-  for (int i = 0; i < 64 * 64; i++) {
+  for (int i = 64 * 64 - 1; i >= 0; i--) {
     const u32 gray = expanded[i];
     pixels[i] = gray | gray << 8 | gray << 16 | 0x7f000000U;
   }
@@ -272,14 +276,16 @@ static int loadBiosConfigTextures(void) {
   FILE *rom = fopen("rom0:TEXIMAGE", "rb");
   if (rom == NULL)
     return -1;
-  static unsigned char expanded[64 * 64 * 3];
+  // The inverse map is built below, after both resources are converted.
+  // Its 16 KiB of storage is free for the 12 KiB RGB and 4 KiB gray inputs.
+  unsigned char *expanded = (unsigned char *)configInversePixels;
   static const char *const names[2] = {"TEXCKABE", "TEXCFLOW"};
   u32 *const pixels[2] = {configWallPixels, configFlowPixels};
   int result = 0;
   for (int resource = 0; resource < 2; resource++) {
     long offset;
     uint32_t size;
-    const uint32_t expandedSize = resource == 0 ? sizeof(expanded) : 64 * 64;
+    const uint32_t expandedSize = resource == 0 ? 64 * 64 * 3 : 64 * 64;
     if (tunnelFindResource(rom, names[resource], &offset, &size) ||
         tunnelExpandResource(rom, offset, size, expanded, expandedSize)) {
       result = -1;
@@ -1187,12 +1193,15 @@ static void drawBiosTunnel(uint32_t elapsedMs, int centerX, int centerY) {
 // Screen positions remain native-resolution; work-target positions and sampled
 // screen UVs are scaled together into our shared power-of-two pages.
 typedef struct {
-  ConfigRodFace face[2][16];
+  ConfigRodFace (*face)[16];
   int pieces, index;
   float refX, refY, split;
 } ConfigRodScene;
 
 static ConfigRodScene configRodScene[12];
+// Only slot zero can split. It owns rows 0 and 1 until both bloom passes
+// finish. The other eleven rods each need just one row.
+static ConfigRodFace configRodFaces[13][16];
 static int configRenderTarget = -1;
 
 static u64 *configPacket(int count) {
@@ -1330,7 +1339,8 @@ static void configBuildRod(ConfigRodScene *scene, int slot, int index,
       configSin(orbit), configCos(orbit),
       configSin(tilt), configCos(tilt),
       configSin(spin), configCos(spin)};
-  scene->pieces = split > 0.0f ? 2 : 1;
+  scene->face = &configRodFaces[slot == 0 ? 0 : slot + 1];
+  scene->pieces = slot == 0 && split > 0.0f ? 2 : 1;
   scene->index = index;
   scene->split = split;
   float ox = 0, oy = 0, oz = 0;
@@ -1921,8 +1931,9 @@ void drawOrbsView(TargetList *titles, int selectedTitleIdx,
     const float logoX = x;
     const float logoY = listTop + 36.0f + 14.0f * focus - entryOffset - carouselLift;
     const int logoBrightness = brightness * opacity / 1000;
-    if (orbsLogoLoaded[i] && !fastScroll)
-      drawScrollTexture(orbsLogoTextures[i], logoX - logoWidth * 0.5f,
+    GSTEXTURE *logo = fastScroll ? NULL : getScrollLogoTexture(i);
+    if (logo != NULL)
+      drawScrollTexture(logo, logoX - logoWidth * 0.5f,
                          logoY - logoHeight * 0.5f, logoWidth, logoHeight,
                          logoBrightness, 40, -1);
     else if (i == visualFocus) {

@@ -16,8 +16,6 @@ extern GSTEXTURE *gridCoverTextures[CASE_GRID_PAGE_SIZE];
 extern uint8_t gridCoverLoaded[CASE_GRID_PAGE_SIZE];
 extern GSTEXTURE *gridSelectedTexture;
 extern uint8_t gridSelectedLoaded;
-extern GSTEXTURE *orbsLogoTextures[ORBS_LOGO_CACHE_COUNT];
-extern uint8_t orbsLogoLoaded[ORBS_LOGO_CACHE_COUNT];
 
 int artCacheInit(void);
 void artCacheShutdown(void);
@@ -77,6 +75,7 @@ void adoptCollectionCoversForOrbit(void);
 void updateCollectionCoverResidency(int flowOffset);
 void updatePSBBNCoverResidency(int flowOffset);
 void refreshOrbsLogos(TargetList *titles, int selectedTitleIdx);
+GSTEXTURE *getScrollLogoTexture(int cacheIdx);
 void serviceScrollArt(void);
 void refreshScrollCover(Target *target, int fastScrolling, uint32_t now);
 GSTEXTURE *getScrollCoverTexture(int *resolved);

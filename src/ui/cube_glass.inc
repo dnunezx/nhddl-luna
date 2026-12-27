@@ -61,10 +61,13 @@ static u64 *cubePacket(int count) {
   p[0]=GIF_TAG_AD(count);p[1]=GIF_AD;return p+2;
 }
 static u32 cubeFloatBits(float f){u32 v;memcpy(&v,&f,sizeof(v));return v;}
-static void cubeMaterialInit(void) {
-  memset(cubeMaterial,0,sizeof(cubeMaterial));
-  /* Authored neutral environment reflections and gloss, independent of the
-   * local reference-texture experiment. These maps are generated once. */
+static void cubeMaterialPixels(GlassColorPreset theme) {
+  // The pixel arrays survive texture release. Hubs and Genres always use
+  // neutral material, while standalone panels bake their preset into it.
+  static GlassColorPreset bakedTheme=GLASS_COLOR_COUNT;
+  static int bakedInterlaced;
+  const int interlaced=gsGlobal->Interlace==GS_INTERLACED;
+  if(bakedTheme==theme && bakedInterlaced==interlaced)return;
   for(int y=0;y<64;y++)for(int x=0;x<64;x++) {
     float u=(x+.5f)/64,v=(y+.5f)/64;
     float a=(u+.35f*v-.42f)*5,b=(u-.22f*v-.77f)*9;
@@ -78,13 +81,27 @@ static void cubeMaterialInit(void) {
     cubeIcePixels[2][y*64+x]=GS_SETREG_RGBA(255,255,255,gloss);
   }
   /* A continuous edge-to-outside falloff for the joined selection contour. */
-  for(int y=0;y<64;y++)for(int x=0;x<64;x++) {
+  for(int y=0;y<64;y++) {
     float fade=1-y/63.0f;
     /* A rounded crest joins the inner and outer halo without a sharp ridge. */
-    float halo=gsGlobal->Interlace==GS_INTERLACED?
-        fade*fade*(3-2*fade):fade*sqrtf(fade);
-    cubeIcePixels[3][y*64+x]=GS_SETREG_RGBA(220,242,255,(int)(128*halo));
+    float halo=interlaced?fade*fade*(3-2*fade):fade*sqrtf(fade);
+    const u32 color=GS_SETREG_RGBA(220,242,255,(int)(128*halo));
+    for(int x=0;x<64;x++)cubeIcePixels[3][y*64+x]=color;
   }
+  if(theme!=GLASS_COLOR_ORIGINAL) {
+    for(int map=0;map<4;map++)for(int pixel=0;pixel<4096;pixel++) {
+      const u32 rgba=cubeIcePixels[map][pixel];
+      cubeIcePixels[map][pixel]=(u32)glassPresetColor(
+          rgba&255,(rgba>>8)&255,(rgba>>16)&255,rgba>>24);
+    }
+  }
+  bakedTheme=theme;
+  bakedInterlaced=interlaced;
+}
+static void cubeMaterialInit(GlassColorPreset theme) {
+  cubeMaterialPixels(theme);
+  // Handles and scratch pages belong to the current GS context.
+  memset(cubeMaterial,0,sizeof(cubeMaterial));
   for(int i=0;i<4;i++) {
     cubeMaterial[i].Width=cubeMaterial[i].Height=64;
     cubeMaterial[i].PSM=GS_PSM_CT32;cubeMaterial[i].Mem=cubeIcePixels[i];

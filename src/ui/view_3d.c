@@ -310,12 +310,20 @@ static void drawCaseTexture(const CaseGeometry *g, GSTEXTURE *cover, float x, fl
   gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 1, 2, 1, caseDrawOpacity), 0);
   // Subdivide both axes so the GS's affine texture interpolation follows the
   // projected plane without a conspicuous diagonal distortion on the cover.
+  // Adjacent quads share their corners. Keep the last two projected rows
+  // so each of the 25 points is computed once, in the original camera space.
+  CasePoint points[2][5];
+  for (int col = 0; col <= 4; col++)
+    points[0][col] = projectCase(g, x + width * col / 4, y, 0);
   for (int row = 0; row < 4; row++) {
+    const CasePoint *top = points[row & 1];
+    CasePoint *bottom = points[(row + 1) & 1];
+    float y2 = y + height * (row + 1) / 4;
+    for (int col = 0; col <= 4; col++)
+      bottom[col] = projectCase(g, x + width * col / 4, y2, 0);
     for (int col = 0; col < 4; col++) {
-      float x1 = x + width * col / 4, x2 = x + width * (col + 1) / 4;
-      float y1 = y + height * row / 4, y2 = y + height * (row + 1) / 4;
-      CasePoint a = projectCase(g, x1, y1, 0), b = projectCase(g, x2, y1, 0);
-      CasePoint c = projectCase(g, x1, y2, 0), d = projectCase(g, x2, y2, 0);
+      CasePoint a = top[col], b = top[col + 1];
+      CasePoint c = bottom[col], d = bottom[col + 1];
       float u1 = (cover->Width - 1) * col / 4.0f;
       float u2 = (cover->Width - 1) * (col + 1) / 4.0f;
       float v1 = (cover->Height - 1) * row / 4.0f;

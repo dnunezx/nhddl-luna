@@ -61,6 +61,8 @@ static int useOpl(Target *target, ArgumentList *arguments) {
 }
 
 const char *sharedLaunchProblem(Target *target, ArgumentList *arguments) {
+  const char *problem = storageConfigProblem();
+  if (problem) return problem;
   if (STORAGE_SETTINGS.mmceMode != MMCE_SHARED) return NULL;
   if (!STORAGE_SETTINGS.mmceCard || !STORAGE_SETTINGS.mmceChannel)
     return "Check Shared Card Number and Channel in Storage.";
@@ -195,7 +197,7 @@ void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
     break;
   case MODE_HDL:
     bsdValue = BSD_ATA;
-    appendArgument(arguments, newArgument(bsdfsArgument, BSDFS_HDL));
+    if (!insertArgument(arguments, bsdfsArgument, BSDFS_HDL)) return;
     {
       Argument *mc0 = getArgument(arguments, "mc0");
       Argument *mc1 = getArgument(arguments, "mc1");
@@ -208,7 +210,7 @@ void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
         if (partition == NULL) {
           return;
         }
-        appendArgument(arguments, newArgument("pfs", (char *)partition));
+        if (!insertArgument(arguments, "pfs", partition)) return;
       }
     }
     break;
@@ -227,20 +229,18 @@ void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
     target->device->sync();
 
   // Append bsd and ISO path
-  appendArgument(arguments, newArgument(bsdArgument, bsdValue));
-  appendArgument(arguments, newArgument(isoArgument, target->fullPath));
-  if (STORAGE_SETTINGS.mmceMode == MMCE_PER_GAME)
-    appendArgument(arguments, newArgument("mmce-gameid", ""));
-  if (target->device->mode == MODE_UDPFS && LAUNCHER_OPTIONS.udpfsIp[0])
-    appendArgument(arguments, newArgument("udpfs_ip", LAUNCHER_OPTIONS.udpfsIp));
+  if (!insertArgument(arguments, bsdArgument, bsdValue) ||
+      !insertArgument(arguments, isoArgument, target->fullPath)) return;
+  if (STORAGE_SETTINGS.mmceMode == MMCE_PER_GAME &&
+      !insertArgument(arguments, "mmce-gameid", "")) return;
+  if (target->device->mode == MODE_UDPFS && LAUNCHER_OPTIONS.udpfsIp[0] &&
+      !insertArgument(arguments, "udpfs_ip", LAUNCHER_OPTIONS.udpfsIp)) return;
   Argument *disableIgr = getArgument(arguments, "luna_neutrino_disable_igr");
   const char *returnPath = lunaIgrReturnPath();
-  if (returnPath[0] != '\0' &&
-      (disableIgr == NULL || disableIgr->isDisabled))
-    appendArgument(arguments, newArgument(igrArgument, returnPath));
-  // Use quickboot to reduce load times (except for HDL mode because it requires hdlfs module)
-  if (target->device->mode != MODE_HDL)
-    appendArgument(arguments, newArgument("qb", ""));
+  if (returnPath[0] && (!disableIgr || disableIgr->isDisabled) &&
+      !insertArgument(arguments, igrArgument, returnPath)) return;
+  // Use quickboot except on HDL, which requires hdlfs.
+  if (target->device->mode != MODE_HDL && !insertArgument(arguments, "qb", "")) return;
 
   // Assemble argv
   char **argv = malloc(((arguments->total) + 2) * sizeof(char *));

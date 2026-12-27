@@ -128,7 +128,9 @@ int lunaCreateVMC8(const char *path, void (*progress)(int, void *), void *contex
   put32(buffer, 356, 0);   // rootdir_cluster2
   put32(buffer, 368, 8001); // OPL's max allocatable cluster calculation
   put32(buffer, 380, 0xffffffffU);
-  if (writeCluster(fd, 0, buffer) < 0 || close(fd) < 0) {
+  if (writeCluster(fd, 0, buffer) < 0)
+    goto fail;
+  if (close(fd) < 0) {
     fd = -1;
     goto fail;
   }

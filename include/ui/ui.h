@@ -11,6 +11,7 @@
 int uiInit();
 uint32_t uiNowMs(void);
 int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int preparedCollectionIdx);
+void uiGameLaunchError(const char *error);
 // Returns 0 after a recoverable preflight error, -1 if execution returned.
 int uiLaunchTitleWithCheats(Target *target, ArgumentList *arguments,
                            const LunaCheatSettings *cheats);

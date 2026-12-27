@@ -35,7 +35,10 @@ int storageValidSettings(const StorageSettings *settings);
 int storageCardConflict(const StorageSettings *settings);
 void storageConfigure(const char *directory, ModeType defaults, ModeType required,
                       int useSavedSources);
+int storageConfigError(void);
+const char *storageConfigProblem(void);
 int storageSave(const StorageSettings *settings);
+int storageSaveCardDefaults(const StorageSettings *settings);
 int storageNeedsRestart(const StorageSettings *settings);
 int storageRequest(const StorageSettings *settings, ModeType scan);
 // Call only after artwork, audio and pad workers have stopped.
@@ -43,6 +46,8 @@ TargetList *storageRefresh(TargetList *previous);
 // Collect the same titles for a ROCKET lookup, without preparing the display
 // index. Call sortTargetList before exposing the list to the library.
 TargetList *storageScanForLaunch(void);
+// PS2-only candidates for a validated RePlay record. Discard on UI fallback.
+TargetList *storageScanForReplay(void);
 void storageRememberSelection(Target *target, int view);
 int storageRestoreSelection(TargetList *titles, int *view);
 int storageRequiredConflict(const StorageSettings *settings);

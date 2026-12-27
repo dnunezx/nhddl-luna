@@ -33,6 +33,8 @@ typedef struct {
   Argument *last;  // Last argument
   // Only valid for the same launch that scanned the title's metadata directory.
   int cheatSettingsAbsent;
+  // Game Options uses the same drive defaults as the merged launch settings.
+  int defaultOpl, defaultLogo;
 } ArgumentList;
 
 // Writes full path to targetFileName into targetPath.
@@ -41,6 +43,7 @@ int buildConfigFilePath(char *targetPath, size_t targetSize, const char *targetM
                         const char *targetFileName);
 // Returns true when the storage driver confirms a config file is absent.
 int configFileMissing(const char *path);
+uint32_t configChecksum(uint32_t hash, const char *bytes, size_t length);
 // Copy a completed temporary config file into place before removing the temporary copy.
 int commitConfigFile(const char *tempPath, const char *path);
 // Same staged copy using the caller's scratch space for larger records.
@@ -86,24 +89,12 @@ void freeArgumentList(ArgumentList *result);
 Argument *getArgument(ArgumentList *target, const char *argumentName);
 
 // Creates new argument and inserts it into the list
-Argument *insertArgument(ArgumentList *target, const char *argumentName, char *value);
-
-// Creates new Argument with passed argName and value.
-// Copies both argName and value
-Argument *newArgument(const char *argName, const char *value);
+Argument *insertArgument(ArgumentList *target, const char *argumentName, const char *value);
 
 // Appends arg to the end of target
 void appendArgument(ArgumentList *target, Argument *arg);
 
-// Does a deep copy of arg and inserts it into target.
-// Always places COMPAT_MODES_ARG on the top of the list.
-void appendArgumentCopy(ArgumentList *target, Argument *arg);
-
-// Merges two lists into one, ignoring arguments in the second list that already exist in the first list.
-// Expects result to be initialized with zeroes. All arguments in resulting list are a deep copy of arguments in source lists.
-void mergeArgumentLists(ArgumentList *list1, ArgumentList *list2);
-
-// Loads both global and title launch arguments, returning pointer to a merged list
+// Returns NULL on a read or allocation error. Missing files use defaults.
 ArgumentList *loadLaunchArgumentLists(Target *target);
 
 // Parses options file into ArgumentList

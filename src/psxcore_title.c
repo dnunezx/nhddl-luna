@@ -9,13 +9,15 @@
 #include "storage.h"
 #include "psxcore_hash.h"
 #include "ui/language.h"
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
 // Match the unchanged bootstrap's firmware profile before leaving the UI.
-static const char *firmwareCheck(const char *path,unsigned index) {
+enum { FIRMWARE_CHUNK = 32 * 1024 };
+static const char *firmwareCheck(const char *path,unsigned index,unsigned char *buffer) {
     static const unsigned sizes[]={3166988,265233};
     static const unsigned char hashes[2][32]={
         {0x59,0xdf,0x33,0x89,0xc4,0xdf,0x88,0xa5,0x72,0xda,0xa7,0x20,0xb0,0x55,0x07,0xc5,
@@ -27,9 +29,12 @@ static const char *firmwareCheck(const char *path,unsigned index) {
     const char *error=NULL;
     if(fseek(f,0,SEEK_END) || ftell(f)!=(long)sizes[index])error="Unsupported firmware size";
     if(!error && fseek(f,0,SEEK_SET))error="Cannot read firmware";
-    NpSha256 sha;unsigned char data[4096],actual[32];np_sha256_init(&sha);
+    unsigned char fallback[4096] __attribute__((aligned(64)));
+    unsigned char *data=buffer?buffer:fallback;
+    unsigned capacity=buffer?FIRMWARE_CHUNK:sizeof(fallback);
+    NpSha256 sha;unsigned char actual[32];np_sha256_init(&sha);
     for(unsigned done=0;!error && done<sizes[index];) {
-        unsigned take=sizes[index]-done;if(take>sizeof(data))take=sizeof(data);
+        unsigned take=sizes[index]-done;if(take>capacity)take=capacity;
         if(fread(data,1,take,f)!=take){error="Cannot read firmware";break;}
         np_sha256_update(&sha,data,take);done+=take;
     }
@@ -49,6 +54,26 @@ const char *lunaPsxHardwareCardRestriction(const Target *target) {
         return "Physical PS1 cards need console slot 2. Start LUNA from another device.";
     return NULL;
 }
+// FAT timestamps can survive a same-size replacement. Never use a cached
+// artwork ID to authorize a launch, including ROCKET and non-first discs.
+static const char *checkDiscIds(const Target *target) {
+    const TargetDiscSet *set=target->discs;
+    if(set && (!set->count || set->count>LUNA_DISC_LIMIT))return "The disc set changed. Rescan the library.";
+    for(unsigned i=0;i<(set?set->count:1);i++) {
+        char member[264],id[12];
+        const char *path=target->fullPath,*expected=target->id;
+        if(set) {
+            snprintf(member,sizeof(member),"%.6s%s",path,set->paths[i]);
+            path=member;
+            expected=set->serials[i];
+        }
+        const char *reason=lunaPsxDiscInfo(path,id);
+        if(reason)return reason;
+        if(!expected || strcmp(id,expected))return "The disc set changed. Rescan the library.";
+    }
+    return NULL;
+}
+
 int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
     int createCards,int codeValidation,int hdtvFix,int startDisc,char *error,size_t size,int (*progress)(uint64_t,uint64_t)) {
     if(!target || target->platform!=TARGET_PS1 || !target->device ||
@@ -91,6 +116,10 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
             return titleError(error,size,"The selected game changed. Reopen its memory card settings.");
         settings=*selection;
     }
+    if(settings.slot1Source==LUNA_PS1_SLOT1_DEFAULT && !lunaPsxHardwareCardRestriction(target)) {
+        reason=storageConfigProblem();
+        if(reason)return titleError(error,size,reason);
+    }
     const char *cardOption=NULL;
     unsigned slot1Source=lunaPsxVmcSlot1Source(&settings);
     if(slot1Source!=LUNA_PS1_SLOT1_VIRTUAL) {
@@ -98,14 +127,17 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
         if(reason)return titleError(error,size,reason);
         cardOption=slot1Source==LUNA_PS1_SLOT1_MMCE?"--mmce-card0-write":"--physical-card0-write";
     }
-    char id[12];reason=lunaPsxDiscInfo(path,id);
+    reason=checkDiscIds(target);
     if(reason){snprintf(error,size,lunaText("Cannot prepare PS1 disc: %s"),lunaText(reason));return -1;}
     char asset[192];const char *names[]={"POPS.ELF","IOPRP252.IMG"};
+    unsigned char *firmwareBuffer=memalign(64,FIRMWARE_CHUNK);
     for(unsigned i=0;i<2;++i) {
         snprintf(asset,sizeof(asset),"%.6s/POPS/%s",path,names[i]);
-        reason=firmwareCheck(asset,i);
-        if(reason){snprintf(error,size,"%s: %s",lunaText(reason),asset);return -1;}
+        reason=firmwareCheck(asset,i,firmwareBuffer);
+        if(reason)break;
     }
+    free(firmwareBuffer);
+    if(reason){snprintf(error,size,"%s: %s",lunaText(reason),asset);return -1;}
     NpFileDiscSet discSet={0};
     if(target->discs) {
         reason=lunaPsxDiscSetMeasure(target,(unsigned)startDisc,&discSet,progress);

@@ -75,11 +75,8 @@ static int deleteSupported(const SaveFile *file, int ps1) {
          saveDeleteName(file->name) && strlen(file->name) <= (ps1 ? 20u : 31u);
 }
 
-// 1 is a recognized save, 0 unrelated data, -1 an incomplete scan.
-static int inspect(const SaveCard *card, CardScan *scan, SaveEntry *entry) {
-  SaveSource *source = &scan->source;
-  SaveFile *folder = &source->folder;
-  const int ps1 = card->platform == LUNA_VMC_PS1;
+/* Share save recognition with the incremental slot preview. */
+static int prepareEntry(int ps1, const SaveFile *folder, SaveEntry *entry) {
   unsigned kind = folder->mode & MC_ATTR_OBJECT;
   if (kind != (ps1 ? MC_ATTR_FILE : MC_ATTR_SUBDIR) || !(folder->mode & MC_ATTR_READABLE)) return 0;
   memset(entry, 0, sizeof(*entry));
@@ -95,10 +92,70 @@ static int inspect(const SaveCard *card, CardScan *scan, SaveEntry *entry) {
   if (!ps1) memcpy(entry->created, folder->created, sizeof(entry->created));
   entry->copyable = saveAllowed(folder->mode);
   entry->deletable = saveGameFolder(folder->name) && deleteSupported(folder, ps1);
-  char path[68];
   if (ps1) {
     if (strlen(folder->name) > 20 || !folder->bytes || folder->bytes > 15 * PS1_BLOCK ||
         folder->bytes % PS1_BLOCK || (folder->mode & MC_ATTR_PDAEXEC)) return 0;
+  }
+  return 1;
+}
+
+static int inspectChildren(CardScan *scan, SaveEntry *entry, int rows, int countOnly) {
+  SaveSource *source = &scan->source;
+  SaveFile *folder = &source->folder;
+  if (rows < 0 || rows > FILE_LIMIT + 3) return -1;
+  source->count = 0;
+  int icon = 0;
+  if (!saveGameFolder(folder->name) || (folder->mode & MC_ATTR_PSX) ||
+      rows == FILE_LIMIT + 3) entry->copyable = 0;
+  for (int i = 0; i < rows; ++i) {
+    SaveFile file;
+    if (!unpack(&file, &scan->children[i])) {
+      const char *name = (const char *)scan->children[i].EntryName;
+      if (strncmp(name, ".", 2) && strncmp(name, "..", 3)) entry->copyable = 0;
+      continue;
+    }
+    if ((file.mode & MC_ATTR_OBJECT) != MC_ATTR_FILE || source->count == FILE_LIMIT ||
+        file.bytes > MAX_BYTES - entry->bytes) {
+      entry->copyable = 0;
+      continue;
+    }
+    if (!strcmp(file.name, "icon.sys") && file.bytes >= sizeof(scan->header) &&
+        (file.mode & MC_ATTR_READABLE)) icon = 1;
+    // A preview needs the same bounds and icon test, but no copy inventory
+    // or pairwise duplicate-name checks on large folders.
+    if (countOnly) {
+      if (icon) return 1;
+      source->count++;
+      entry->bytes += file.bytes;
+      continue;
+    }
+    if (!saveAllowed(file.mode) || (file.mode & MC_ATTR_PSX)) entry->copyable = 0;
+    if (!file.bytes || !deleteSupported(&file, 0) ||
+        (!strcmp(file.name, "icon.sys") && file.bytes < 452)) entry->deletable = 0;
+    for (unsigned j = 0; j < source->count; ++j)
+      if (!strcasecmp(source->files[j].name, file.name)) {
+        entry->deletable = 0;
+        if (!strcmp(source->files[j].name, file.name)) entry->copyable = 0;
+      }
+    memcpy(&source->files[source->count++], &file, sizeof(file));
+    entry->bytes += file.bytes;
+  }
+  return icon;
+}
+
+static int validHeader(int ps1, const unsigned char *header) {
+  return ps1 ? !memcmp(header, "SC", 2) : savePs2Header(header);
+}
+
+// 1 is a recognized save, 0 unrelated data, -1 an incomplete scan.
+static int inspect(const SaveCard *card, CardScan *scan, SaveEntry *entry) {
+  SaveSource *source = &scan->source;
+  SaveFile *folder = &source->folder;
+  const int ps1 = card->platform == LUNA_VMC_PS1;
+  if (!prepareEntry(ps1, folder, entry)) return 0;
+  if (entry->interruptedDelete) return 1;
+  char path[68];
+  if (ps1) {
     memcpy(&source->files[0], folder, sizeof(*folder));
     source->count = 1;
     entry->bytes = folder->bytes;
@@ -106,37 +163,8 @@ static int inspect(const SaveCard *card, CardScan *scan, SaveEntry *entry) {
   } else {
     snprintf(path, sizeof(path), "/%s/*", folder->name);
     int rows = finish(mcGetDir(card->port, 0, path, 0, FILE_LIMIT + 3, scan->children));
-    if (rows < 0 || rows > FILE_LIMIT + 3) return -1;
-    source->count = 0;
-    int icon = 0;
-    if (!saveGameFolder(folder->name) || (folder->mode & MC_ATTR_PSX) ||
-        rows == FILE_LIMIT + 3) entry->copyable = 0;
-    for (int i = 0; i < rows; ++i) {
-      SaveFile file;
-      if (!unpack(&file, &scan->children[i])) {
-        const char *name = (const char *)scan->children[i].EntryName;
-        if (strncmp(name, ".", 2) && strncmp(name, "..", 3)) entry->copyable = 0;
-        continue;
-      }
-      if ((file.mode & MC_ATTR_OBJECT) != MC_ATTR_FILE || source->count == FILE_LIMIT ||
-          file.bytes > MAX_BYTES - entry->bytes) {
-        entry->copyable = 0;
-        continue;
-      }
-      if (!saveAllowed(file.mode) || (file.mode & MC_ATTR_PSX)) entry->copyable = 0;
-      if (!file.bytes || !deleteSupported(&file, 0) ||
-          (!strcmp(file.name, "icon.sys") && file.bytes < 452)) entry->deletable = 0;
-      for (unsigned j = 0; j < source->count; ++j)
-        if (!strcasecmp(source->files[j].name, file.name)) {
-          entry->deletable = 0;
-          if (!strcmp(source->files[j].name, file.name)) entry->copyable = 0;
-        }
-      if (!strcmp(file.name, "icon.sys") && file.bytes >= sizeof(scan->header) &&
-          (file.mode & MC_ATTR_READABLE)) icon = 1;
-      memcpy(&source->files[source->count++], &file, sizeof(file));
-      entry->bytes += file.bytes;
-    }
-    if (!icon) return 0;
+    int icon = inspectChildren(scan, entry, rows, 0);
+    if (icon <= 0) return icon;
     snprintf(path, sizeof(path), "/%s/icon.sys", folder->name);
   }
 
@@ -145,10 +173,8 @@ static int inspect(const SaveCard *card, CardScan *scan, SaveEntry *entry) {
   if (fd < 0) return -1;
   int got = finish(mcRead(fd, scan->header, sizeof(scan->header)));
   if (finish(mcClose(fd)) || got != sizeof(scan->header)) return -1;
-  if (ps1) {
-    if (memcmp(scan->header, "SC", 2)) return 0;
-    if (scan->header[3] != folder->bytes / PS1_BLOCK) entry->copyable = 0;
-  } else if (!savePs2Header(scan->header)) return 0;
+  if (!validHeader(ps1, scan->header)) return 0;
+  if (ps1 && scan->header[3] != folder->bytes / PS1_BLOCK) entry->copyable = 0;
   saveTitle(entry->title, scan->header + (ps1 ? 4 : 192));
   entry->deletable &= entry->copyable;
   entry->files = source->count;
@@ -156,6 +182,109 @@ static int inspect(const SaveCard *card, CardScan *scan, SaveEntry *entry) {
   hash = saveFingerprint(hash, source->files, source->count * sizeof(SaveFile));
   entry->signature = saveFingerprint(hash, scan->header, sizeof(scan->header));
   return 1;
+}
+
+/* Slot preview owns one aligned set of RPC buffers, never a full SaveList.
+ * Stop between folders for hotplug checks. Never yield an open descriptor
+ * to another libmc user, even when the selection changes during mcOpen. */
+struct SavePhysicalCount {
+  CardScan scan;
+  SaveEntry entry;
+  int port, ps1, rows, next, count, fd, failed;
+  enum { COUNT_ROOT, COUNT_NEXT, COUNT_CHILDREN, COUNT_OPEN, COUNT_READ, COUNT_CLOSE } stage;
+};
+
+SavePhysicalCount *savePhysicalCountStart(int port, int platform) {
+  SavePhysicalCount *c = memalign(64, sizeof(*c));
+  if (!c) return NULL;
+  c->port = port;
+  c->ps1 = platform == LUNA_VMC_PS1;
+  c->next = c->count = c->failed = 0;
+  c->stage = COUNT_ROOT;
+  if (mcGetDir(port, 0, "/*", 0, ROOT_LIMIT + 1, c->scan.roots)) {
+    free(c);
+    return NULL;
+  }
+  return c;
+}
+
+int savePhysicalCountStep(SavePhysicalCount **scan, int pause, int cancel) {
+  SavePhysicalCount *c = *scan;
+  SaveFile *folder = &c->scan.source.folder;
+  int result = -1, total = SAVE_COUNT_ERROR;
+  char path[68];
+  if (cancel) c->failed = SAVE_COUNT_CANCELLED;
+  if (c->stage != COUNT_NEXT) {
+    int done = mcSync(MC_NOWAIT, NULL, &result);
+    if (!done) return SAVE_COUNT_PENDING;
+    if (done < 0) result = -1;
+  }
+  switch (c->stage) {
+    case COUNT_ROOT:
+      if (result < 0 || result > ROOT_LIMIT) goto finish;
+      c->rows = result;
+      break;
+    case COUNT_CHILDREN:
+      if (c->failed || result < 0 || result > FILE_LIMIT + 3) goto finish;
+      if (inspectChildren(&c->scan, &c->entry, result, 1)) {
+        snprintf(path, sizeof(path), "/%s/icon.sys", folder->name);
+        c->stage = COUNT_OPEN;
+        if (mcOpen(c->port, 0, path, MC_ATTR_READABLE)) goto finish;
+        return SAVE_COUNT_PENDING;
+      }
+      break;
+    case COUNT_OPEN:
+      if (result < 0) goto finish;
+      c->fd = result;
+      if (!c->failed && !mcRead(c->fd, c->scan.header, sizeof(c->scan.header))) {
+        c->stage = COUNT_READ;
+        return SAVE_COUNT_PENDING;
+      }
+      if (!c->failed) c->failed = SAVE_COUNT_ERROR;
+      /* fall through */
+    case COUNT_READ:
+      if (!c->failed && result != sizeof(c->scan.header)) c->failed = SAVE_COUNT_ERROR;
+      c->stage = COUNT_CLOSE;
+      if (mcClose(c->fd)) goto finish;
+      return SAVE_COUNT_PENDING;
+    case COUNT_CLOSE:
+      if (result || c->failed) goto finish;
+      if (validHeader(c->ps1, c->scan.header)) ++c->count;
+      break;
+    case COUNT_NEXT:
+      break;
+  }
+  if (c->failed) goto finish;
+  c->stage = COUNT_NEXT;
+  // Bound CPU work even for cards full of unrelated directories or files.
+  int budget = 8;
+  while (c->next < c->rows) {
+    if (pause) return SAVE_COUNT_PAUSED;
+    if (!budget--) return SAVE_COUNT_PENDING;
+    if (!unpack(folder, &c->scan.roots[c->next++]) ||
+        !prepareEntry(c->ps1, folder, &c->entry)) continue;
+    if (c->entry.interruptedDelete) {
+      ++c->count;
+      continue;
+    }
+    if (c->ps1) {
+      snprintf(path, sizeof(path), "/%s", folder->name);
+      c->stage = COUNT_OPEN;
+      if (mcOpen(c->port, 0, path, MC_ATTR_READABLE)) goto finish;
+    } else {
+      snprintf(path, sizeof(path), "/%s/*", folder->name);
+      c->stage = COUNT_CHILDREN;
+      if (mcGetDir(c->port, 0, path, 0, FILE_LIMIT + 3, c->scan.children)) goto finish;
+    }
+    return SAVE_COUNT_PENDING;
+  }
+  if ((unsigned)c->count <= sizeof(((SaveList *)0)->entries) / sizeof(SaveEntry))
+    total = c->count;
+finish:
+  if (c->failed) total = c->failed;
+  free(c);
+  *scan = NULL;
+  return total;
 }
 
 /* mcGetDir can omit hidden children and extended attributes. Require an

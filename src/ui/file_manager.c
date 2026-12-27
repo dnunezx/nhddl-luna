@@ -153,16 +153,20 @@ static void fileMenuHeading(int left,int top,int right,const char *text) {
 typedef struct {
   BrowserSelector list;
   int roots,parents[BROWSER_HISTORY_MAX],restore;
+  int markFirst, markCount;
+  unsigned markBits;
 } FileMenuWindow;
 
 static void fileMenuSwitch(FileMenuWindow *window,int first) {
   window->list=(BrowserSelector){.selected=-1,.first=first};
+  window->markCount=0;
   window->restore=first;
   fileMenuResume(&window->list);
 }
 
 static int fileMenuStep(FileMenuWindow *window,BrowserPane *pane) {
   int changed=browserPaneStep(pane);
+  if(changed)window->markCount=0;
   if(window->restore && !pane->scanning) {
     window->list.first=window->restore;
     window->list.pageFocus.menuFocus=(LunaMenuFocus){0};
@@ -604,11 +608,34 @@ static int queueFind(const CopyQueue *queue, const char *path) {
   return -1;
 }
 
+// Only visible rows need marks. A window switch, listing change or tray
+// mutation clears markCount. Moving the highlight within a page is free.
+static unsigned fileManagerRowMarks(FileMenuWindow *window, const BrowserPane *pane,
+                                    const CopyQueue *queue, int first, int visible) {
+  if (!queue->count || first >= pane->visibleCount) return 0;
+  int count = pane->visibleCount - first;
+  if (count > visible) count = visible;
+  if (window->markCount != count || window->markFirst != first) {
+    unsigned bits = 0;
+    for (int row = 0; row < count; row++) {
+      const BrowserEntry *entry = browserPaneEntry(pane, first + row);
+      char path[PATH_MAX + 1];
+      if (joinPath(path, sizeof(path), pane->path, entry->name) && queueFind(queue, path) >= 0)
+        bits |= 1u << row;
+    }
+    window->markBits = bits;
+    window->markFirst = first;
+    window->markCount = count;
+  }
+  return window->markBits;
+}
+
 static void queueRemove(CopyQueue *queue, int index) {
   free(queue->items[index].path);
   for (int next = index + 1; next < queue->count; next++)
     queue->items[next - 1] = queue->items[next];
   queue->count--;
+  fileManagerScene.window.markCount = 0;
 }
 
 static void queueClear(CopyQueue *queue) {
@@ -621,6 +648,20 @@ static int pathWithin(const char *path, const char *folder) {
   while (length > 0 && folder[length - 1] == '/') length--;
   return !strncmp(path, folder, length) &&
          (path[length] == '\0' || path[length] == '/');
+}
+
+static int destinationContainsSource(const CopyQueue *queue, const char *destination) {
+  size_t length = strlen(destination);
+  // The incoming name can differ in case from the existing entry on FAT.
+  int foldCase = !strncmp(destination, "mass", 4) || !strncmp(destination, "mmce", 4);
+  for (int i = 0; i < queue->count; i++) {
+    const char *source = queue->items[i].path;
+    int match = foldCase ? !strncasecmp(source, destination, length)
+                         : !strncmp(source, destination, length);
+    if (match && (source[length] == '\0' || source[length] == '/'))
+      return 1;
+  }
+  return 0;
 }
 
 static void fileMenuAction(int left,int y,int right,const char *name,int destructive) {
@@ -1439,6 +1480,8 @@ static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
                     layout.listTop - 2, 4,
                     glassPresetColor(0x78, 0x9A, 0xB0, 0x24));
   int isRoot=browser->root<0;
+  unsigned marks = isRoot ? 0 :
+      fileManagerRowMarks(&fileManagerScene.window, browser, queue, first, layout.visible);
   int nameLeft=x1+(isRoot?23:43);
   char detail[48];
   uiListScrollbarDraw(&selector->pageFocus.scrollbar,browserRight-16,layout.listTop,layout.listBottom,
@@ -1455,9 +1498,7 @@ static void drawFileManagerContents(const BrowserRoot *roots, int rootCount,
     int y = layout.listTop + (index - first) * layout.rowStep;
     const BrowserEntry *entry=isRoot?NULL:browserPaneEntry(browser,index);
     if (!isRoot) {
-      char path[PATH_MAX + 1];
-      int marked = joinPath(path, sizeof(path), browser->path, entry->name) &&
-               queueFind(queue, path) >= 0;
+      int marked = (marks >> (index - first)) & 1u;
       if(marked || index==selected)drawFileManagerMark(x1,y+(line-12)/2,marked);
     }
     drawFileManagerItemIcon(x1+(isRoot?0:20),y,isRoot,entry && entry->isDirectory,index==selected);
@@ -1957,10 +1998,10 @@ static int replaceConfirmRow(int index, char *name, size_t nameSize,
   return 1;
 }
 
-static int chooseConflict(const char *name, int samePath,
+static int chooseConflict(const char *name, int protectsSource,
                            int existingDirectory) {
   int selected = 0;
-  int count = samePath ? 2 : 3;
+  int count = protectsSource ? 2 : 3;
   FileModal modal={.destructiveFrom=2};
   while (1) {
     drawFileManagerList(lunaText("Name conflict"), name,
@@ -2131,10 +2172,10 @@ static void runCopyQueue(const BrowserRoot *roots, int rootCount,
       stopped = 1;
       break;
     }
-    int samePath = !strcmp(item->path, destination);
+    int protectsSource = destinationContainsSource(queue, destination);
     int replace = 0;
     if (stat(destination, &info) == 0) {
-      int choice = chooseConflict(name, samePath, S_ISDIR(info.st_mode));
+      int choice = chooseConflict(name, protectsSource, S_ISDIR(info.st_mode));
       if (choice < 0) {
         snprintf(status, statusSize, lunaText("%d completed; queue kept."), completed);
         stopped = 1;
@@ -2154,7 +2195,7 @@ static void runCopyQueue(const BrowserRoot *roots, int rootCount,
         break;
       }
       replace = choice == 2;
-    } else if (samePath) {
+    } else if (protectsSource) {
       snprintf(status, statusSize, lunaText("Cannot use the source as its destination."));
       stopped = 1;
       break;
@@ -2263,6 +2304,7 @@ static int markEntry(const BrowserPane *pane, CopyQueue *queue,
   char *copy = strdup(path);
   if (!copy) return -1;
   queue->items[queue->count++] = (CopyItem){copy, entry->isDirectory, 0};
+  fileManagerScene.window.markCount = 0;
   return 1;
 }
 
@@ -2591,6 +2633,7 @@ static void uiFileManagerLoop(void) {
         fileMenuSwitch(window,0);
       } else if (action >= FILE_ACTION_SORT_NAME && action <= FILE_ACTION_SORT_DATE) {
         browserPaneSort(pane, (BrowserSort)(action - FILE_ACTION_SORT_NAME));
+        window->markCount = 0;
         snprintf(status, sizeof(status), "%s", action == FILE_ACTION_SORT_NAME ?
             lunaText("Sorted by name; folders first.") :
             lunaText("Loading details for sorting; folders first."));
@@ -2825,7 +2868,10 @@ static int storageList(void *context, LunaCubeHub *hub) {
   char name[64], detail[64];
   storageRow(editor->selected, name, sizeof(name), detail, sizeof(detail), settings);
   const char *hint = editor->status;
-  if (row == STORAGE_MMCE_MODE_ROW && storageCardConflict(settings))
+  const char *problem = storageConfigProblem();
+  if (problem && (!hint[0] || storageConfigError() == -EIO))
+    hint = lunaText(problem);
+  else if (row == STORAGE_MMCE_MODE_ROW && storageCardConflict(settings))
     hint = lunaText("For Shared, select Physical cards in Defaults.");
   else if (row == STORAGE_MMCE_MODE_ROW)
     hint = settings->mmceMode == MMCE_PER_GAME ?
@@ -2880,6 +2926,7 @@ static int storageApply(StorageEditor *editor) {
   int rows = storageRowCount(settings);
   // Keep any validation or write error visible even when Back came from a card row.
   editor->selected = rows - 2;
+  if (storageConfigError() == -EIO) return LUNA_CUBE_SUBMENU_STAY;
   if (!storageCheckCards(editor)) return LUNA_CUBE_SUBMENU_STAY;
   if (storageRequiredConflict(settings) || !storageValidSettings(settings)) {
     snprintf(status, sizeof(editor->status), lunaText("These device settings conflict with the startup device."));

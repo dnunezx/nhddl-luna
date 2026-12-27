@@ -370,7 +370,7 @@ static int activeCubeConfirm;
 
 void uiCubeGenreBegin(void) {
   uiCubePanelGlassClose();
-  cubeMaterialInit();
+  cubeMaterialInit(GLASS_COLOR_ORIGINAL);
 }
 void uiCubeGenreEnd(void) { cubeMaterialClose(); }
 void uiCubeGenreDraw(const LunaGenreCrystal *crystals,int count,float sceneScale) {
@@ -553,7 +553,7 @@ int uiCubeHubLoop(int *selected,const char *status,const LunaCubeHub *hub) {
   cubeInit(&menu,uiNowMs(),initial,gsGlobal->Mode==GS_MODE_PAL?50:60);
   cubeHubLayout(&menu,hub,status);
   *selected=initial;
-  cubeMaterialInit();
+  cubeMaterialInit(GLASS_COLOR_ORIGINAL);
   crystalReady=uiBorrowCubeGlassMaps(&crystalBump,&crystalReflection,&crystalScratch);
   int previous=pollInput(),destination=-1,confirm=0;
   const LunaCubeSubmenu *submenu=NULL;

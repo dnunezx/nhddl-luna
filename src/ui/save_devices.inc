@@ -7,12 +7,20 @@ typedef struct {
   unsigned freeKB;
 } VmcSlot;
 
+// libmc retains these addresses until mcSync reports completion.
+typedef struct {
+  int active,port,type,space,formatted,saves;
+} VmcProbe;
+
 typedef struct {
   int selected,nextPort,filter;
   int first[3];
   LunaMenuFocus focus;
   uint32_t moved,lastProbe;
   VmcSlot slots[2];
+  VmcProbe probe;
+  SavePhysicalCount *count;
+  int countPort,pendingAction,returnButtons;
   char lastPath[256];
 } VmcEditor;
 
@@ -383,22 +391,82 @@ static int vmcPicker(VmcEditor *editor,const SaveCard *from,SaveCard *to) {
   }
 }
 
-// Probing is done between presented frames. A new insertion (-1) invalidates
-// cached details even when the replacement has the same amount of free space.
-static void vmcProbeSlot(VmcEditor *editor,int port) {
-  VmcSlot *slot=&editor->slots[port];
-  int type=0,space=-1,formatted=0,result=-100;
-  if(mcGetInfo(port,0,&type,&space,&formatted)!=0 ||
-     mcSync(MC_WAIT,NULL,&result)!=1) {
-    *slot=(VmcSlot){.saves=-1};
-    return;
-  }
-  int platform=type==MC_TYPE_PSX?LUNA_VMC_PS1:type==MC_TYPE_PS2?LUNA_VMC_PS2:0;
+// A new insertion (-1) invalidates cached details even at identical free space.
+static int vmcApplyProbe(VmcSlot *slot,const VmcProbe *p,int result) {
+  int platform=p->type==MC_TYPE_PSX?LUNA_VMC_PS1:p->type==MC_TYPE_PS2?LUNA_VMC_PS2:0;
   if(result<-2)platform=0;
-  unsigned freeKB=space>0?(unsigned)space*(platform==LUNA_VMC_PS1?8:1):0;
-  int ready=platform && result>=-1 && formatted && space>=0;
-  if(result || slot->platform!=platform || slot->formatted!=ready || slot->freeKB!=freeKB)
+  unsigned freeKB=p->space>0?(unsigned)p->space*(platform==LUNA_VMC_PS1?8:1):0;
+  int ready=platform && result>=-1 && p->formatted && p->space>=0;
+  if(result || slot->platform!=platform || slot->formatted!=ready || slot->freeKB!=freeKB) {
     *slot=(VmcSlot){platform,ready,-1,freeKB};
+    return 1;
+  }
+  if(ready && p->saves>=0)slot->saves=p->saves;
+  return 0;
+}
+
+// Entry, explicit open and destination checks still require a fresh answer.
+static void vmcProbeSlot(VmcEditor *editor,int port) {
+  VmcProbe p={.space=-1,.saves=-1};
+  int result;
+  if(mcGetInfo(port,0,&p.type,&p.space,&p.formatted) || mcSync(MC_WAIT,NULL,&result)!=1)
+    result=-100;
+  vmcApplyProbe(&editor->slots[port],&p,result);
+}
+
+static void vmcFinishProbe(VmcEditor *e,int result) {
+  VmcProbe *p=&e->probe;
+  p->active=0;
+  // A scan can coexist with a probe only while paused between folders.
+  if(vmcApplyProbe(&e->slots[p->port],p,result) && e->count && e->countPort==p->port)
+    savePhysicalCountStep(&e->count,0,1);
+}
+
+static void vmcStartProbe(VmcEditor *e,int port,int saves) {
+  VmcProbe *p=&e->probe;
+  *p=(VmcProbe){.port=port,.space=-1,.saves=saves};
+  p->active=mcGetInfo(port,0,&p->type,&p->space,&p->formatted)==0;
+  if(!p->active)vmcFinishProbe(e,-100);
+}
+
+// One libmc command at a time. Open/Back keep rendering until the outstanding
+// command (and any required close) finishes, then take ownership of the card.
+static void vmcUpdateSlots(VmcEditor *e,uint32_t now) {
+  VmcProbe *p=&e->probe;
+  if(p->active) {
+    int result;
+    int done=mcSync(MC_NOWAIT,NULL,&result);
+    if(!done)return;
+    vmcFinishProbe(e,done==1?result:-100);
+    // A slow response must not immediately start another overdue check.
+    if(p->saves<0 && now-e->lastProbe>=750)e->lastProbe=now;
+  }
+  int due=now-e->lastProbe>=750;
+  if(e->count) {
+    int port=e->countPort;
+    int cancel=e->pendingAction || e->selected!=port;
+    int saves=savePhysicalCountStep(&e->count,due,cancel);
+    if(saves==SAVE_COUNT_PENDING)return;
+    if(saves>=0) {
+      // Publish only if the same card survived the entire scan.
+      vmcStartProbe(e,port,saves);
+      return;
+    }
+    if(saves==SAVE_COUNT_ERROR && !cancel)e->slots[port].saves=-2;
+  }
+  if(e->pendingAction)return;
+  if(due) {
+    vmcStartProbe(e,e->nextPort,-1);
+    e->nextPort^=1;
+    e->lastProbe=now;
+  } else if(e->selected<2 && now-e->moved>400) {
+    VmcSlot *slot=&e->slots[e->selected];
+    if(slot->formatted && slot->saves==-1) {
+      e->countPort=e->selected;
+      e->count=savePhysicalCountStart(e->countPort,slot->platform);
+      if(!e->count)slot->saves=-2;
+    }
+  }
 }
 
 static void vmcSubmenuBegin(void *context) {
@@ -507,14 +575,22 @@ static void vmcSubmenuDraw(void *context,float opacity) {
 static int vmcSubmenuInput(void *context,int input) {
   VmcEditor *e=context;
   uint32_t now=uiNowMs();
-  if(input&PAD_CIRCLE)return LUNA_CUBE_SUBMENU_BACK;
-  if(input&(PAD_UP|PAD_DOWN)) {
+  input&=~e->returnButtons;
+  e->returnButtons=0;
+  if(input&PAD_CIRCLE)e->pendingAction=PAD_CIRCLE;
+  if(!e->pendingAction && (input&(PAD_UP|PAD_DOWN))) {
     int next=e->selected+((input&PAD_UP)?-1:1);
     if(next>=0 && next<4) {
       e->selected=next;
       e->moved=now;
     }
-  } else if(input&PAD_CROSS) {
+  } else if(!e->pendingAction && (input&PAD_CROSS))e->pendingAction=PAD_CROSS;
+  vmcUpdateSlots(e,now);
+  if(!e->pendingAction || e->probe.active || e->count)return LUNA_CUBE_SUBMENU_STAY;
+  int action=e->pendingAction;
+  e->pendingAction=0;
+  if(action==PAD_CIRCLE)return LUNA_CUBE_SUBMENU_BACK;
+  if(action==PAD_CROSS) {
     int s=e->selected;
     if(s<2) {
       vmcProbeSlot(e,s);
@@ -536,22 +612,9 @@ static int vmcSubmenuInput(void *context,int input) {
     vmcProbeSlot(e,0);
     vmcProbeSlot(e,1);
     e->lastProbe=e->moved=uiNowMs();
-  } else if(now-e->lastProbe>=750) {
-    vmcProbeSlot(e,e->nextPort);
-    e->nextPort^=1;
-    e->lastProbe=now;
-  } else if(e->selected<2 && now-e->moved>400) {
-    VmcSlot *slot=&e->slots[e->selected];
-    if(slot->formatted && slot->saves==-1) {
-      SaveCard card={.platform=slot->platform,.port=e->selected};
-      SaveList *list=malloc(sizeof(*list));
-      slot->saves=-2;
-      if(list && !savePhysicalList(&card,list)) {
-        slot->saves=(int)list->count;
-        slot->freeKB=list->freeKB;
-      }
-      free(list);
-    }
+    // The parent resamples only on input frames. A deferred Open can finish
+    // on an idle frame, so consume the nested screen's exit press here.
+    if(!input)e->returnButtons=pollInput();
   }
   return LUNA_CUBE_SUBMENU_STAY;
 }

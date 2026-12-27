@@ -7,6 +7,7 @@
 #include "devices/title_id.h"
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 // Quickly forwards the image to Neutrino without loading the UI
@@ -23,6 +24,8 @@ int forwardBoot() {
 
   char cwd[PATH_MAX + 1];
   storageConfigure(getcwd(cwd, sizeof(cwd)), LAUNCHER_OPTIONS.mode & STORAGE_SUPPORTED, MODE_NONE, 0);
+  res = storageConfigError();
+  if (res) return res;
 
   int deviceCount = initDeviceMap();
   if (deviceCount <= 0) {
@@ -44,7 +47,7 @@ int forwardBoot() {
   };
 
   char *fileext = strrchr(LAUNCHER_OPTIONS.image, '.');
-  if ((fileext != NULL) && (!strcmp(fileext, ".iso") || !strcmp(fileext, ".ISO"))) {
+  if (fileext && !strcasecmp(fileext, ".iso")) {
     // Get file name without the extension
     char *isoName = strrchr(LAUNCHER_OPTIONS.image, '/');
     if (!isoName)
@@ -54,6 +57,10 @@ int forwardBoot() {
 
     int nameLength = (int)(fileext - isoName);
     target.name = calloc(sizeof(char), nameLength + 1);
+    if (!target.name) {
+      free(target.id);
+      return -ENOMEM;
+    }
     strncpy(target.name, isoName, nameLength);
   }
 
@@ -63,11 +70,19 @@ int forwardBoot() {
       break;
     }
 
-  if (!target.device) {
-    return -ENODEV;
+  if (!target.device || !target.name) {
+    res = target.device ? -EINVAL : -ENODEV;
+  } else {
+    ArgumentList *arguments = loadLaunchArgumentLists(&target);
+    if (!arguments) {
+      res = -EBADMSG;
+    } else {
+      launchTitle(&target, arguments);
+      freeArgumentList(arguments);
+      res = -ENOENT;
+    }
   }
-
-  // Run the image
-  launchTitle(&target, loadLaunchArgumentLists(&target));
-  return -ENOENT;
+  free(target.name);
+  free(target.id);
+  return res;
 }

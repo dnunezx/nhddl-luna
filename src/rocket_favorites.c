@@ -43,6 +43,13 @@ typedef struct {
   char titleId[16];
 } RocketCoverJob;
 
+// Cover sweeps outlive the verified metadata snapshot. Keep their inputs
+// independent so neither the worker nor the sweep needs to borrow targets.
+typedef struct {
+  char *path;
+  char titleId[16];
+} FavoriteCoverSource;
+
 _Static_assert(offsetof(RocketFavoriteFile, entries) == 12, "ROCKET favorites header size");
 _Static_assert(sizeof(RocketFavorite) == 376, "ROCKET favorite entry size");
 
@@ -50,12 +57,13 @@ static char metadataPath[] = "mc0:/APP_LUNA/FAVORITE.DAT";
 static char backupPath[] = "mc0:/APP_LUNA/FAVORITE.BAK";
 static int metadataEnabled;
 static RocketFavoriteFile *pendingMetadata, *activeMetadata;
-static char **pendingSources;
+static FavoriteCoverSource *pendingSources;
+static unsigned sourceCount;
 static RocketCoverJob activeCover;
 static unsigned cursor, readyCovers, revision, activeRevision;
 static uint8_t verified[FAVORITE_MAX];
 static uint32_t nextServiceMs, nextVerifyMs, retryMs;
-static int deadlineSet, metadataJob, metadataPending, flushOnStop, retryPending;
+static int deadlineSet, metadataJob, flushOnStop, retryPending;
 
 static uint8_t workerStack[0x5000] __attribute__((aligned(16)));
 static int workerId = -1, wakeSema = -1, doneSema = -1;
@@ -184,45 +192,53 @@ Target *rocketFindFavorite(TargetList *titles, const char *selection) {
 
 int rocketFavoritesQueue(const TargetList *favorites, int edited) {
   unsigned capacity = favorites->total < FAVORITE_MAX ? favorites->total : FAVORITE_MAX;
-  RocketFavoriteFile *data = calloc(1, sizeof(*data) + capacity * sizeof(data->entries[0]));
-  char **sources = capacity ? calloc(capacity, sizeof(*sources)) : NULL;
   rocketFavoritesPause();
-  if (pendingMetadata)
-    for (unsigned i = 0; i < pendingMetadata->count; i++) free(pendingSources[i]);
+  // An active cover job already owns its path and ID. An active metadata
+  // job still borrows its snapshot until finishJob observes completion.
+  for (unsigned i = 0; i < sourceCount; i++) free(pendingSources[i].path);
   if (pendingMetadata != activeMetadata) free(pendingMetadata);
   free(pendingSources);
+  sourceCount = 0;
   revision++;
-  if (!data || (capacity && !sources)) {
+  RocketFavoriteFile *data = metadataEnabled ?
+      calloc(1, sizeof(*data) + capacity * sizeof(data->entries[0])) : NULL;
+  FavoriteCoverSource *sources = capacity ? calloc(capacity, sizeof(*sources)) : NULL;
+  if ((metadataEnabled && !data) || (capacity && !sources)) {
     free(data);
     free(sources);
     // Never publish a superseded snapshot on a later handoff.
     pendingMetadata = NULL;
     pendingSources = NULL;
-    metadataPending = flushOnStop = 0;
+    flushOnStop = 0;
     return -1;
   }
   pendingMetadata = data;
   pendingSources = sources;
-  data->magic = FAVORITE_MAGIC;
-  for (int i = 0; i < favorites->total && data->count < capacity; i++) {
+  for (int i = 0; i < favorites->total && sourceCount < capacity; i++) {
     const Target *target = favorites->byIndex[i];
-    RocketFavorite *entry = &data->entries[data->count];
-    if (!target->id || !target->id[0] || strlen(target->id) >= sizeof(entry->titleId) ||
+    RocketFavorite *entry = data ? &data->entries[sourceCount] : NULL;
+    if (!target->id || !target->id[0] || strlen(target->id) >= sizeof(sources->titleId) ||
         !target->fullPath || !target->fullPath[0] || strlen(target->fullPath) >= sizeof(entry->path) ||
         !target->device) continue;
-    strcpy(entry->titleId, target->id);
-    strcpy(entry->path, target->fullPath);
-    snprintf(entry->title, sizeof(entry->title), "%s",
-             target->name && target->name[0] ? target->name : target->id);
+    if (entry) {
+      strcpy(entry->titleId, target->id);
+      strcpy(entry->path, target->fullPath);
+      snprintf(entry->title, sizeof(entry->title), "%s",
+               target->name && target->name[0] ? target->name : target->id);
+    }
     const struct DeviceMapEntry *device = target->device->metadev ? target->device->metadev : target->device;
     char source[PATH_MAX + 1];
+    strcpy(sources[sourceCount].titleId, target->id);
     if (!buildCoverArtPath(source, sizeof(source), device, target->id))
-      sources[data->count] = strdup(source);
-    data->count++;
+      sources[sourceCount].path = strdup(source);
+    sourceCount++;
   }
-  data->version = data->count <= FAVORITE_LEGACY_COUNT ? FAVORITE_VERSION_METADATA : FAVORITE_VERSION;
-  data->entriesHash = rocketQuickPlayHash(data->entries, data->count * sizeof(data->entries[0]));
-  metadataPending = metadataEnabled;
+  if (data) {
+    data->magic = FAVORITE_MAGIC;
+    data->count = sourceCount;
+    data->version = data->count <= FAVORITE_LEGACY_COUNT ? FAVORITE_VERSION_METADATA : FAVORITE_VERSION;
+    data->entriesHash = rocketQuickPlayHash(data->entries, data->count * sizeof(data->entries[0]));
+  }
   flushOnStop = metadataEnabled && (edited || flushOnStop);
   retryPending = 0;
   resetSweep();
@@ -271,6 +287,12 @@ static int startWorker(void) {
   return -1;
 }
 
+static void metadataSynced(void) {
+  free(pendingMetadata);
+  pendingMetadata = NULL;
+  flushOnStop = retryPending = 0;
+}
+
 // Only the foreground thread advances the snapshot. A cancelled job keeps
 // its position, and completion for an older revision cannot clear a new edit.
 static void finishJob(uint32_t now) {
@@ -279,7 +301,7 @@ static void finishJob(uint32_t now) {
   if (activeRevision == revision) {
     if (jobState == JOB_DONE) {
       if (metadataJob)
-        metadataPending = flushOnStop = retryPending = 0;
+        metadataSynced();
       else {
         verified[cursor++] = coverReady;
         readyCovers += coverReady;
@@ -295,8 +317,8 @@ static void finishJob(uint32_t now) {
 void rocketFavoritesService(uint32_t now) {
   if (jobState == JOB_RUNNING) return;
   if (jobState != JOB_IDLE) finishJob(now);
-  if (!pendingMetadata) return;
-  metadataJob = metadataPending && (!retryPending || (int32_t)(now - retryMs) >= 0);
+  if (!pendingMetadata && !sourceCount) return;
+  metadataJob = pendingMetadata && (!retryPending || (int32_t)(now - retryMs) >= 0);
   if (!metadataJob && deadlineSet && (int32_t)(now - nextServiceMs) < 0) return;
   if (!deadlineSet || (int32_t)(now - nextVerifyMs) >= 0) {
     memset(verified, 0, sizeof(verified));
@@ -306,11 +328,11 @@ void rocketFavoritesService(uint32_t now) {
   }
   // Retry missing art every minute. Recheck good cache entries (including
   // their source PNGs) on a new snapshot or a much less frequent full sweep.
-  while (cursor < pendingMetadata->count && readyCovers < FAVORITE_COVER_LIMIT && verified[cursor]) {
+  while (cursor < sourceCount && readyCovers < FAVORITE_COVER_LIMIT && verified[cursor]) {
     cursor++;
     readyCovers++;
   }
-  if (!metadataJob && (cursor >= pendingMetadata->count || readyCovers >= FAVORITE_COVER_LIMIT)) {
+  if (!metadataJob && (cursor >= sourceCount || readyCovers >= FAVORITE_COVER_LIMIT)) {
     resetSweep();
     nextServiceMs = now + FAVORITE_RECHECK_INTERVAL_MS;
     return;
@@ -325,8 +347,8 @@ void rocketFavoritesService(uint32_t now) {
   if (metadataJob)
     activeMetadata = pendingMetadata;
   else {
-    unsigned index = favoriteCoverIndex(cursor, pendingMetadata->count);
-    const char *source = pendingSources[index];
+    unsigned index = favoriteCoverIndex(cursor, sourceCount);
+    const char *source = pendingSources[index].path;
     activeCover.volume[0] = '\0';
     if (source) {
       // APA can put ART under pfs0:/OPL. Keep ROCKET at the volume root.
@@ -334,7 +356,7 @@ void rocketFavoritesService(uint32_t now) {
       memcpy(activeCover.volume, source, rootLength);
       activeCover.volume[rootLength] = '\0';
       strcpy(activeCover.sourcePath, source);
-      strcpy(activeCover.titleId, pendingMetadata->entries[index].titleId);
+      strcpy(activeCover.titleId, pendingSources[index].titleId);
     }
   }
   activeRevision = revision;
@@ -365,6 +387,6 @@ void rocketFavoritesStop(void) {
   if (flushOnStop && pendingMetadata) {
     cancelled = 0;
     if (!writeMetadata(pendingMetadata))
-      metadataPending = flushOnStop = retryPending = 0;
+      metadataSynced();
   }
 }

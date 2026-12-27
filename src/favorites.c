@@ -267,14 +267,15 @@ int saveFavoriteFlags(TargetList *titles, const uint8_t *flags, size_t flagCount
   if (fclose(file))
     result = -EIO;
   if (result) {
-    remove(tempPath);
-    return result;
+    if (!remove(tempPath)) return result;
+  } else {
+    result = commitConfigFile(tempPath, path);
+    if (!result) return 0;
   }
-
-  if (commitConfigFile(tempPath, path)) {
-    return -EIO;
-  }
-  return 0;
+  // Match the loader's precedence, but only for this edit's complete list.
+  int staged = readFavoriteFile(tempPath, 1, NULL, NULL, NULL, 0);
+  if (staged == -EIO) return -EAGAIN;
+  return staged ? result : FAVORITES_STAGED;
 }
 
 // The source library owns games; a filtered view owns only its pointer array.

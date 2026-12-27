@@ -6,6 +6,7 @@
 #include "devices/init.h"
 #include "options.h"
 #include "ui/ui.h"
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,7 @@ static const ModeType modes[] = {MODE_ATA, MODE_HDL, MODE_USB, MODE_MX4SIO,
 static const char *names[] = {"Internal HDD (exFAT)", "Internal HDD (APA / HDL)",
     "USB Storage", "MX4SIO", "MMCE", "iLink Storage", "UDPFS Network Storage"};
 static char settingsPath[PATH_MAX + 1];
+static int configError;
 static ModeType requiredModes;
 static StorageSettings pending;
 static ModeType pendingScan;
@@ -119,19 +121,58 @@ static void copyCardSettings(const StorageSettings *from) {
   STORAGE_SETTINGS.ps2VirtualCards = from->ps2VirtualCards;
 }
 
-static int readSettings(const char *path, StorageSettings *saved, int useSavedSources) {
+int storageConfigError(void) { return configError; }
+
+const char *storageConfigProblem(void) {
+  if (configError == -EIO) return "Cannot read storage.cfg. Check the boot drive and restart.";
+  return configError ? "Invalid storage.cfg. Review and apply Storage Devices settings." : NULL;
+}
+
+// Fixed length avoids stale tails on drivers that don't truncate a shorter write.
+// Older readers accept the version anywhere and ignore the checksum comment.
+#define SETTINGS_VERSION "LUNA_STORAGE_1"
+enum { SETTINGS_BODY = 168, SETTINGS_SIZE = SETTINGS_BODY + sizeof("#00000000\n" SETTINGS_VERSION "\n") - 1 };
+
+static void settingsFooter(char *footer, const char *bytes) {
+  snprintf(footer, SETTINGS_SIZE - SETTINGS_BODY + 1, "#%08x\n" SETTINGS_VERSION "\n",
+           (unsigned)configChecksum(2166136261U, bytes, SETTINGS_BODY));
+}
+
+static int readSettings(const char *path, StorageSettings *saved, const char *expected) {
   FILE *file = fopen(path, "rb");
-  if (!file) return 0;
+  if (!file) {
+    // The SDK's stat wrapper can turn I/O errors into ENOENT. Only drivers
+    // with ambiguous OPEN errors need a separate absence check.
+    int missing = !strncmp(path, "mass", 4) || !strncmp(path, "mmce", 4)
+                    ? configFileMissing(path) : errno == ENOENT;
+    return missing ? -ENOENT : -EIO;
+  }
+  char bytes[512];
+  size_t length = fread(bytes, 1, sizeof(bytes), file);
+  int bad = ferror(file);
+  if (fclose(file) || bad) return -EIO;
+  if (expected)
+    return length == SETTINGS_SIZE && !memcmp(bytes, expected, length) ? 0 : -EIO;
+  if (length == sizeof(bytes) || memchr(bytes, 0, length)) return -EINVAL;
+  bytes[length] = 0;
+  // Check completeness before interpreting a cut through a Shared card number.
+  if (strncmp(bytes, SETTINGS_VERSION, sizeof(SETTINGS_VERSION) - 1)) {
+    char footer[SETTINGS_SIZE - SETTINGS_BODY + 1];
+    if (length != SETTINGS_SIZE) return -EINVAL;
+    settingsFooter(footer, bytes);
+    if (strcmp(bytes + SETTINGS_BODY, footer)) return -EINVAL;
+  }
   memset(saved, 0, sizeof(*saved));
   saved->mmceCard = saved->mmceChannel = 1;
   int explicitMode = 0, legacy = 0, badCard = 0, seenCard = 0, seenChannel = 0;
-  char line[96];
+  char *next;
   unsigned mask;
-  int version = 0, haveMask = 0, invalid = 0;
-  while (fgets(line, sizeof(line), file)) {
-    line[strcspn(line, "\r\n")] = '\0';
-    if (!strcmp(line, "LUNA_STORAGE_1")) version = 1;
-    else if (sscanf(line, "enabled=%u", &mask) == 1) {
+  char extra;
+  int version = 0, haveMask = 0, haveIP = 0, invalid = 0;
+  for (char *line = strtok_r(bytes, "\r\n", &next); line; line = strtok_r(NULL, "\r\n", &next)) {
+    if (!strcmp(line, SETTINGS_VERSION)) version = 1;
+    else if (!strncmp(line, "enabled=", 8)) {
+      if (haveMask || sscanf(line, "enabled=%u%c", &mask, &extra) != 1) return -EINVAL;
       saved->enabled = mask;
       haveMask = 1;
     } else if (!strncmp(line, "mmce_gameid=", 12)) {
@@ -161,38 +202,51 @@ static int readSettings(const char *path, StorageSettings *saved, int useSavedSo
       else if (!strcmp(value, "physical")) saved->ps2VirtualCards = 0;
       else invalid = 1;
     } else if (!strncmp(line, "ip=", 3)) {
-      if (strlen(line + 3) >= sizeof(saved->ip)) { version = 0; break; }
+      if (haveIP || strlen(line + 3) >= sizeof(saved->ip)) return -EINVAL;
+      haveIP = 1;
       strcpy(saved->ip, line + 3);
     }
   }
-  int bad = ferror(file);
-  fclose(file);
   if (!explicitMode && legacy) saved->mmceMode = MMCE_PER_GAME;
   // An invalid shared address must never turn into a physical Boot Card launch.
-  int valid = !bad && !invalid && version && haveMask && storageValidSettings(saved) &&
-              (!useSavedSources || !storageRequiredConflict(saved));
-  if (badCard || (!valid && saved->mmceMode == MMCE_SHARED)) return -1;
-  return valid;
+  if (badCard) return -ERANGE;
+  // Even the earliest writer included ip=, which may legitimately be empty.
+  return !invalid && version && haveMask && haveIP && storageValidSettings(saved) ? 0 : -EINVAL;
 }
 
-static int writeSettings(const char *path, const StorageSettings *settings) {
-  FILE *file = fopen(path, "wb");
-  if (!file) return -EIO;
+static int writeSettings(const char *path, const StorageSettings *settings, char *bytes) {
   static const char *const ps1Cards[] = {"virtual", "physical", "mmce"};
-  int bad = fprintf(file, "LUNA_STORAGE_1\nenabled=%u\nip=%s\nmmce_gameid=%d\nmmce_mode=%s\nmmce_card=%u\nmmce_channel=%u\nps1_card=%s\nps2_card=%s\n",
+  int n = snprintf(bytes, SETTINGS_BODY, "enabled=%u\nip=%s\nmmce_gameid=%d\nmmce_mode=%s\nmmce_card=%u\nmmce_channel=%u\nps1_card=%s\nps2_card=%s\n",
                     (unsigned)settings->enabled, settings->ip, settings->mmceMode == MMCE_PER_GAME,
                     settings->mmceMode == MMCE_SHARED ? "shared" :
                     settings->mmceMode == MMCE_PER_GAME ? "per_game" : "disabled",
                     settings->mmceCard ? (unsigned)settings->mmceCard : 1u,
                     settings->mmceChannel ? (unsigned)settings->mmceChannel : 1u,
-                    ps1Cards[settings->ps1CardDefault], settings->ps2VirtualCards ? "virtual" : "physical") < 0;
-  if (fflush(file)) bad = 1;
-  if (fclose(file)) bad = 1;
-  return bad ? -EIO : 0;
+                    ps1Cards[settings->ps1CardDefault], settings->ps2VirtualCards ? "virtual" : "physical");
+  if (n < 0 || n >= SETTINGS_BODY) return -EINVAL;
+  memset(bytes + n, ' ', SETTINGS_BODY - n);
+  bytes[SETTINGS_BODY - 1] = '\n';
+  settingsFooter(bytes + SETTINGS_BODY, bytes);
+  FILE *file = fopen(path, "wb");
+  if (!file) return -EIO;
+  int bad = fwrite(bytes, 1, SETTINGS_SIZE, file) != SETTINGS_SIZE;
+  if (fclose(file) || bad) return -EIO;
+  return readSettings(path, NULL, bytes);
+}
+
+// Only missing or incomplete records allow recovery. Never guess after a
+// failed read or replace an explicitly invalid Shared address with another.
+static int loadSettings(StorageSettings *saved, const char *backup, int *primary) {
+  int result = readSettings(settingsPath, saved, NULL);
+  *primary = !result;
+  if (result != -ENOENT && result != -EINVAL) return result;
+  int previous = readSettings(backup, saved, NULL);
+  return previous == -ENOENT ? result : previous;
 }
 
 void storageConfigure(const char *directory, ModeType defaults, ModeType required,
                       int useSavedSources) {
+  configError = 0;
   requiredModes = required;
   STORAGE_SETTINGS.mmceMode = MMCE_DISABLED;
   STORAGE_SETTINGS.mmceCard = STORAGE_SETTINGS.mmceChannel = 1;
@@ -210,20 +264,20 @@ void storageConfigure(const char *directory, ModeType defaults, ModeType require
                      directory[strlen(directory) - 1] == '/' ? "" : "/");
     if (n < 0 || (size_t)n >= sizeof(settingsPath)) settingsPath[0] = '\0';
   }
-  if (!settingsPath[0]) return;
+  if (!settingsPath[0]) { configError = -EIO; return; }
   StorageSettings saved = {0};
   char backup[PATH_MAX + 8];
   snprintf(backup, sizeof(backup), "%s.bak", settingsPath);
-  int loaded = readSettings(settingsPath, &saved, useSavedSources);
-  if (!loaded) loaded = readSettings(backup, &saved, useSavedSources);
-  if (loaded < 0) {
+  int primary;
+  int result = loadSettings(&saved, backup, &primary);
+  if (result == -ERANGE) {
     STORAGE_SETTINGS.mmceMode = MMCE_SHARED;
     STORAGE_SETTINGS.mmceCard = 0; // Block PS2 launches until corrected in Storage.
-  } else if (loaded) {
+  } else if (!result) {
     // Command-line storage overrides leave the independent card preference in effect.
-    if (useSavedSources) STORAGE_SETTINGS = saved;
+    if (useSavedSources && !storageRequiredConflict(&saved)) STORAGE_SETTINGS = saved;
     else copyCardSettings(&saved);
-  }
+  } else if (result != -ENOENT) configError = result;
   snprintf(LAUNCHER_OPTIONS.udpfsIp, sizeof(LAUNCHER_OPTIONS.udpfsIp), "%s", STORAGE_SETTINGS.ip);
 }
 
@@ -232,25 +286,41 @@ int storageCardConflict(const StorageSettings *settings) {
   return settings->mmceMode == MMCE_SHARED && settings->ps2VirtualCards;
 }
 
-int storageSave(const StorageSettings *settings) {
-  if (!storageValidSettings(settings) || storageRequiredConflict(settings) ||
-      storageCardConflict(settings)) return -EINVAL;
+static int saveSettings(const StorageSettings *requested, int cardsOnly) {
+  if (configError == -EIO || (cardsOnly && configError)) return configError;
   if (!settingsPath[0]) return -EROFS;
-  char temp[PATH_MAX + 8];
-  snprintf(temp, sizeof(temp), "%s.tmp", settingsPath);
-  if (writeSettings(temp, settings)) { remove(temp); return -EIO; }
-  // Keep the previous complete file recoverable until installation succeeds.
-  char backup[PATH_MAX + 8];
+  char backup[PATH_MAX + 8], temp[PATH_MAX + 8], bytes[SETTINGS_SIZE + 1];
   snprintf(backup, sizeof(backup), "%s.bak", settingsPath);
-  if (writeSettings(backup, &STORAGE_SETTINGS)) { remove(temp); return -EIO; }
+  snprintf(temp, sizeof(temp), "%s.tmp", settingsPath);
+  StorageSettings previous;
+  int primary;
+  int result = loadSettings(&previous, backup, &primary);
+  if (result == -EIO) return result;
+  StorageSettings settings = *requested;
+  if (cardsOnly && result != -ENOENT) {
+    if (result) return result;
+    settings = previous;
+    settings.ps1CardDefault = requested->ps1CardDefault;
+    settings.ps2VirtualCards = requested->ps2VirtualCards;
+  }
+  if (!storageValidSettings(&settings) || (!cardsOnly && storageRequiredConflict(&settings)) ||
+      storageCardConflict(&settings)) return -EINVAL;
+  // Never rewrite the only good copy, or synthesize one from runtime overrides.
+  if (primary && writeSettings(backup, &previous, bytes)) return -EIO;
+  if (writeSettings(temp, &settings, bytes)) { remove(temp); return -EIO; }
   // Existing helper supports drivers (including MC) without replace-by-rename.
-  int result = commitConfigFile(temp, settingsPath);
-  if (result) return result; // Keep the backup for missing or partial primaries.
+  result = commitConfigFile(temp, settingsPath);
+  if (result || readSettings(settingsPath, NULL, bytes)) return -EIO;
   remove(backup);
+  configError = 0;
   // A failed library refresh must not undo a successfully saved card preference.
-  copyCardSettings(settings);
+  copyCardSettings(requested);
   return 0;
 }
+
+int storageSave(const StorageSettings *settings) { return saveSettings(settings, 0); }
+
+int storageSaveCardDefaults(const StorageSettings *settings) { return saveSettings(settings, 1); }
 
 int storageNeedsRestart(const StorageSettings *settings) {
   return ((settings->enabled ^ STORAGE_SETTINGS.enabled) & MODE_MX4SIO) ||
@@ -291,13 +361,70 @@ static void mergeTitles(TargetList *destination, TargetList *source) {
   free(source);
 }
 
-static int hasScannedTarget(const TargetList *list, const Target *old) {
-  int relative = getRelativePathIdx(old->fullPath);
-  const char *path = old->fullPath + (relative < 0 ? 0 : relative);
+// Temporary, per-volume index for partial refreshes. A playlist claims its
+// members case-insensitively, but ordinary paths must match exactly by platform.
+enum { SCAN_MEMBER = TARGET_PS1 + 1 };
+typedef struct {
+  const char *path;
+  unsigned kind;
+} ScanKey;
+typedef struct {
+  ScanKey *keys;
+  size_t mask;
+} ScanIndex;
+
+static const char *scanPath(const Target *target) {
+  int offset = getRelativePathIdx(target->fullPath);
+  return target->fullPath + (offset < 0 ? 0 : offset);
+}
+
+static ScanKey *scanSlot(const ScanIndex *index, const char *path, unsigned kind) {
+  uint32_t hash = 2166136261u ^ kind;
+  for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
+    hash = (hash ^ (kind == SCAN_MEMBER ? tolower(*p) : *p)) * 16777619u;
+  for (size_t i = hash & index->mask;; i = (i + 1) & index->mask) {
+    ScanKey *key = &index->keys[i];
+    if (!key->path || (key->kind == kind && !(kind == SCAN_MEMBER ?
+        strcasecmp(key->path, path) : strcmp(key->path, path)))) return key;
+  }
+}
+
+static void indexScannedTarget(const ScanIndex *index, const Target *target) {
+  const char *path = scanPath(target);
+  *scanSlot(index, path, target->platform) = (ScanKey){path, target->platform};
+  if (target->discs && !target->discs->error[0])
+    for (unsigned i = 0; i < target->discs->count; i++) {
+      const char *member = target->discs->paths[i];
+      *scanSlot(index, member, SCAN_MEMBER) = (ScanKey){member, SCAN_MEMBER};
+    }
+}
+
+static ScanIndex partialScanIndex(const TargetList *fresh, const TargetList *previous) {
+  // Include room for every possible retained title. Entries borrow the
+  // final paths, including any rewritten after a device was renumbered.
+  size_t count = 0;
+  const TargetList *lists[] = {fresh, previous};
+  for (int i = 0; i < 2; i++)
+    for (Target *t = lists[i]->first; t; t = t->next) {
+      count++;
+      if (t->discs && !t->discs->error[0]) count += t->discs->count;
+    }
+  size_t capacity = 16;
+  while (capacity < count + count / 2) capacity *= 2;
+  ScanIndex index = {calloc(capacity, sizeof(ScanKey)), capacity - 1};
+  if (index.keys)
+    for (Target *t = fresh->first; t; t = t->next) indexScannedTarget(&index, t);
+  return index;
+}
+
+static int hasScannedTarget(const TargetList *list, const ScanIndex *index, const Target *old) {
+  const char *path = scanPath(old);
+  if (index->keys)
+    return scanSlot(index, path, old->platform)->path ||
+        (old->platform == TARGET_PS1 && !old->discs && scanSlot(index, path, SCAN_MEMBER)->path);
+  // Allocation failure must not change which games survive a partial scan.
   for (Target *t = list->first; t; t = t->next) {
-    int offset = getRelativePathIdx(t->fullPath);
-    if (t->platform == old->platform &&
-        !strcmp(t->fullPath + (offset < 0 ? 0 : offset), path)) return 1;
+    if (t->platform == old->platform && !strcmp(scanPath(t), path)) return 1;
     // A newly discovered valid playlist already represents its member images.
     if (old->platform == TARGET_PS1 && !old->discs && t->discs &&
         !t->discs->error[0])
@@ -307,7 +434,10 @@ static int hasScannedTarget(const TargetList *list, const Target *old) {
   return 0;
 }
 
-static TargetList *scanTitles(TargetList *previous, int deferSort) {
+typedef enum { SCAN_LIBRARY, SCAN_FAVORITE, SCAN_REPLAY } ScanPurpose;
+
+static TargetList *scanTitles(TargetList *previous, ScanPurpose purpose) {
+  ScanIndex index = {0};
   TargetList *next = calloc(1, sizeof(*next));
   if (!next) return NULL;
   int refreshError = -ENOMEM;
@@ -367,7 +497,10 @@ static TargetList *scanTitles(TargetList *previous, int deferSort) {
       if (!part) goto fail;
       int result = 0;
       if (scan & mode) {
+        dev->rescan = previous != NULL || requestPending;
+        dev->replay = purpose == SCAN_REPLAY;
         result = dev->scan(part, dev);
+        dev->rescan = dev->replay = 0;
       }
       if (result == -ENOMEM) { freeTargetList(part); goto fail; }
       if (result == TITLE_SCAN_PARTIAL) STORAGE_STATUS[s].incomplete = 1;
@@ -378,12 +511,18 @@ static TargetList *scanTitles(TargetList *previous, int deferSort) {
           if (!part) goto fail;
           STORAGE_STATUS[s].error = result;
         }
+        if (previous && result == TITLE_SCAN_PARTIAL) index = partialScanIndex(part, previous);
         if (previous) for (Target *t = previous->first; t; t = t->next) {
           if (matchDevice(t->device) != dev) continue;
           // Prefer freshly read metadata; keep missing old entries until a
           // complete rescan can establish whether they were actually removed.
-          if (result == TITLE_SCAN_PARTIAL && hasScannedTarget(part, t)) continue;
+          if (result == TITLE_SCAN_PARTIAL && hasScannedTarget(part, &index, t)) continue;
           Target *copy = copyTarget(t);
+          if (!copy && index.keys) {
+            free(index.keys);
+            index.keys = NULL;
+            copy = copyTarget(t);
+          }
           if (!copy) { freeTargetList(part); goto fail; }
           copy->device = dev;
           int relative = getRelativePathIdx(t->fullPath);
@@ -405,13 +544,16 @@ static TargetList *scanTitles(TargetList *previous, int deferSort) {
             }
           }
           appendTarget(part, copy);
+          if (index.keys) indexScannedTarget(&index, copy);
         }
+        free(index.keys);
+        index.keys = NULL;
       }
       STORAGE_STATUS[s].games += part->total;
       mergeTitles(next, part);
     }
   }
-  if (!deferSort) {
+  if (purpose == SCAN_LIBRARY) {
     refreshError = sortTargetList(next);
     if (refreshError) goto fail;
   }
@@ -421,6 +563,7 @@ static TargetList *scanTitles(TargetList *previous, int deferSort) {
   if (!reuseInitialMap) freeDeviceMapEntries(oldMap);
   return next;
 fail:
+  free(index.keys);
   freeTargetList(next);
   if (!reuseInitialMap) {
     freeDeviceMapEntries(deviceModeMap);
@@ -437,11 +580,15 @@ fail:
 }
 
 TargetList *storageRefresh(TargetList *previous) {
-  return scanTitles(previous, 0);
+  return scanTitles(previous, SCAN_LIBRARY);
 }
 
 TargetList *storageScanForLaunch(void) {
-  return scanTitles(NULL, 1);
+  return scanTitles(NULL, SCAN_FAVORITE);
+}
+
+TargetList *storageScanForReplay(void) {
+  return scanTitles(NULL, SCAN_REPLAY);
 }
 
 void storageRememberSelection(Target *target, int view) {

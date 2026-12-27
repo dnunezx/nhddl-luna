@@ -58,6 +58,14 @@ static inline int saveReadIcon(const SaveCard *card, const SaveEntry *entry, int
 
 void saveTitle(char out[96], const unsigned char *sjis);
 const char *savePhysicalList(const SaveCard *card, SaveList *list);
+/* Read-only slot preview. Step once per frame until a count or error frees the
+ * scan. Only PAUSED permits a slot probe. Keep stepping on cancel to close
+ * any open file and retire the last RPC before handing libmc to another user. */
+typedef struct SavePhysicalCount SavePhysicalCount;
+enum { SAVE_COUNT_ERROR = -1, SAVE_COUNT_PENDING = -2, SAVE_COUNT_PAUSED = -3,
+       SAVE_COUNT_CANCELLED = -4 };
+SavePhysicalCount *savePhysicalCountStart(int port, int platform);
+int savePhysicalCountStep(SavePhysicalCount **scan, int pause, int cancel);
 const char *savePhysicalOpen(const SaveCard *card, const SaveEntry *entry, SaveSource *source);
 const char *savePhysicalRead(SaveSource *source, unsigned index, unsigned offset, void *data, unsigned bytes);
 const char *savePhysicalClose(SaveSource *source);

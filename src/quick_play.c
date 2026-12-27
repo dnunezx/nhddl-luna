@@ -1,5 +1,4 @@
 #include "quick_play.h"
-#include "rocket_quick_play.h"
 #include "common.h"
 #include "devices/devices.h"
 #include "options.h"
@@ -203,16 +202,20 @@ int quickPlayExport(Target *target) {
   return result;
 }
 
-Target *quickPlayFindTarget(TargetList *titles) {
-  RocketQuickPlay header;
+int quickPlayReadSelection(RocketQuickPlay *header) {
   uint8_t buffer[2048];
-  if (slot < 0 || !titles || readRecord(recordPath, &header, buffer, sizeof(buffer))) return NULL;
+  if (slot < 0 || !header) return -1;
+  return readRecord(recordPath, header, buffer, sizeof(buffer));
+}
+
+Target *quickPlayFindTarget(TargetList *titles, const RocketQuickPlay *header) {
+  if (!titles || !header) return NULL;
   Target *match = NULL;
   for (Target *target = titles->first; target; target = target->next) {
     if (target->platform != TARGET_PS2 || !target->id || !target->fullPath ||
-        strcmp(header.titleId, target->id)) continue;
+        strcmp(header->titleId, target->id)) continue;
     int relative = getRelativePathIdx(target->fullPath);
-    if (relative < 0 || strcmp(header.relativePath, target->fullPath + relative)) continue;
+    if (relative < 0 || strcmp(header->relativePath, target->fullPath + relative)) continue;
     if (match) return NULL;
     match = target;
   }

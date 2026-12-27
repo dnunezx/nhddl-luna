@@ -118,6 +118,12 @@ static int vmcCreateNamedFor(int platform,const char *directory,char path[256],i
 static int vmcCreateNamed(int platform,const char *directory,char path[256]) {
   return vmcCreateNamedFor(platform,directory,path,0);
 }
+// Game settings treat # as the start of a comment.
+static int vmcPs2NameAllowed(const char *path) {
+  if(!strchr(path,'#'))return 1;
+  ps1Message("Remove '#' from the file or folder name.");
+  return 0;
+}
 static int vmcAssignSelected(const char *path,void *context) {
   VmcAssignment *a=context;
   const char *error=lunaVmcReady(path,a->target->platform==TARGET_PS1?LUNA_VMC_PS1:LUNA_VMC_PS2);
@@ -146,6 +152,7 @@ static int vmcAssignSelected(const char *path,void *context) {
   if(!root){ps1Message("File cards need enabled local storage.");return 0;}
   size_t n=strlen(root);while(n && root[n-1]=='/')--n;
   if(strncmp(path,root,n) || path[n]!='/'){ps1Message("Choose a card on this game's drive.");return 0;}
+  if(!vmcPs2NameAllowed(path))return 0;
   Argument *other=getArgument(a->arguments,a->slot?"mc0":"mc1");char otherPath[LUNA_VMC_PATH];
   if(other && !other->isDisabled && other->value && other->value[0] &&
       !vmcPs2Path(a->target,other->value,otherPath) && !strcasecmp(otherPath,path)) {
@@ -185,10 +192,8 @@ static int vmcAssignToGame(int platform,const char *path) {
   } else
 #endif
   {
-    ArgumentList *checked=calloc(1,sizeof(*checked));if(!checked)return 0;
-    int readError=getTitleLaunchArguments(checked,target);freeArgumentList(checked);
-    if(readError){ps1Message("Cannot read game settings. Existing assignments were preserved.");return 0;}
-    ArgumentList *arguments=loadLaunchArgumentLists(target);if(!arguments){ps1Message("Cannot read game settings.");return 0;}
+    ArgumentList *arguments=loadLaunchArgumentLists(target);
+    if(!arguments){ps1Message("Cannot read game settings. Existing assignments were preserved.");return 0;}
     LunaGameOptions options;lunaGameOptionsRead(&options,arguments);assignment.arguments=arguments;assignment.options=&options;
     changed=vmcAssignSelected(path,&assignment);
     if(changed && updateTitleLaunchArguments(target,arguments)){ps1Message("Could not save the card assignment.");changed=0;}
@@ -411,6 +416,7 @@ static int uiVmcPs2PolicyPage(Target *target,ArgumentList *arguments,LunaGameOpt
   char prefix[49]="Shared";
   if(!choice) {snprintf(prefix,sizeof(prefix),"%.48s",target->id && target->id[0]?target->id:"Game");if(!editFileName(lunaText("Card pair name"),prefix,sizeof(prefix),48))return 0;}
   if(!prefix[0] || strchr(prefix,'/') || strchr(prefix,'\\') || strchr(prefix,':'))return 0;
+  if(!vmcPs2NameAllowed(prefix))return 0;
   for(unsigned i=0;i<2;++i) {
     char name[64];snprintf(name,sizeof(name),"%s_slot%u.bin",prefix,i+1);
     if(!joinPath(paths[i],sizeof(paths[i]),directory,name)){ps1Message("The card path is too long.");return 0;}

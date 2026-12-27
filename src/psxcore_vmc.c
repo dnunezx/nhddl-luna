@@ -369,6 +369,12 @@ static const char *copyVerified(const char *source, const char *destination) {
   return bad || memcmp(original, copied, 32) ? "The copied file failed verification." : NULL;
 }
 
+// Only the individual slot's Recover menu handles .luna-* replacements.
+static const char *checkSlotReplacement(const char *card, unsigned slot) {
+  if (!lunaVmcCheckReplacement(card)) return NULL;
+  return slot ? "Check slot 2. Open Manage cards > Slot 2 > Recover." :
+                "Check slot 1. Open Manage cards > Slot 1 > Recover.";
+}
 static const char *checkRecovery(const char *base, unsigned firstSlot) {
   char paths[2][NP_FILE_PATH_BYTES], path[288];
   const char *error=lunaPsxVmcPaths(base,paths); if(error)return error;
@@ -376,10 +382,11 @@ static const char *checkRecovery(const char *base, unsigned firstSlot) {
   if (!missing(path)) return "A card operation was interrupted. Open Manage cards > Recover cards.";
   snprintf(path,sizeof(path),"%s/cards.pending.new",base);
   if (!missing(path)) return "A card operation was interrupted. Open Manage cards > Recover cards.";
-  const char *suffix[]={".new",".bak",".recover",".recovery-old"};
   for(unsigned i=firstSlot;i<2;++i) {
-    for(unsigned j=0;j<4;++j) {
-      snprintf(path,sizeof(path),"%.6s%s%s",base,paths[i],suffix[j]);
+    snprintf(path,sizeof(path),"%.6s%s",base,paths[i]);
+    error=checkSlotReplacement(path,i);if(error)return error;
+    for(unsigned j=LUNA_VMC_PREV+1;j<LUNA_VMC_SUFFIX_COUNT;++j) {
+      snprintf(path,sizeof(path),"%.6s%s%s",base,paths[i],lunaVmcRecoverySuffixes[j]);
       if(!missing(path))return "An unfinished save needs recovery. Open Manage cards > Recover cards.";
     }
     snprintf(path,sizeof(path),"%.6s%s.prev",base,paths[i]);
@@ -439,7 +446,7 @@ static const char *prepareVirtualCards(const LunaPsxVmcSettings *s,int create,un
   int absentSlots[2]={0}; unsigned char hash[32];
   for(unsigned i=firstSlot;i<2;++i) {
     snprintf(path,sizeof(path),"%.6s%s",base,paths[i]); absentSlots[i]=missing(path);
-    if(!absentSlots[i]){error=lunaVmcReady(path,LUNA_VMC_PS1);if(!error)error=lunaPsxVmcCard(path,hash);if(error)return error;}
+    if(!absentSlots[i]){error=lunaVmcInspect(path,LUNA_VMC_PS1,NULL);if(!error)error=lunaPsxVmcCard(path,hash);if(error)return error;}
     else {
       snprintf(path,sizeof(path),"%.6s%s.prev",base,paths[i]);
       if(!missing(path))return "A card is missing but a previous save exists. Recover it before launch.";
@@ -546,6 +553,7 @@ const char *lunaPsxVmcRecover(const char *base,int slot,const char *suffix) {
   char relative[2][NP_FILE_PATH_BYTES],card[288],source[288],stage[288],old[288],backup[256],pending[160];
   unsigned char hash[32],check[32];const char *error=lunaPsxVmcPaths(base,relative);if(error)return error;
   snprintf(card,sizeof(card),"%.6s%s",base,relative[slot]);snprintf(source,sizeof(source),"%s%s",card,suffix);
+  error=checkSlotReplacement(card,slot);if(error)return error;
   int blank=!strcmp(suffix,".blank");
   if(blank) {
     if(!missing(card))return "An existing card cannot be replaced with a blank recovery card.";

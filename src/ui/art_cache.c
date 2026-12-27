@@ -65,8 +65,9 @@ uint8_t gridSelectedLoaded;
 static uint32_t gridSelectedGeneration;
 static uint8_t gridSelectedStatus; // 0: idle, 1: loading, 2: ready, 3: missing
 static char gridSelectedPath[255];
-GSTEXTURE *orbsLogoTextures[ORBS_LOGO_CACHE_COUNT];
-uint8_t orbsLogoLoaded[ORBS_LOGO_CACHE_COUNT];
+static GSTEXTURE *orbsLogoTextures[ORBS_LOGO_CACHE_COUNT];
+static uint8_t orbsLogoLoaded[ORBS_LOGO_CACHE_COUNT];
+static uint8_t orbsLogoSlots[ORBS_LOGO_CACHE_COUNT];
 static int orbsLogoTargets[ORBS_LOGO_CACHE_COUNT];
 static uint8_t orbsLogoResolved[ORBS_LOGO_CACHE_COUNT];
 
@@ -1560,7 +1561,16 @@ static void loadOrbsLogo(TargetList *titles, int targetIdx, int cacheIdx) {
   orbsLogoResolved[cacheIdx] = 1;
 }
 
+GSTEXTURE *getScrollLogoTexture(int cacheIdx) {
+  if (cacheIdx < 0 || cacheIdx >= ORBS_LOGO_CACHE_COUNT)
+    return NULL;
+  int slot = orbsLogoSlots[cacheIdx];
+  return orbsLogoLoaded[slot] ? orbsLogoTextures[slot] : NULL;
+}
+
 void refreshOrbsLogos(TargetList *titles, int selectedTitleIdx) {
+  if (!titles || titles->total <= 0)
+    return;
   int wanted[ORBS_LOGO_CACHE_COUNT];
   int reuse[ORBS_LOGO_CACHE_COUNT];
   uint8_t claimed[ORBS_LOGO_CACHE_COUNT] = {0};
@@ -1572,8 +1582,15 @@ void refreshOrbsLogos(TargetList *titles, int selectedTitleIdx) {
   // Otherwise a backward step discards the first logo and then every entry
   // still needed by the following slots, while a forward step happens to work.
   for (int i = 0; i < ORBS_LOGO_CACHE_COUNT; i++) {
-    wanted[i] = lunaNavWrap(titles->total,
-                            selectedTitleIdx + i - ORBS_LOGO_CACHE_FOCUS);
+    // In short lists the window repeats every total positions. Wrap only
+    // the draw and request indexes, leaving each texture with one owner.
+    if (i < titles->total) {
+      orbsLogoSlots[i] = i;
+      wanted[i] = lunaNavWrap(titles->total, selectedTitleIdx + i - ORBS_LOGO_CACHE_FOCUS);
+    } else {
+      orbsLogoSlots[i] = orbsLogoSlots[i - titles->total];
+      wanted[i] = -1;
+    }
     reuse[i] = -1;
     textures[i] = orbsLogoTextures[i];
     loaded[i] = orbsLogoLoaded[i];
@@ -1603,7 +1620,7 @@ void refreshOrbsLogos(TargetList *titles, int selectedTitleIdx) {
     orbsLogoResolved[i] = resolved[slot];
     orbsLogoTargets[i] = targets[slot];
     if (orbsLogoTargets[i] != wanted[i]) {
-      if (scrollArtThreadId < 0) {
+      if (wanted[i] >= 0 && scrollArtThreadId < 0) {
         loadOrbsLogo(titles, wanted[i], i);
       } else {
         releaseGridTexture(orbsLogoTextures[i]);
@@ -1616,7 +1633,7 @@ void refreshOrbsLogos(TargetList *titles, int selectedTitleIdx) {
   if (scrollArtThreadId >= 0 && scrollArtJob.state == 0) {
     static const uint8_t priority[ORBS_LOGO_CACHE_COUNT] = {3, 2, 4, 1, 5, 0, 6};
     for (int p = 0; p < ORBS_LOGO_CACHE_COUNT; p++) {
-      int i = priority[p];
+      int i = orbsLogoSlots[priority[p]];
       if (orbsLogoResolved[i])
         continue;
       int queued = queueScrollArt(getTargetByIdx(titles, orbsLogoTargets[i]), orbsLogoTargets[i]);

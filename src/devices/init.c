@@ -4,6 +4,7 @@
 #include "ui/ambient.h"
 #include "storage.h"
 #include <ctype.h>
+#include <errno.h>
 #include <debug.h>
 #include <fcntl.h>
 #include <hdd-ioctl.h>
@@ -15,7 +16,6 @@
 #include <sifrpc.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -28,7 +28,7 @@
   extern uint32_t size_##mod##_irx
 
 // Defines moduleList entry for embedded module
-#define INT_MODULE(mod, mode, argFunc) {#mod, mod##_irx, &size_##mod##_irx, 0, NULL, argFunc, mode}
+#define INT_MODULE(mod, mode) {#mod, mod##_irx, &size_##mod##_irx, mode}
 
 // Embedded IOP modules
 IRX_DEFINE(iomanX);
@@ -54,75 +54,58 @@ IRX_DEFINE(udpfs_ioman);
 IRX_DEFINE(ps2hdd_bdm);
 IRX_DEFINE(ps2fs);
 
-// Function used to initialize module arguments.
-// Must set argLength and return non-null pointer to a argument string if successful.
-// Returned pointer must point to dynamically allocated memory
-typedef char *(*moduleArgFunc)(uint32_t *argLength);
-
 typedef struct ModuleListEntry {
-  char *name;                     // Module name
-  unsigned char *irx;             // Pointer to IRX module
-  uint32_t *size;                 // IRX size. Uses pointer to avoid compilation issues with internal modules
-  uint32_t argLength;             // Total length of argument string
-  char *argStr;                   // Module arguments
-  moduleArgFunc argumentFunction; // Function used to initialize module arguments
-  ModeType mode;                  // Used to ignore modules not required for target mode
+  const char *name;
+  unsigned char *irx;
+  const uint32_t *size;
+  ModeType mode;
 } ModuleListEntry;
 
-// Initializes ministack arguments
-char *initMinistackArguments(uint32_t *argLength);
-// Initializes PS2HDD arguments
-char *initPS2HDDArguments(uint32_t *argLength);
-// Initializes PS2FS arguments
-char *initPS2FSArguments(uint32_t *argLength);
-
-// List of modules to load
-static ModuleListEntry moduleList[] = {
+static const ModuleListEntry moduleList[] = {
     //
     // Base modules
     //
-    INT_MODULE(iomanX, MODE_ALL, NULL),
-    INT_MODULE(fileXio, MODE_ALL, NULL),
-    INT_MODULE(poweroff, MODE_ALL, NULL),
-    INT_MODULE(sio2man, MODE_ALL, NULL),
-    INT_MODULE(mcman, MODE_ALL, NULL),
-    INT_MODULE(mcserv, MODE_ALL, NULL),
-    INT_MODULE(freepad, MODE_ALL, NULL),
-    INT_MODULE(mmceman, MODE_ALL, NULL), // MMCE driver
+    INT_MODULE(iomanX, MODE_ALL),
+    INT_MODULE(fileXio, MODE_ALL),
+    INT_MODULE(poweroff, MODE_ALL),
+    INT_MODULE(sio2man, MODE_ALL),
+    INT_MODULE(mcman, MODE_ALL),
+    INT_MODULE(mcserv, MODE_ALL),
+    INT_MODULE(freepad, MODE_ALL),
+    INT_MODULE(mmceman, MODE_ALL), // MMCE driver
     //
     // Backend modules
     //
     // DEV9
-    INT_MODULE(ps2dev9, MODE_UDPFS | MODE_ATA | MODE_HDL, NULL),
+    INT_MODULE(ps2dev9, MODE_UDPFS | MODE_ATA | MODE_HDL),
     // BDM
-    INT_MODULE(bdm, MODE_BDM, NULL),
+    INT_MODULE(bdm, MODE_BDM),
     // FAT/exFAT
-    INT_MODULE(bdmfs_fatfs, MODE_BDM, NULL),
+    INT_MODULE(bdmfs_fatfs, MODE_BDM),
     // UDPFS
-    INT_MODULE(smap, MODE_UDPFS, NULL),
-    INT_MODULE(ministack, MODE_UDPFS, &initMinistackArguments),
-    INT_MODULE(udpfs_ioman, MODE_UDPFS, NULL),
+    INT_MODULE(smap, MODE_UDPFS),
+    INT_MODULE(ministack, MODE_UDPFS),
+    INT_MODULE(udpfs_ioman, MODE_UDPFS),
     // ATA
-    INT_MODULE(ata_bd, MODE_ATA | MODE_HDL, NULL),
+    INT_MODULE(ata_bd, MODE_ATA | MODE_HDL),
     // USBD
-    INT_MODULE(usbd_mini, MODE_USB, NULL),
+    INT_MODULE(usbd_mini, MODE_USB),
     // USB Mass Storage
-    INT_MODULE(usbmass_bd_mini, MODE_USB, NULL),
+    INT_MODULE(usbmass_bd_mini, MODE_USB),
     // MX4SIO
-    INT_MODULE(mx4sio_bd_mini, MODE_MX4SIO, NULL),
+    INT_MODULE(mx4sio_bd_mini, MODE_MX4SIO),
     // iLink
-    INT_MODULE(iLinkman, MODE_ILINK, NULL),
+    INT_MODULE(iLinkman, MODE_ILINK),
     // iLink Mass Storage
-    INT_MODULE(IEEE1394_bd_mini, MODE_ILINK, NULL),
+    INT_MODULE(IEEE1394_bd_mini, MODE_ILINK),
     // PS2HDD driver
-    INT_MODULE(ps2hdd_bdm, MODE_HDL, &initPS2HDDArguments),
+    INT_MODULE(ps2hdd_bdm, MODE_HDL),
     // PFS driver
-    INT_MODULE(ps2fs, MODE_HDL, &initPS2FSArguments),
+    INT_MODULE(ps2fs, MODE_HDL),
 };
 #define MODULE_COUNT sizeof(moduleList) / sizeof(ModuleListEntry)
 
-// Loads module, executing argument function if it's present
-int loadModule(ModuleListEntry *mod);
+static int loadModule(const ModuleListEntry *mod);
 
 uint32_t loadedModules = 0;
 uint8_t isWarmReboot = 0;
@@ -259,9 +242,6 @@ int initModules(ModeType modeType) {
       if (!strcmp(moduleList[i].name, "fileXio"))
         fileXioInit();
     }
-    // Clean up arguments
-    if (moduleList[i].argStr != NULL)
-      free(moduleList[i].argStr);
   }
 
   LAUNCHER_OPTIONS.mode |= modeType;
@@ -269,19 +249,30 @@ int initModules(ModeType modeType) {
   return 0;
 }
 
-// Loads module, executing argument function if it's present
-int loadModule(ModuleListEntry *mod) {
-  int ret, iopret = 0;
+static int loadModule(const ModuleListEntry *mod) {
+  // Descriptor (-o) and buffer (-n) limits. Each IRX argument ends in NUL.
+  static const char hddArgs[] = "-o\0" "4\0"  "-n\0" "20";
+  static const char pfsArgs[] = "-o\0" "10\0" "-n\0" "40";
+  char ipArg[sizeof("ip=") - 1 + sizeof(LAUNCHER_OPTIONS.udpfsIp)] = {0};
+  const char *args = NULL;
+  int argLength = 0;
 
-
-  // If module has an arugment function, execute it
-  if (mod->argumentFunction != NULL) {
-    mod->argStr = mod->argumentFunction(&mod->argLength);
-    if (mod->argStr == NULL)
+  if (mod->irx == ps2hdd_bdm_irx) {
+    args = hddArgs;
+    argLength = sizeof(hddArgs);
+  } else if (mod->irx == ps2fs_irx) {
+    args = pfsArgs;
+    argLength = sizeof(pfsArgs);
+  } else if (mod->irx == ministack_irx) {
+    if (!LAUNCHER_OPTIONS.udpfsIp[0] && parseIPConfig() <= 0)
       return -EINVAL;
+    snprintf(ipArg, sizeof(ipArg), "ip=%s", LAUNCHER_OPTIONS.udpfsIp);
+    args = ipArg;
+    argLength = sizeof(ipArg);
   }
 
-  ret = SifExecModuleBuffer(mod->irx, *mod->size, mod->argLength, mod->argStr, &iopret);
+  int iopret = 0;
+  int ret = SifExecModuleBuffer(mod->irx, *mod->size, argLength, args, &iopret);
   if (ret >= 0)
     ret = 0;
   if (iopret == 1)
@@ -307,11 +298,8 @@ int parseIPConfig() {
     }
   }
 
-  if ((ipconfigFd < 0) || count <= 0) {
-    if (LAUNCHER_OPTIONS.mode & MODE_UDPFS) {
-    }
+  if (ipconfigFd < 0 || count <= 0)
     return -ENOENT;
-  }
 
   ipAddr[count] = '\0';
   count = 0;
@@ -325,53 +313,4 @@ int parseIPConfig() {
   if (!ipAddr[0] || !storageValidIP(ipAddr)) return -EINVAL;
   strlcpy(LAUNCHER_OPTIONS.udpfsIp, ipAddr, sizeof(LAUNCHER_OPTIONS.udpfsIp));
   return strlen(LAUNCHER_OPTIONS.udpfsIp);
-}
-
-// Builds IP address argument for network modules
-char *initMinistackArguments(uint32_t *argLength) {
-  // If udpfs_ip was not set, try to get IP from IPCONFIG.DAT
-  if ((LAUNCHER_OPTIONS.udpfsIp[0] == '\0') && (parseIPConfig() <= 0)) {
-    return NULL;
-  }
-
-  char ipArg[19]; // 15 bytes for IP string + 3 bytes for 'ip='
-  *argLength = 19;
-  char *argStr = calloc(sizeof(char), 19);
-  if (!argStr) return NULL;
-  snprintf(argStr, sizeof(ipArg), "ip=%s", LAUNCHER_OPTIONS.udpfsIp);
-  return argStr;
-}
-
-// up to 4 descriptors, 20 buffers
-static char ps2hddArguments[] = "-o"
-                                "\0"
-                                "4"
-                                "\0"
-                                "-n"
-                                "\0"
-                                "20";
-// Sets arguments for PS2HDD modules
-char *initPS2HDDArguments(uint32_t *argLength) {
-  *argLength = sizeof(ps2hddArguments);
-
-  char *argStr = malloc(sizeof(ps2hddArguments));
-  memcpy(argStr, ps2hddArguments, sizeof(ps2hddArguments));
-  return argStr;
-}
-
-// up to 10 descriptors, 40 buffers
-char ps2fsArguments[] = "-o"
-                        "\0"
-                        "10"
-                        "\0"
-                        "-n"
-                        "\0"
-                        "40";
-// Sets arguments for PS2HDD modules
-char *initPS2FSArguments(uint32_t *argLength) {
-  *argLength = sizeof(ps2fsArguments);
-
-  char *argStr = malloc(sizeof(ps2fsArguments));
-  memcpy(argStr, ps2fsArguments, sizeof(ps2fsArguments));
-  return argStr;
 }

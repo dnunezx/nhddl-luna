@@ -22,6 +22,96 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#if defined(LUNA_ENABLE_PSXCORE) && defined(_EE)
+#define NEWLIB_PORT_AWARE
+#include <fileXio_rpc.h>
+#define VCD_DIRECTORY_STAMPS
+#endif
+
+typedef struct VcdCatalog VcdCatalog;
+#ifdef LUNA_ENABLE_PSXCORE
+#include "ps1_catalog.inc"
+#endif
+
+// EE readdir drops the size and timestamp which BDM already returned.
+// Read those entries directly on PS1-capable volumes only.
+typedef struct {
+  DIR *stream;
+#ifdef VCD_DIRECTORY_STAMPS
+  int fd;
+  iox_dirent_t row;
+#endif
+} IsoDirectory;
+
+static int openIsoDir(IsoDirectory *dir, const char *path, VcdCatalog *catalog) {
+#ifdef VCD_DIRECTORY_STAMPS
+  if (catalog) {
+    // fileXioDopen copies into a fixed 512-byte RPC pathname.
+    if (strlen(path) >= 512) return -1;
+    dir->stream = NULL;
+    dir->fd = fileXioDopen(path);
+    return dir->fd < 0 ? -1 : 0;
+  }
+#else
+  (void)catalog;
+#endif
+  dir->stream = opendir(path);
+  return dir->stream ? 0 : -1;
+}
+
+static int closeIsoDir(IsoDirectory *dir) {
+#ifdef VCD_DIRECTORY_STAMPS
+  if (!dir->stream) return fileXioDclose(dir->fd);
+#endif
+  return closedir(dir->stream);
+}
+
+static int readIsoDir(IsoDirectory *dir, const char **name, int *type) {
+#ifdef VCD_DIRECTORY_STAMPS
+  if (!dir->stream) {
+    memset(&dir->row, 0, sizeof(dir->row));
+    int result = fileXioDread(dir->fd, &dir->row);
+    if (result <= 0) return result;
+    dir->row.name[sizeof(dir->row.name) - 1] = 0;
+    *name = dir->row.name;
+    *type = FIO_S_ISDIR(dir->row.stat.mode) ? DT_DIR :
+            FIO_S_ISREG(dir->row.stat.mode) ? DT_REG : DT_UNKNOWN;
+    return 1;
+  }
+#endif
+  errno = 0;
+  struct dirent *entry = readdir(dir->stream);
+  if (!entry) return errno ? -1 : 0;
+  *name = entry->d_name;
+  *type = entry->d_type;
+  return 1;
+}
+
+#ifdef LUNA_ENABLE_PSXCORE
+static VcdStamp vcdStamp(const IsoDirectory *dir, const char *path) {
+  VcdStamp stamp = {0};
+#ifdef VCD_DIRECTORY_STAMPS
+  (void)path;
+  const iox_stat_t *st = &dir->row.stat;
+  const unsigned char *m = st->mtime;
+  unsigned year = m[6] | ((unsigned)m[7] << 8);
+  if (!FIO_S_ISREG(st->mode) || st->hisize || st->size > INT32_MAX ||
+      year < 1980 || year > 2107 || !m[5] || m[5] > 12 || !m[4] || m[4] > 31 ||
+      m[3] > 23 || m[2] > 59 || m[1] > 59) return stamp;
+  stamp.bytes = st->size;
+  memcpy(stamp.modified, m, sizeof(stamp.modified));
+#else
+  (void)dir;
+  struct stat st;
+  if (stat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+      st.st_size > INT32_MAX || st.st_mtime <= 0) return stamp;
+  stamp.bytes = st.st_size;
+  uint64_t modified = st.st_mtime;
+  memcpy(stamp.modified, &modified, sizeof(modified));
+#endif
+  return stamp;
+}
+#endif
 
 typedef struct {
   char titleID[12];
@@ -34,8 +124,8 @@ typedef struct TitleIDCache {
   CacheEntry *entries; // Pointer to cache entry array
 } TitleIDCache;
 
-int _findISO(DIR *directory, TargetList *result, struct DeviceMapEntry *device,
-             const char *path);
+static int _findISO(IsoDirectory *directory, TargetList *result, struct DeviceMapEntry *device,
+                    const char *path, VcdCatalog *catalog);
 int processTitleID(TargetList *result, struct DeviceMapEntry *device, int completeScan);
 
 int storeTitleIDCache(TargetList *list, struct DeviceMapEntry *device);
@@ -55,37 +145,48 @@ static int curRecursionLevel = 1;
 // Scans given storage device and appends valid launch candidates to TargetList
 // Keep usable games when a folder or image cannot be read.
 int findISO(TargetList *result, struct DeviceMapEntry *device) {
-  DIR *directory;
+  IsoDirectory directory;
 
   if (device->mode == MODE_NONE || device->mountpoint == NULL)
     return -ENODEV;
 
   curRecursionLevel = 1; // Reset recursion level
-  directory = opendir(device->mountpoint);
-  // Check if the directory can be opened
-  if (directory == NULL) {
+  VcdCatalog *catalog = NULL;
+#ifdef LUNA_ENABLE_PSXCORE
+  VcdCatalog vcds = {0};
+  if (!device->replay && ps1Volume(device)) catalog = &vcds;
+#endif
+  if (openIsoDir(&directory, device->mountpoint, catalog)) {
     uiSplashError("ERROR: Can't open %s\n", device->mountpoint);
     return -EIO;
   }
 
-  int scanResult = _findISO(directory, result, device, device->mountpoint);
+  int scanResult = _findISO(&directory, result, device, device->mountpoint, catalog);
   // PS2SDK can return the closed descriptor on success; only negatives fail.
-  if (closedir(directory) < 0 && !scanResult)
+  if (closeIsoDir(&directory) < 0 && !scanResult)
     scanResult = TITLE_SCAN_PARTIAL;
-  if (scanResult < 0)
-    return scanResult;
-
-  if (result->total == 0) {
-    return scanResult ? scanResult : -ENOENT;
-  }
-
-  // Get title IDs for each found title
-  int metadataResult = processTitleID(result, device, scanResult == 0);
-  if (metadataResult < 0) return metadataResult;
-  if (metadataResult == TITLE_SCAN_PARTIAL) scanResult = TITLE_SCAN_PARTIAL;
+  int metadataResult = 0;
 #ifdef LUNA_ENABLE_PSXCORE
-  metadataResult = lunaPsxGroupTargets(result, scanResult == 0);
-  if (metadataResult) return metadataResult;
+  if (catalog && scanResult >= 0) {
+    metadataResult = resolveVcdCatalog(&vcds, result, device);
+    if (metadataResult) scanResult = metadataResult;
+  }
+#endif
+  if (scanResult >= 0 && result->total) {
+    metadataResult = processTitleID(result, device, scanResult == 0);
+    if (metadataResult) scanResult = metadataResult;
+  }
+#ifdef LUNA_ENABLE_PSXCORE
+  if (vcds.dirty && !scanResult) storeVcdCatalog(&vcds, device->mountpoint);
+  free(vcds.items);
+#endif
+  if (scanResult < 0) return scanResult;
+  if (!result->total) return scanResult ? scanResult : -ENOENT;
+#ifdef LUNA_ENABLE_PSXCORE
+  if (catalog) {
+    metadataResult = lunaPsxGroupTargets(result, scanResult == 0);
+    if (metadataResult) return metadataResult;
+  }
 #endif
 
   if (result->first == NULL) {
@@ -96,14 +197,10 @@ int findISO(TargetList *result, struct DeviceMapEntry *device) {
 }
 
 // Searches rootpath and adds discovered ISOs to TargetList
-int _findISO(DIR *directory, TargetList *result, struct DeviceMapEntry *device,
-             const char *path) {
-  if (directory == NULL)
-    return -EIO;
-
+static int _findISO(IsoDirectory *directory, TargetList *result, struct DeviceMapEntry *device,
+                    const char *path, VcdCatalog *catalog) {
   // Read directory entries
-  struct dirent *entry;
-  char *fileext;
+  const char *name, *fileext;
   char titlePath[PATH_MAX + 1];
   int cwdLen = snprintf(titlePath, sizeof(titlePath), "%s", path);
   if (cwdLen <= 0 || (size_t)cwdLen >= sizeof(titlePath))
@@ -120,29 +217,28 @@ int _findISO(DIR *directory, TargetList *result, struct DeviceMapEntry *device,
 
   int scanResult = 0;
   while (1) {
-    errno = 0;
-    entry = readdir(directory);
-    if (!entry) {
-      if (errno) scanResult = TITLE_SCAN_PARTIAL;
+    int type;
+    int status = readIsoDir(directory, &name, &type);
+    if (status <= 0) {
+      if (status < 0) scanResult = TITLE_SCAN_PARTIAL;
       break;
     }
     // Reset titlePath by ending string on base path
     titlePath[cwdLen] = '\0';
-    if (strlen(entry->d_name) > sizeof(titlePath)-1-(size_t)cwdLen) {
+    if (strlen(name) > sizeof(titlePath)-1-(size_t)cwdLen) {
       scanResult = TITLE_SCAN_PARTIAL;
       continue;
     }
 
     // Ignore .files and directories
-    if (entry->d_name[0] == '.' ||
-        (atRoot && !strcasecmp(entry->d_name, BASE_CONFIG_PATH + 1)))
+    if (name[0] == '.' ||
+        (atRoot && !strcasecmp(name, BASE_CONFIG_PATH + 1)))
       continue;
 
     // Some network/removable drivers do not provide d_type.
-    int type = entry->d_type;
     if (type == DT_UNKNOWN) {
       struct stat info;
-      snprintf(titlePath + cwdLen, sizeof(titlePath) - cwdLen, "%s", entry->d_name);
+      snprintf(titlePath + cwdLen, sizeof(titlePath) - cwdLen, "%s", name);
       if (stat(titlePath, &info) < 0) { scanResult = TITLE_SCAN_PARTIAL; continue; }
       type = S_ISDIR(info.st_mode) ? DT_DIR : DT_REG;
       titlePath[cwdLen] = '\0';
@@ -154,24 +250,24 @@ int _findISO(DIR *directory, TargetList *result, struct DeviceMapEntry *device,
         continue;
 
       // Ignore special and invalid directories (non-ASCII paths seem to return '?' and cause crashes when used with opendir)
-      if ((entry->d_name[0] == '$') || (entry->d_name[0] == '?'))
+      if ((name[0] == '$') || (name[0] == '?'))
         continue;
 
       for (int i = 0; i < sizeof(ignoredDirs) / sizeof(char *); i++) {
-        if (!strcmp(ignoredDirs[i], entry->d_name))
+        if (!strcmp(ignoredDirs[i], name))
           goto next;
       }
 
       // Recurse using full paths, independently of the launcher's working directory.
-      strcat(titlePath, entry->d_name);
-      DIR *d = opendir(titlePath);
-      if (d == NULL) {
+      strcat(titlePath, name);
+      IsoDirectory d;
+      if (openIsoDir(&d, titlePath, catalog)) {
         scanResult = TITLE_SCAN_PARTIAL;
         continue;
       }
       // Process inner directory recursively
-      int childResult = _findISO(d, result, device, titlePath);
-      if (closedir(d) < 0 && childResult >= 0)
+      int childResult = _findISO(&d, result, device, titlePath, catalog);
+      if (closeIsoDir(&d) < 0 && childResult >= 0)
         childResult = TITLE_SCAN_PARTIAL;
       if (childResult == -ENOMEM) {
         scanResult = childResult;
@@ -182,18 +278,17 @@ int _findISO(DIR *directory, TargetList *result, struct DeviceMapEntry *device,
     next:
       break;
     default:
-      fileext = strrchr(entry->d_name, '.');
+      fileext = strrchr(name, '.');
       int isPs1Image = 0;
       int isPlaylist = 0;
 #ifdef LUNA_ENABLE_PSXCORE
-      int ps1Device = (device->mode == MODE_ATA && device->index == 0) ||
-                      (device->mode == MODE_USB && device->index <= 1);
-      isPs1Image = ps1Device && (np_vcd_filename(entry->d_name) || np_cue_filename(entry->d_name));
-      isPlaylist = ps1Device && lunaPsxPlaylistFilename(entry->d_name);
+      int isVcd = catalog && np_vcd_filename(name);
+      isPs1Image = isVcd || (catalog && np_cue_filename(name));
+      isPlaylist = catalog && lunaPsxPlaylistFilename(name);
 #endif
       if (isPs1Image || isPlaylist || (fileext && !strcasecmp(fileext, ".iso"))) {
         // Generate full path
-        strcat(titlePath, entry->d_name);
+        strcat(titlePath, name);
 
         // Initialize target
         Target *title = calloc(sizeof(Target), 1);
@@ -206,15 +301,18 @@ int _findISO(DIR *directory, TargetList *result, struct DeviceMapEntry *device,
         if (isPlaylist) title->discs = calloc(1, sizeof(*title->discs));
 
         // Get file name without the extension
-        int nameLength = (int)(fileext - entry->d_name);
+        int nameLength = (int)(fileext - name);
         title->name = calloc(sizeof(char), nameLength + 1);
         if (!title->fullPath || !title->name || (isPlaylist && !title->discs)) {
           free(title->fullPath); free(title->name); free(title->discs); free(title);
           scanResult = -ENOMEM; goto done;
         }
-        strncpy(title->name, entry->d_name, nameLength);
+        strncpy(title->name, name, nameLength);
 
         appendTarget(result, title);
+#ifdef LUNA_ENABLE_PSXCORE
+        if (isVcd) rememberVcd(catalog, title, vcdStamp(directory, titlePath));
+#endif
       }
     }
   }
@@ -244,12 +342,10 @@ int processTitleID(TargetList *result, struct DeviceMapEntry *device, int comple
       cache = NULL;
     }
   }
-  int isCacheUpdateNeeded = cache && cache->total != ps2Count;
-
   // For every entry in target list, try to get title ID from cache
   // If cache doesn't have title ID for the path,
   // get it from ISO
-  int cacheMisses = 0, scanResult = 0;
+  int cacheHits = 0, newIds = 0, scanResult = 0;
   Target *curTarget = result->first;
   while (curTarget != NULL) {
     // Ignore targets not belonging to the current device
@@ -259,7 +355,7 @@ int processTitleID(TargetList *result, struct DeviceMapEntry *device, int comple
     }
 #ifdef LUNA_ENABLE_PSXCORE
     if (curTarget->platform == TARGET_PS1) {
-      if (curTarget->discs) { curTarget=curTarget->next; continue; }
+      if (curTarget->discs || curTarget->id) { curTarget=curTarget->next; continue; }
       char id[12];
       const char *error = lunaPsxDiscInfo(curTarget->fullPath,id);
       if (error && !strcmp(error, "disc-memory")) { freeTitleCache(cache); return -ENOMEM; }
@@ -279,10 +375,10 @@ int processTitleID(TargetList *result, struct DeviceMapEntry *device, int comple
     char *titleID = cache ? getCachedTitleID(curTarget->fullPath, cache) : NULL;
 
     if (titleID != NULL) {
+      cacheHits++;
       curTarget->id = strdup(titleID);
       if (!curTarget->id) { freeTitleCache(cache); return -ENOMEM; }
     } else { // Get title ID from ISO
-      cacheMisses++;
       curTarget->id = getTitleID(curTarget->fullPath);
       if (curTarget->id == NULL) {
         // A bad image must not hide other readable games on the device.
@@ -295,14 +391,16 @@ int processTitleID(TargetList *result, struct DeviceMapEntry *device, int comple
         curTarget = freeTarget(result, curTarget);
         continue;
       }
+      newIds++;
     }
 
     curTarget = curTarget->next;
   }
+  // An invalid ISO must be retried, but contributes no cache entry. Only
+  // successful discoveries or removed entries change a complete cache.
+  int changed = newIds || (cache && cacheHits != cache->total);
   freeTitleCache(cache);
-
-  // Never replace a complete cache with an incomplete scan.
-  if (completeScan && !scanResult && ((cacheMisses > 0) || isCacheUpdateNeeded)) {
+  if (completeScan && !scanResult && changed) {
     (void)storeTitleIDCache(result, device);
   }
   return scanResult;

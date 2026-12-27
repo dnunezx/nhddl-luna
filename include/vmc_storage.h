@@ -8,6 +8,8 @@ typedef struct { uint32_t bytes; } LunaVmcInfo;
 typedef void (*LunaVmcProgress)(unsigned percent);
 /* Files remain local to the frontend. No runtime or core patching. */
 const char *lunaVmcInspect(const char *path, int platform, LunaVmcInfo *info);
+/* A replacement may be pending even when the main card name is absent. */
+const char *lunaVmcCheckReplacement(const char *path);
 const char *lunaVmcReady(const char *path, int platform);
 const char *lunaVmcCopy(const char *source, const char *destination, int platform, LunaVmcProgress progress);
 const char *lunaVmcBackup(const char *path, int platform, char out[LUNA_VMC_PATH], LunaVmcProgress progress);
@@ -25,5 +27,7 @@ const char *lunaVmcPublishDraft(const char *path, const char *draft, int platfor
 const char *lunaVmcRecover(const char *path, const char *suffix, int platform, LunaVmcProgress progress);
 const char *lunaVmcCreate(const char *path, int platform, LunaVmcProgress progress);
 const char *lunaVmcEnsure(const char *path, int platform, LunaVmcProgress progress);
-extern const char *const lunaVmcRecoverySuffixes[9];
+// The single-card candidates precede the PS1-specific entries, starting at .prev.
+enum { LUNA_VMC_PREV = 4, LUNA_VMC_SUFFIX_COUNT = 9 };
+extern const char *const lunaVmcRecoverySuffixes[LUNA_VMC_SUFFIX_COUNT];
 #endif

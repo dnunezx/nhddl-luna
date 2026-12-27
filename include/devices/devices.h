@@ -24,6 +24,8 @@ struct DeviceMapEntry {
   struct DeviceMapEntry *metadev; // If set, cover art and options will be loaded from metadata device instead of this device. Set during initialization
   ModeType mode;                  // Device driver
   uint8_t index;                  // BDM internal device driver number, must be used for passing paths to Neutrino
+  uint8_t rescan;                 // Explicit refresh: re-identify VCDs even if their timestamps match.
+  uint8_t replay;                 // PS2-only ROCKET lookup, never used for a displayed library.
 };
 
 // Contains all available devices.

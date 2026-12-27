@@ -34,23 +34,42 @@ static inline void ps2MenuProject(float x, float y, float z,
   *sy = height * 0.5f - y * 512.0f * height / (480.0f * z);
 }
 
-// 0x2261B8: Rz(tilt) Ry(spin) Rz(pi) Ry(minutes*1100)
-// Rx((index+21)*seconds) Translate(0,radius,0). The final Ry(8192)
-// rotates the sprite basis and does not move the translated point.
-static inline void ps2MenuOrbWorld(int index, uint64_t clockMs, float radius,
-                                   uint32_t tilt, uint32_t spin,
-                                   float *x, float *y, float *z) {
+typedef struct {
+  uint32_t seconds;
+  float tumbleSin, tumbleCos, tiltSin, tiltCos;
+} Ps2MenuOrbRotation;
+
+static inline Ps2MenuOrbRotation ps2MenuOrbRotation(uint64_t clockMs,
+                                                    uint32_t tilt, uint32_t spin) {
   const uint32_t seconds = (uint32_t)(((clockMs % 60000U) << 16) / 60000U);
   const uint32_t minutes = (uint32_t)((clockMs % 3600000U) *
                                       1100U * 65536U / 3600000U);
-  const uint32_t phase = seconds * (uint32_t)(index + 21);
   const uint32_t tumble = spin - minutes;
-  const float side = ps2MenuSin(phase) * ps2MenuSin(tumble) * radius;
-  const float forward = ps2MenuSin(phase) * ps2MenuCos(tumble) * radius;
+  return (Ps2MenuOrbRotation){seconds, ps2MenuSin(tumble), ps2MenuCos(tumble),
+                              ps2MenuSin(tilt), ps2MenuCos(tilt)};
+}
+
+// 0x2261B8: Rz(tilt) Ry(spin) Rz(pi) Ry(minutes*1100)
+// Rx((index+21)*seconds) Translate(0,radius,0). The final Ry(8192)
+// rotates the sprite basis and does not move the translated point.
+static inline void ps2MenuOrbPosition(const Ps2MenuOrbRotation *rotation,
+                                      int index, float radius,
+                                      float *x, float *y, float *z) {
+  const uint32_t phase = rotation->seconds * (uint32_t)(index + 21);
+  const float sine = ps2MenuSin(phase);
+  const float side = sine * rotation->tumbleSin * radius;
+  const float forward = sine * rotation->tumbleCos * radius;
   const float up = -ps2MenuCos(phase) * radius;
-  *x = side * ps2MenuCos(tilt) - up * ps2MenuSin(tilt);
-  *y = side * ps2MenuSin(tilt) + up * ps2MenuCos(tilt);
+  *x = side * rotation->tiltCos - up * rotation->tiltSin;
+  *y = side * rotation->tiltSin + up * rotation->tiltCos;
   *z = forward;
+}
+
+static inline void ps2MenuOrbWorld(int index, uint64_t clockMs, float radius,
+                                   uint32_t tilt, uint32_t spin,
+                                   float *x, float *y, float *z) {
+  const Ps2MenuOrbRotation rotation = ps2MenuOrbRotation(clockMs, tilt, spin);
+  ps2MenuOrbPosition(&rotation, index, radius, x, y, z);
 }
 
 #endif

@@ -83,11 +83,11 @@ static uint32_t systemConfigFrame;
 static float systemConfigRadius;
 static int16_t systemConfigTilt, systemConfigSpin;
 
+enum { ORIGINAL_TRAIL_SEGMENTS = 43, ORIGINAL_TRAIL_STEP_MS = 50 };
 typedef struct {
-  uint64_t clockMs;
   uint32_t elapsedMs;
   float radius;
-  int16_t tilt, spin;
+  Ps2MenuOrbRotation rotation[ORIGINAL_TRAIL_SEGMENTS + 1];
 } SystemConfigOrbScene;
 static uint32_t orbSelectionEvents[ORB_SELECTION_EVENT_COUNT];
 static uint32_t orbLastSelectionEventMs;
@@ -1690,17 +1690,24 @@ static void drawOriginalOrbSprite(float x, float y, float size, int z,
                    z, coreRed, coreGreen, coreBlue, coreAlpha);
 }
 
+static void systemConfigOrbRotations(SystemConfigOrbScene *scene, uint64_t clockMs) {
+  // All seven lights sample the same ring at the same 44 instants.
+  for (int segment = 0; segment <= ORIGINAL_TRAIL_SEGMENTS; segment++) {
+    uint32_t age = (uint32_t)segment * ORIGINAL_TRAIL_STEP_MS;
+    if (age > scene->elapsedMs) age = scene->elapsedMs;
+    const uint32_t spin = (uint16_t)systemConfigSpin -
+                           (uint32_t)((uint64_t)age * 65536U / 60000U);
+    const uint32_t tilt = (uint16_t)systemConfigTilt -
+                           (uint32_t)((uint64_t)age * 65536U / 43200000U);
+    scene->rotation[segment] = ps2MenuOrbRotation(clockMs - age, tilt, spin);
+  }
+}
+
 static void systemConfigOrbPoint(const SystemConfigOrbScene *scene,
-                                 int index, uint32_t age,
+                                 int index, int segment,
                                  float *x, float *y, float *depth) {
-  if (age > scene->elapsedMs) age = scene->elapsedMs;
-  const uint64_t clockMs = scene->clockMs - age;
-  const uint32_t spin = (uint16_t)scene->spin -
-                         (uint32_t)((uint64_t)age * 65536U / 60000U);
-  const uint32_t tilt = (uint16_t)scene->tilt -
-                         (uint32_t)((uint64_t)age * 65536U / 43200000U);
   float wx, wy, wz;
-  ps2MenuOrbWorld(index, clockMs, scene->radius, tilt, spin, &wx, &wy, &wz);
+  ps2MenuOrbPosition(&scene->rotation[segment], index, scene->radius, &wx, &wy, &wz);
   ps2MenuCamera(&wx, &wy, &wz, 0);
   ps2MenuProject(wx, wy, wz, gsGlobal->Width, gsGlobal->Height, x, y);
   // The shared sprite renderer's size becomes exactly 103 / camera Z.
@@ -1734,18 +1741,19 @@ static void drawOriginalOrbs(int centerX, int centerY, int radiusX,
       originalOrbPoint(i, now, centerX, centerY, radiusX, radiusY,
                        &headX, &headY, &headDepth);
     float newerX = headX, newerY = headY;
-    for (int segment = 1; segment <= 43; segment++) {
-      const uint32_t age = (uint32_t)segment * 50U;
-      const uint32_t sampleNow = age < elapsed ? now - age :
-                                  originalClockAnchorMs;
+    for (int segment = 1; segment <= ORIGINAL_TRAIL_SEGMENTS; segment++) {
       float olderX, olderY, olderDepth;
       if (scene)
-        systemConfigOrbPoint(scene, i, age, &olderX, &olderY, &olderDepth);
-      else
+        systemConfigOrbPoint(scene, i, segment, &olderX, &olderY, &olderDepth);
+      else {
+        const uint32_t age = (uint32_t)segment * ORIGINAL_TRAIL_STEP_MS;
+        const uint32_t sampleNow = age < elapsed ? now - age : originalClockAnchorMs;
         originalOrbPoint(i, sampleNow, centerX, centerY, radiusX, radiusY,
                          &olderX, &olderY, &olderDepth);
-      const float oldFade = segment < 43 ? 1.0f - segment / 43.0f : 0.0f;
-      const float newFade = 1.0f - (segment - 1) / 43.0f;
+      }
+      const float oldFade = segment < ORIGINAL_TRAIL_SEGMENTS ?
+                            1.0f - segment / (float)ORIGINAL_TRAIL_SEGMENTS : 0.0f;
+      const float newFade = 1.0f - (segment - 1) / (float)ORIGINAL_TRAIL_SEGMENTS;
       const int oldRed = (int)(tailRed * oldFade * oldFade * oldFade * oldFade);
       const int oldGreen = (int)(tailGreen * oldFade * oldFade);
       const int oldBlue = (int)(tailBlue * oldFade);
@@ -2086,8 +2094,10 @@ void drawAmbientOrbsSystemConfig(uint64_t clockMs, uint32_t now,
                                  (int16_t)(spinTarget - systemConfigSpin) * 0.1f);
   }
   systemConfigFrame = frame;
-  const SystemConfigOrbScene scene = {
-      clockMs, elapsedMs, systemConfigRadius, systemConfigTilt, systemConfigSpin};
+  SystemConfigOrbScene scene;
+  scene.elapsedMs = elapsedMs;
+  scene.radius = systemConfigRadius;
+  systemConfigOrbRotations(&scene, clockMs);
   const int oldBackgroundColors = orbBackgroundColorsActive;
   orbBackgroundColorsActive = 0;
   drawOriginalOrbs(0, 0, 0, 0, now, trailZ, 1, &scene);

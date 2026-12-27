@@ -27,20 +27,9 @@ static int cubePanelGlassDraw(int left, int top, int right, int bottom,
   }
   if (!activeCubeMenu && (!cubePanelGlassActive || theme != cubeQuickGlassTheme)) {
     uiCubePanelGlassClose();
-    cubeMaterialInit();
+    cubeMaterialInit(theme);
     cubePanelGlassActive = 1;
     cubeQuickGlassTheme = theme;
-    // Standalone panels use the UI palette. Nested sheets borrow the hub's
-    // neutral maps without changing its material pixels or texture ownership.
-    if (theme != GLASS_COLOR_ORIGINAL) {
-      for (int map = 0; map < 4; map++) {
-        for (int pixel = 0; pixel < 4096; pixel++) {
-          const u32 rgba = cubeIcePixels[map][pixel];
-          cubeIcePixels[map][pixel] = (u32)glassPresetColor(
-              rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255, rgba >> 24);
-        }
-      }
-    }
   }
   // A background change may have recreated the scratch pages since init.
   cubeWorkReady = uiBorrowBackgroundWorkPages(cubeWork);

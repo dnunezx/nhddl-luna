@@ -203,16 +203,9 @@ static UILibraryView cycleStartupView(UILibraryView view,uint32_t enabled,int di
 }
 static const char *appearanceHubDescription(void *context,int row) {
   AppearanceEditor *s=context;
-  if(s->message)return s->message;
-  static const char *const descriptions[AP_CATEGORY_COUNT]={
-    [AP_THEMES]="Match the wallpaper, glass, ring, orbs and menu cubes.",
-    [AP_BACKGROUND]="Preview the background used throughout LUNA.",
-    [AP_INTERFACE]="Choose the glass style, font and menu accents.",
-    [AP_CUBES]="Customize the color, finish, glow, and motion of menu cubes.",
-    [AP_START]="Customize the Start menu ring and orb colors.",
-    [AP_VIEWS]="Choose library views and cover layouts.",
-    [AP_MOTION]="Customize animations and ambient sound."};
-  return descriptions[row];
+  (void)row;
+  // Keep the hub layout and allow errors to appear without category help.
+  return s->message?s->message:"";
 }
 static int appearanceRowCount(AppearanceEditor *s) {
   if(s->category==AP_MOTION)return s->animationEditor?AP_ANIM_ROWS:AP_MOTION_COUNT;
@@ -501,6 +494,7 @@ static const char *defaultsLabel(void *context,int row) {
 static const char *defaultsValue(void *context,int row) {
   DefaultsEditor *s=context;
   if(row==DEFAULT_STARTUP_VIEW)return lunaNavViewLabel(s->startupView);
+  if(row>DEFAULT_STARTUP_VIEW && storageConfigError())return "Unavailable";
 #ifdef LUNA_ENABLE_PSXCORE
   if(row==DEFAULT_PS1_CARDS)return uiPs1VmcSlot1SourceLabel(STORAGE_SETTINGS.ps1CardDefault);
 #endif
@@ -509,6 +503,7 @@ static const char *defaultsValue(void *context,int row) {
 }
 static const char *defaultsDescription(void *context,int row) {
   DefaultsEditor *s=context;
+  if(row>DEFAULT_STARTUP_VIEW && storageConfigError())return storageConfigProblem();
   if(s->error)return s->error;
   if(row==DEFAULT_STARTUP_VIEW)return "Choose the enabled library view LUNA opens at startup.";
 #ifdef LUNA_ENABLE_PSXCORE
@@ -534,6 +529,7 @@ static void defaultsAdjust(void *context,int row,int direction) {
     return;
   }
   if(row>DEFAULT_STARTUP_VIEW) {
+    if(storageConfigError())return;
     StorageSettings settings=STORAGE_SETTINGS;
 #ifdef LUNA_ENABLE_PSXCORE
     if(row==DEFAULT_PS1_CARDS)
@@ -545,7 +541,7 @@ static void defaultsAdjust(void *context,int row,int direction) {
       s->error=UI_PS2_VMC_SHARED_HELP;
       return;
     }
-    s->error=storageSave(&settings)?"Could not save global settings":NULL;
+    s->error=storageSaveCardDefaults(&settings)?"Could not save global settings":NULL;
     return;
   }
   int result=row==DEFAULT_CORE?saveGameCoreOpl(s->target,!s->core):savePS2LogoEnabled(s->target,!s->logo);

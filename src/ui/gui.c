@@ -1533,19 +1533,27 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
       Target *originalTarget = getTargetByIdx(allTitles, originalIndex);
       favoriteButtonHeld = 1;
       allFavoriteFlags[originalIndex] = !wasFavorite;
-      if (setFavoriteTarget(favoriteTitles, originalTarget, !wasFavorite) ||
-          saveFavoriteFlags(allTitles, allFavoriteFlags,
-                            (size_t)allTitles->total, originalTarget)) {
+      int saveResult = setFavoriteTarget(favoriteTitles, originalTarget, !wasFavorite);
+      if (!saveResult)
+        saveResult = saveFavoriteFlags(allTitles, allFavoriteFlags,
+                                       (size_t)allTitles->total, originalTarget);
+      if (saveResult < 0) {
         allFavoriteFlags[originalIndex] = wasFavorite;
         // Capacity is reserved at startup, so rollback cannot allocate or fail.
         setFavoriteTarget(favoriteTitles, originalTarget, wasFavorite);
-        quickMenuMessage = lunaText("Could not save favorites");
+        quickMenuMessage = saveResult == -EAGAIN ? lunaText("Favorites unverified. Check after restart.") :
+                                                  lunaText("Could not save favorites");
         quickMenuMessageUntil = uiNowMs() + 2500;
       } else {
-        if (rocketFavoritesQueue(favoriteTitles, 1)) {
+        int syncPending = rocketFavoritesQueue(favoriteTitles, 1);
+        if (saveResult == FAVORITES_STAGED)
+          quickMenuMessage = syncPending ? lunaText("Favorites in temporary file. ROCKET sync pending.") :
+                                           lunaText("Favorites saved to temporary file.");
+        else if (syncPending)
           quickMenuMessage = lunaText("Favorites saved. ROCKET sync pending.");
-          quickMenuMessageUntil = uiNowMs() + 2500;
-        }
+        else
+          quickMenuMessage = NULL;
+        if (quickMenuMessage) quickMenuMessageUntil = uiNowMs() + 2500;
         if (favoritesOnly) {
           filterTargetView(platformTitles, allTitles, libraryPlatformFilter, allFavoriteFlags);
           titles = platformTitles;
@@ -1859,6 +1867,28 @@ int uiLaunchPs1Cards(Target *target, const struct LunaPsxVmcSettings *selection,
 }
 #endif
 
+void uiGameLaunchError(const char *error) {
+  // Keep input and library resources alive so the user can correct selections.
+  int input;
+  do {
+    gsKit_TexManager_nextFrame(gsGlobal);
+    gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
+    drawSharedLibraryBackground(uiNowMs());
+    drawTextWindow(keepoutArea + 24, gsGlobal->Height / 3,
+                   gsGlobal->Width - keepoutArea - 24, 0, 0,
+                   ErrorTextColor, ALIGN_HCENTER, error);
+    drawPromptTextWindow(keepoutArea + 24, gsGlobal->Height - footerHeight - 30,
+                   gsGlobal->Width - keepoutArea - 24, 0, 0,
+                   FooterTextColor, ALIGN_HCENTER, lunaText("Press Triangle to return"));
+    gsKit_set_test(gsGlobal, GS_ZTEST_ON);
+    gsKit_queue_exec(gsGlobal);
+    gsKit_finish();
+    gsKit_sync_flip(gsGlobal);
+    input = readInput();
+  } while (!(input & PAD_TRIANGLE));
+  while (pollInput() & PAD_TRIANGLE) usleep(1000);
+}
+
 int uiLaunchTitleWithCheats(Target *target, ArgumentList *arguments,
                            const LunaCheatSettings *cheats) {
 #ifdef LUNA_ENABLE_PSXCORE
@@ -1866,8 +1896,12 @@ int uiLaunchTitleWithCheats(Target *target, ArgumentList *arguments,
 #endif
   int ownedArguments = arguments == NULL;
   if (ownedArguments) arguments = loadLaunchArgumentLists(target);
+  if (!arguments) {
+    uiGameLaunchError(lunaText("Cannot read game settings."));
+    return 0;
+  }
   char error[192], *payload = NULL;
-  int result = lunaCheatsPrepareForLaunch(target, cheats, arguments && arguments->cheatSettingsAbsent,
+  int result = lunaCheatsPrepareForLaunch(target, cheats, arguments->cheatSettingsAbsent,
                                          &payload, error, sizeof(error));
   if(!result) {
     const char *problem=uiVmcCheckPs2(target,arguments);
@@ -1878,24 +1912,7 @@ int uiLaunchTitleWithCheats(Target *target, ArgumentList *arguments,
     result = -1;
   }
   if (result) {
-    // Keep input and library resources alive so the user can correct selections.
-    int input;
-    do {
-      gsKit_TexManager_nextFrame(gsGlobal);
-      gsKit_set_test(gsGlobal, GS_ZTEST_OFF);
-      drawSharedLibraryBackground(uiNowMs());
-      drawTextWindow(keepoutArea + 24, gsGlobal->Height / 3,
-                     gsGlobal->Width - keepoutArea - 24, 0, 0,
-                     ErrorTextColor, ALIGN_HCENTER, error);
-      drawPromptTextWindow(keepoutArea + 24, gsGlobal->Height - footerHeight - 30,
-                     gsGlobal->Width - keepoutArea - 24, 0, 0,
-                     FooterTextColor, ALIGN_HCENTER, lunaText("Press Triangle to return"));
-      gsKit_set_test(gsGlobal, GS_ZTEST_ON);
-      gsKit_queue_exec(gsGlobal);
-      gsKit_finish();
-      gsKit_sync_flip(gsGlobal);
-      input = readInput();
-    } while (!(input & PAD_TRIANGLE));
+    uiGameLaunchError(error);
     free(payload);
     if (ownedArguments) freeArgumentList(arguments);
     return 0;

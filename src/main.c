@@ -24,6 +24,7 @@
 #include "ui/view_state.h"
 #include <ctype.h>
 #include <debug.h>
+#include <errno.h>
 #include <kernel.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,6 +85,44 @@ static Target *startupTarget(TargetList *titles) {
   return titles->first;
 }
 
+// A successful RePlay replaces LUNA. Every return to the library discards
+// the PS2-only candidates so normal startup can prepare both platforms.
+static int tryReplay(int *splashStopped) {
+  RocketQuickPlay replay;
+  if (quickPlayReadSelection(&replay)) return 0;
+  const char *problem = storageConfigProblem();
+  if (problem) {
+    uiSplashError("%s", lunaText(problem));
+    return 0;
+  }
+  TargetList *candidates = storageScanForReplay();
+  if (!candidates) return 0;
+  Target *target = quickPlayFindTarget(candidates, &replay);
+  ArgumentList *arguments = target ? loadLaunchArgumentLists(target) : NULL;
+  int result = 0;
+  if (target && !arguments) {
+    uiSplashError("%s", lunaText("Cannot read game settings."));
+  } else if (arguments && STORAGE_SETTINGS.mmceMode == MMCE_SHARED) {
+    stopUISplashThread();
+    *splashStopped = 1;
+    initPad();
+    result = uiLaunchTitleWithCheats(target, arguments, NULL);
+    if (result >= 0) closePad(); // A failed handoff already closed the pad.
+  } else if (arguments) {
+    problem = uiVmcCheckPs2(target, arguments);
+    if (problem) {
+      uiSplashError("%s", lunaText(problem));
+    } else {
+      stopUISplashThread();
+      *splashStopped = 1;
+      launchTitle(target, arguments);
+    }
+  }
+  if (arguments) freeArgumentList(arguments);
+  freeTargetList(candidates);
+  return result;
+}
+
 int main(int argc, char *argv[]) {
   const char *favoriteSelection = NULL;
   int replayBoot = 0;
@@ -102,7 +141,13 @@ int main(int argc, char *argv[]) {
   if (LAUNCHER_OPTIONS.image && ((LAUNCHER_OPTIONS.mode != MODE_NONE) && !(LAUNCHER_OPTIONS.mode & MODE_HDL))) {
     res = forwardBoot();
     init_scr();
-    logString("\n\nERROR: Failed to forward to Neutrino: %d\n", res);
+    const char *problem = storageConfigProblem();
+    if (problem)
+      logString("\n\n%s\n", problem);
+    else if (res == -EBADMSG)
+      logString("\n\nCannot read game settings.\n");
+    else
+      logString("\n\nERROR: Failed to forward to Neutrino: %d\n", res);
     goto fail;
   }
 
@@ -143,15 +188,11 @@ int main(int argc, char *argv[]) {
     lunaAnimationApply(&appearance.animations,uiNowMs());
   }
 
-  // Both ROCKET lookups walk the full linked list to reject ambiguous games.
-  // Alphabetical order and view indexes are only needed if we enter the UI.
-  int launchLookup = favoriteSelection != NULL || replayBoot;
-  titles = launchLookup ? storageScanForLaunch() : storageRefresh(NULL);
-  if (titles == NULL)
-    goto fail;
-
   int splashStopped = 0;
   if (favoriteSelection) {
+    // Favorites may name either platform. Keep this list for UI fallback.
+    titles = storageScanForLaunch();
+    if (!titles) goto fail;
     Target *target = rocketFindFavorite(titles, favoriteSelection);
     if (target) {
       stopUISplashThread();
@@ -160,28 +201,18 @@ int main(int argc, char *argv[]) {
       if (uiLaunchTitleWithCheats(target, NULL, NULL) < 0) goto fail;
       closePad();
     }
-  } else if (replayBoot) {
-    Target *target = quickPlayFindTarget(titles);
-    if (target) {
-      ArgumentList *arguments = loadLaunchArgumentLists(target);
-      if (arguments && STORAGE_SETTINGS.mmceMode == MMCE_SHARED) {
-        stopUISplashThread();
-        splashStopped = 1;
-        initPad();
-        if (uiLaunchTitleWithCheats(target, arguments, NULL) < 0) goto fail;
-        closePad();
-      } else if (arguments && !uiVmcCheckPs2(target, arguments)) {
-        stopUISplashThread();
-        splashStopped = 1;
-        launchTitle(target, arguments);
-      }
-      if (arguments) freeArgumentList(arguments);
+    if (sortTargetList(titles)) {
+      freeTargetList(titles);
+      goto fail;
     }
-  }
-
-  if (launchLookup && sortTargetList(titles)) {
-    freeTargetList(titles);
-    goto fail;
+  } else {
+    if (replayBoot && tryReplay(&splashStopped) < 0) goto fail;
+    // A cancelled handoff stopped the splash. The recovery scan needs its
+    // error display, but keep the original post-handoff library entry path.
+    if (splashStopped && startSplashScreen() < 0) goto fail;
+    titles = storageRefresh(NULL);
+    if (splashStopped) stopUISplashThread();
+    if (!titles) goto fail;
   }
 
   // Let the audio worker preempt long cover decodes in the UI thread.

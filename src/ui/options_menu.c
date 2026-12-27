@@ -432,18 +432,10 @@ static ArgumentList *copyOptionsArguments(const ArgumentList *source) {
   ArgumentList *copy = calloc(1, sizeof(*copy));
   if (!copy) return NULL;
   for (const Argument *arg = source->first; arg; arg = arg->next) {
-    Argument *item = calloc(1, sizeof(*item));
+    Argument *item = insertArgument(copy, arg->arg, arg->value);
     if (!item) { freeArgumentList(copy); return NULL; }
-    item->arg = arg->arg ? strdup(arg->arg) : NULL;
-    item->value = arg->value ? strdup(arg->value) : NULL;
-    if ((arg->arg && !item->arg) || (arg->value && !item->value)) {
-      free(item->arg); free(item->value); free(item);
-      freeArgumentList(copy);
-      return NULL;
-    }
     item->isDisabled = arg->isDisabled;
     item->isGlobal = arg->isGlobal;
-    appendArgument(copy, item);
   }
   return copy;
 }
@@ -565,19 +557,20 @@ int uiTitleOptionsLoop(Target *target, const LunaOptionsScene *scene) {
   int res = 0;
   OptionsMenuState state = {
       .target = target,
-      .logoSetting = loadPS2LogoEnabled(target),
-      .coreSetting = loadGameCoreOpl(target),
       .gameSection = GAME_HUB,
       .scene = scene};
 
   // Load arguments from config files
   state.titleArguments = target->platform == TARGET_PS1 ? calloc(1,sizeof(ArgumentList)) :
                                                         loadLaunchArgumentLists(state.target);
-  if (!state.titleArguments) return 0;
-  if (target->platform == TARGET_PS1 && getTitleLaunchArguments(state.titleArguments, target)) {
+  if (!state.titleArguments ||
+      (target->platform == TARGET_PS1 && getTitleLaunchArguments(state.titleArguments, target))) {
     freeArgumentList(state.titleArguments);
+    uiGameLaunchError(lunaText("Cannot read game settings."));
     return 0;
   }
+  state.logoSetting = state.titleArguments->defaultLogo;
+  state.coreSetting = state.titleArguments->defaultOpl;
   lunaGameOptionsRead(&state.gameOptions, state.titleArguments);
   if (target->platform != TARGET_PS1 && lunaCheatsLoadSettings(target, &state.cheats)) {
     state.cheatsChanged = 0; // An explicit cheat edit can repair the selection file.

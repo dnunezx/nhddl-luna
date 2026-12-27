@@ -7,6 +7,9 @@
 #include <stdint.h>
 
 int loadFavoriteFlags(TargetList *titles, uint8_t *flags, size_t flagCount);
+// Keep the edit on success or FAVORITES_STAGED. Roll back on error.
+// -EAGAIN means the saved list could not be verified.
+enum { FAVORITES_STAGED = 1 };
 int saveFavoriteFlags(TargetList *titles, const uint8_t *flags, size_t flagCount,
                       Target *selectedTitle);
 TargetList *buildFavoriteTargetList(TargetList *titles, const uint8_t *flags,

@@ -13,7 +13,10 @@
 #include <fileXio_rpc.h>
 #include <io_common.h>
 
-const char *const lunaVmcRecoverySuffixes[9] = {"", ".luna-new", ".luna-old", ".luna-recover", ".prev", ".bak", ".new", ".recover", ".recovery-old"};
+const char *const lunaVmcRecoverySuffixes[LUNA_VMC_SUFFIX_COUNT] = {
+  "", ".luna-new", ".luna-old", ".luna-recover",
+  ".prev", ".bak", ".new", ".recover", ".recovery-old"
+};
 static int statCard(const char *path, iox_stat_t *st) { return fileXioGetStat(path, st); }
 static int absentCard(const char *path, int result) {
   if (!strncmp(path, "mass", 4) && path[4] >= '0' && path[4] <= '9' && path[5] == ':')
@@ -67,19 +70,25 @@ const char *lunaVmcInspect(const char *path, int platform, LunaVmcInfo *info) {
   if (info) info->bytes = st.size;
   return NULL;
 }
-const char *lunaVmcReady(const char *path, int platform) {
+const char *lunaVmcCheckReplacement(const char *path) {
   char candidate[LUNA_VMC_PATH];
-  for (unsigned i=1; i<4; ++i) {
+  for (unsigned i=1; i<LUNA_VMC_PREV; ++i) {
     if (!cardPath(candidate, path, lunaVmcRecoverySuffixes[i])) return "The card path is too long.";
     if (!pathFree(candidate)) return "This card needs recovery before it can be used.";
   }
+  return NULL;
+}
+static const char *checkCardFiles(const char *path, int platform, int creating) {
+  const char *error = lunaVmcCheckReplacement(path);
+  if (error) return error;
   if (platform == LUNA_VMC_PS1) {
-    const char *suffix[]={".bak", ".new", ".recover", ".recovery-old"};
-    for (unsigned i=0;i<4;++i) {
-      if (!cardPath(candidate,path,suffix[i]) || !pathFree(candidate)) return "This PS1 card needs recovery.";
+    char candidate[LUNA_VMC_PATH];
+    for (unsigned i=LUNA_VMC_PREV+1; i<LUNA_VMC_SUFFIX_COUNT; ++i) {
+      if (!cardPath(candidate,path,lunaVmcRecoverySuffixes[i]) || !pathFree(candidate)) return "This PS1 card needs recovery.";
     }
-    if(!cardPath(candidate,path,".prev"))return "The card path is too long.";
-    if(!pathFree(candidate) && lunaVmcInspect(candidate,platform,NULL))return "The previous PS1 save needs recovery.";
+    // A valid .prev is normal beside a working card, never beside a new one.
+    if(!cardPath(candidate,path,lunaVmcRecoverySuffixes[LUNA_VMC_PREV]))return "The card path is too long.";
+    if(!pathFree(candidate) && (creating || lunaVmcInspect(candidate,platform,NULL)))return "The previous PS1 save needs recovery.";
     if(strlen(path)>=sizeof(candidate))return "The card path is too long.";
     snprintf(candidate,sizeof(candidate),"%s",path);
     char *slash=strrchr(candidate,'/');
@@ -89,7 +98,11 @@ const char *lunaVmcReady(const char *path, int platform) {
          !cardPath(journal,candidate,"/cards.pending.new") || !pathFree(journal))return "This PS1 card pair needs recovery.";
     }
   }
-  return lunaVmcInspect(path, platform, NULL);
+  return NULL;
+}
+const char *lunaVmcReady(const char *path, int platform) {
+  const char *error = checkCardFiles(path, platform, 0);
+  return error ? error : lunaVmcInspect(path, platform, NULL);
 }
 static int unchangedCard(const char *path, const iox_stat_t *stamp) {
   iox_stat_t now;
@@ -160,10 +173,9 @@ static const char *copyCardBytes(const char *source, const char *destination,
 }
 const char *lunaVmcCopy(const char *source,const char *destination,int platform,LunaVmcProgress progress) {
   const char *error=lunaVmcReady(source,platform);if(error)return error;
-  char stage[LUNA_VMC_PATH],candidate[LUNA_VMC_PATH];
+  char stage[LUNA_VMC_PATH];
   if(!strcasecmp(source,destination) || !pathFree(destination))return "Choose a new destination filename.";
-  for(unsigned i=1;i<4;++i)if(!cardPath(candidate,destination,lunaVmcRecoverySuffixes[i]) || !pathFree(candidate))
-    return "The destination needs recovery.";
+  error=checkCardFiles(destination,platform,1);if(error)return error;
   if(!cardPath(stage,destination,".luna-new"))return "The destination path is too long.";
   error=copyCardBytes(source,stage,progress,NULL);if(!error)error=lunaVmcInspect(stage,platform,NULL);
   if(error)return error;
@@ -308,13 +320,11 @@ static const char *formatCard(const char *stage,int platform,LunaVmcProgress pro
   return lunaVmcInspect(stage,platform,NULL);
 }
 const char *lunaVmcCreate(const char *path,int platform,LunaVmcProgress progress) {
-  char stage[LUNA_VMC_PATH],candidate[LUNA_VMC_PATH];
+  char stage[LUNA_VMC_PATH];
   if(!pathFree(path))return "A card already exists or cannot be checked.";
-  unsigned count=platform==LUNA_VMC_PS1?9:4;
-  for(unsigned i=1;i<count;++i)if(!cardPath(candidate,path,lunaVmcRecoverySuffixes[i]) || !pathFree(candidate))
-    return "This card needs recovery before creation.";
+  const char *error=checkCardFiles(path,platform,1);if(error)return error;
   if(!cardPath(stage,path,".luna-new"))return "The card path is too long.";
-  const char *error=formatCard(stage,platform,progress);if(error)return error;
+  error=formatCard(stage,platform,progress);if(error)return error;
   if(!pathFree(path) || fileXioRename(stage,path)<0)return "Cannot publish the new card. Recover its staged copy.";
   if(progress)progress(100);
   return NULL;

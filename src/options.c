@@ -21,10 +21,7 @@
 #define NEWLIB_PORT_AWARE
 #include <fileXio_rpc.h>
 
-int loadArgumentList(ArgumentList *options, struct DeviceMapEntry *device, char *filePath);
-int parseOptionsFile(ArgumentList *result, FILE *file, struct DeviceMapEntry *device);
-void appendArgument(ArgumentList *target, Argument *arg);
-uint32_t getTimestamp();
+static int parseOptionsFile(ArgumentList *result, FILE *file, struct DeviceMapEntry *device);
 
 const char BASE_CONFIG_PATH[] = "/LUNA";
 const size_t BASE_CONFIG_PATH_LEN = sizeof(BASE_CONFIG_PATH) / sizeof(char);
@@ -310,10 +307,11 @@ int getGlobalLaunchArguments(ArgumentList *result, struct DeviceMapEntry *device
   if (buildConfigFilePath(targetPath, sizeof(targetPath), device->mountpoint, globalOptionsPath))
     return -ENAMETOOLONG;
   int ret = loadArgumentList(result, device, targetPath);
-  if (ret == -ENOENT &&
-      !buildLegacyConfigFilePath(targetPath, sizeof(targetPath), device->mountpoint,
-                                 globalOptionsPath))
+  if (ret == -ENOENT) {
+    if (buildLegacyConfigFilePath(targetPath, sizeof(targetPath), device->mountpoint, globalOptionsPath))
+      return -ENAMETOOLONG;
     ret = loadArgumentList(result, device, targetPath);
+  }
   Argument *curArg = result->first;
   while (curArg != NULL) {
     curArg->isGlobal = 1;
@@ -322,33 +320,52 @@ int getGlobalLaunchArguments(ArgumentList *result, struct DeviceMapEntry *device
   return ret;
 }
 
-int loadPS2LogoEnabled(Target *target) {
-  if (target == NULL || target->device == NULL)
-    return 1;
+static int titleConfigFileMissing(const char *path) {
+  if (strncmp(path, "udpfs0:", 7)) return configFileMissing(path);
+  // Some UDPFS servers return EIO from GETSTAT for absent files.
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return errno == ENOENT;
+  close(fd);
+  return 0;
+}
+
+// A missing preference lets the normal defaults apply. An unreadable
+// preference must not silently select a different core at launch.
+static int readGamePreference(Target *target, const char *temp, const char *primary,
+                              const char *on, const char *off) {
+  if (!target || !target->device) return -EINVAL;
   struct DeviceMapEntry *device = target->device->metadev ?
                                   target->device->metadev : target->device;
-  if (device->mountpoint == NULL)
-    return 1;
-  const char *const paths[] = {ps2LogoTempPath, ps2LogoPath};
-  char path[PATH_MAX];
-  char value[16];
+  if (!device->mountpoint) return -EINVAL;
+  const char *paths[] = {temp, primary};
+  char path[PATH_MAX], value[16];
   for (int i = 0; i < 2; i++) {
     if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
+      return -ENAMETOOLONG;
     FILE *file = fopen(path, "r");
-    if (file == NULL)
+    if (!file) {
+      if (!titleConfigFileMissing(path)) return -EIO;
       continue;
+    }
     int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    value[strcspn(value, "\r\n")] = '\0';
-    if (!strcmp(value, "off"))
-      return 0;
-    if (!strcmp(value, "on"))
-      return 1;
+    int error = ferror(file);
+    if (fclose(file) || error) return -EIO;
+    if (readable) {
+      value[strcspn(value, "\r\n")] = '\0';
+      if (!strcmp(value, on)) return 1;
+      if (!strcmp(value, off)) return 0;
+    }
+    if (i) return -EINVAL;
   }
-  return 1;
+  return -ENOENT;
+}
+
+static int readLogoPreference(Target *target) {
+  return readGamePreference(target, ps2LogoTempPath, ps2LogoPath, "on", "off");
+}
+
+int loadPS2LogoEnabled(Target *target) {
+  return readLogoPreference(target) != 0;
 }
 
 int savePS2LogoEnabled(Target *target, int enabled) {
@@ -381,34 +398,8 @@ int savePS2LogoEnabled(Target *target, int enabled) {
   return commitConfigFile(tempPath, path);
 }
 
-// -1 means no valid saved choice, so existing global.yaml settings can apply.
 static int readGameCorePreference(Target *target) {
-  if (target == NULL || target->device == NULL)
-    return -1;
-  struct DeviceMapEntry *device = target->device->metadev ?
-                                  target->device->metadev : target->device;
-  if (device->mountpoint == NULL)
-    return -1;
-  const char *const paths[] = {gameCoreTempPath, gameCorePath};
-  char path[PATH_MAX];
-  char value[16];
-  for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL)
-      continue;
-    int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    value[strcspn(value, "\r\n")] = '\0';
-    if (!strcmp(value, "opl"))
-      return 1;
-    if (!strcmp(value, "neutrino"))
-      return 0;
-  }
-  return -1;
+  return readGamePreference(target, gameCoreTempPath, gameCorePath, "opl", "neutrino");
 }
 
 int loadGameCoreOpl(Target *target) {
@@ -460,39 +451,34 @@ int saveGameCoreOpl(Target *target, int opl) {
   return commitConfigFile(tempPath, path);
 }
 
-static uint32_t gameOptionsChecksum(uint32_t hash, const char *bytes, size_t length) {
+uint32_t configChecksum(uint32_t hash, const char *bytes, size_t length) {
   for (size_t i = 0; i < length; i++)
     hash = (hash ^ (unsigned char)bytes[i]) * 16777619U;
   return hash;
 }
 
 // A complete footer distinguishes a published recovery copy from an interrupted
-// copy. No rename support is required from the storage driver.
-static int gameOptionsBackupValid(const char *path) {
+// copy. A read error is distinct from an absent or incomplete copy.
+static int gameOptionsBackupStatus(const char *path) {
   FILE *file = fopen(path, "rb");
-  if (!file) return 0;
+  if (!file) return titleConfigFileMissing(path) ? 0 : -EIO;
   char line[PATH_MAX + 64], expected[64];
   uint32_t hash = 2166136261U;
   int valid = 0;
-  while (fgets(line, sizeof(line), file)) {
-    if (!strncmp(line, "# LUNA_CONFIG_BACKUP ", 21)) {
-      snprintf(expected, sizeof(expected), "# LUNA_CONFIG_BACKUP %08x\n", (unsigned)hash);
-      valid = !strcmp(line, expected) && fgetc(file) == EOF && !ferror(file);
+  for (;;) {
+    if (!fgets(line, sizeof(line), file)) {
+      if (!feof(file)) valid = -EIO;
       break;
     }
-    hash = gameOptionsChecksum(hash, line, strlen(line));
+    if (!strncmp(line, "# LUNA_CONFIG_BACKUP ", 21)) {
+      snprintf(expected, sizeof(expected), "# LUNA_CONFIG_BACKUP %08x\n", (unsigned)hash);
+      valid = !strcmp(line, expected) && fgetc(file) == EOF;
+      break;
+    }
+    hash = configChecksum(hash, line, strlen(line));
   }
-  if (fclose(file)) valid = 0;
-  return valid;
-}
-
-static int titleConfigFileMissing(const char *path) {
-  if (strncmp(path, "udpfs0:", 7)) return configFileMissing(path);
-  // Some UDPFS servers return EIO from GETSTAT for absent files.
-  int fd = open(path, O_RDONLY);
-  if (fd < 0) return errno == ENOENT;
-  close(fd);
-  return 0;
+  if (ferror(file)) valid = -EIO;
+  return fclose(file) ? -EIO : valid;
 }
 
 static int readTitleArguments(ArgumentList *result, Target *target, int *cheatSettingsAbsent) {
@@ -512,8 +498,10 @@ static int readTitleArguments(ArgumentList *result, Target *target, int *cheatSe
     if (pathResult)
       return pathResult;
     DIR *directory = opendir(directoryPath);
-    if (directory == NULL)
+    if (!directory) {
+      if (!titleConfigFileMissing(directoryPath)) return -EIO;
       continue;
+    }
 
     // Preserve legacy PS2 ISO prefix matching. A PS1 title or playlist
     // must match its own filename, including its recovery copy if present.
@@ -541,11 +529,16 @@ static int readTitleArguments(ArgumentList *result, Target *target, int *cheatSe
         cheatLength = 0;
       if (entryLength >= 9 && !strcmp(entry->d_name + entryLength - 9, ".yaml.bak"))
         entryLength -= 4;
-      if (entry->d_type == DT_DIR || entryLength < nameLength + 5 ||
+      if (entryLength < nameLength + 5 ||
           (target->platform == TARGET_PS1 && entryLength != nameLength + 5) ||
           strncmp(entry->d_name, configName, nameLength) ||
           strncmp(entry->d_name + entryLength - 5, ".yaml", 5))
         continue;
+      if (entry->d_type == DT_DIR) {
+        if (entryLength != nameLength + 5) continue;
+        closedir(directory);
+        return -EIO;
+      }
       if (filename[0] == '\0' ||
           (entryLength == nameLength + 5 && entry->d_name[nameLength] == '.'))
       {
@@ -555,9 +548,11 @@ static int readTitleArguments(ArgumentList *result, Target *target, int *cheatSe
       if (entryLength == nameLength + 5 && entry->d_name[nameLength] == '.')
         break;
     }
-    int complete = entry == NULL && errno == 0;
+    int complete = entry == NULL;
+    int readError = complete && errno;
     // Some PS2 drivers return the closed descriptor on success.
-    if (closedir(directory) >= 0 && complete && cheatLength)
+    if (closedir(directory) < 0 || readError) return -EIO;
+    if (complete && cheatLength)
       *cheatSettingsAbsent = 1;
     if (filename[0] == '\0')
       continue;
@@ -568,8 +563,9 @@ static int readTitleArguments(ArgumentList *result, Target *target, int *cheatSe
     char backup[PATH_MAX + 8];
     if (snprintf(backup, sizeof(backup), "%s.bak", targetPath) >= sizeof(backup))
       return -ENAMETOOLONG;
-    if (gameOptionsBackupValid(backup))
-      return loadArgumentList(result, device, backup);
+    int status = gameOptionsBackupStatus(backup);
+    if (status < 0) return status;
+    if (status) return loadArgumentList(result, device, backup);
     if (titleConfigFileMissing(targetPath))
       continue; // An incomplete first backup must not hide legacy/default settings.
     return loadArgumentList(result, device, targetPath);
@@ -639,7 +635,7 @@ static int writeTitleArgumentsFile(Target *target, ArgumentList *options,
         ret = -EIO;
         goto out;
       }
-      hash = gameOptionsChecksum(hash, lineBuffer, (size_t)len);
+      hash = configChecksum(hash, lineBuffer, (size_t)len);
     }
     tArg = tArg->next;
   }
@@ -684,18 +680,18 @@ int updateTitleLaunchArguments(Target *target, ArgumentList *options) {
       snprintf(backupStage, sizeof(backupStage), "%s.bak.tmp", path) >= sizeof(backupStage))
     return -ENAMETOOLONG;
 
-  int result = writeTitleArgumentsFile(target, options, stage, 0);
-  if (result) return result;
   // Preserve the previous loaded choice, including legacy files and disc-set
   // inheritance. Publish the recovery file only after it is completely written.
   ArgumentList *previous = calloc(1, sizeof(*previous));
   if (!previous) return -ENOMEM;
-  result = getTitleLaunchArguments(previous, target);
-  if (!result && !gameOptionsBackupValid(backup)) {
+  int status = getTitleLaunchArguments(previous, target);
+  if (!status) status = gameOptionsBackupStatus(backup);
+  int result = status < 0 ? status : writeTitleArgumentsFile(target, options, stage, 0);
+  if (!result && !status) {
     result = writeTitleArgumentsFile(target, previous, backupStage, 1);
     if (!result) result = prepareTitleConfigWrite(backup);
     if (!result) result = commitConfigFile(backupStage, backup);
-    if (!result && !gameOptionsBackupValid(backup)) result = -EIO;
+    if (!result && gameOptionsBackupStatus(backup) != 1) result = -EIO;
   }
   freeArgumentList(previous);
   if (result) return result;
@@ -706,86 +702,63 @@ int updateTitleLaunchArguments(Target *target, ArgumentList *options) {
   return remove(backup) && !titleConfigFileMissing(backup) ? -EIO : 0;
 }
 
-// Parses options file into ArgumentList
+static void clearArguments(ArgumentList *list) {
+  while (list->last) {
+    Argument *arg = list->last;
+    list->last = arg->prev;
+    free(arg->arg);
+    free(arg->value);
+    free(arg);
+  }
+  *list = (ArgumentList){0};
+}
+
 int loadArgumentList(ArgumentList *options, struct DeviceMapEntry *device, char *filePath) {
-  // Open options file
+  *options = (ArgumentList){0};
   FILE *file = fopen(filePath, "r");
-  if (file == NULL) {
-    return -ENOENT;
-  }
+  if (!file)
+    return !device || titleConfigFileMissing(filePath) ? -ENOENT : -EIO;
 
-  // Initialize ArgumentList
-  options->total = 0;
-  options->first = NULL;
-  options->last = NULL;
-
-  // Parse options file
-  if (parseOptionsFile(options, file, device)) {
-    fclose(file);
-    Argument *argument = options->last;
-    while (argument != NULL) {
-      Argument *previous = argument->prev;
-      free(argument->arg);
-      free(argument->value);
-      free(argument);
-      argument = previous;
-    }
-    options->first = NULL;
-    options->last = NULL;
-    options->total = 0;
-    return -EIO;
-  }
-
-  fclose(file);
-  return 0;
+  int result = parseOptionsFile(options, file, device);
+  if (fclose(file) && !result) result = -EIO;
+  if (result) clearArguments(options);
+  return result;
 }
 
 // Parses file into ArgumentList. Result may contain parsed arguments even if an error is returned.
 // Adds mountpoint with the deviceNumber to arguments values that start with \ or /
-int parseOptionsFile(ArgumentList *result, FILE *file, struct DeviceMapEntry *device) {
-  // Our lines will mostly consist of file paths, which aren't likely to exceed 300 characters due to 255 character limit in exFAT path component
+static int parseOptionsFile(ArgumentList *result, FILE *file, struct DeviceMapEntry *device) {
   char lineBuffer[PATH_MAX + 1];
-  lineBuffer[0] = '\0';
-  int isDisabled = 0;
-  char *valuePtr = NULL;
-  char *argPtr = NULL;
+  while (fgets(lineBuffer, sizeof(lineBuffer), file)) {
+    if (device && !strchr(lineBuffer, '\n') && !feof(file)) return -ENAMETOOLONG;
+    char *argPtr = lineBuffer;
+    while (isspace((unsigned char)*argPtr)) ++argPtr;
+    if (!*argPtr || *argPtr == '#') continue;
 
-  while (fgets(lineBuffer, PATH_MAX, file)) { // fgets reutrns NULL if EOF or an error occurs
-    argPtr = lineBuffer;
-    while (isspace((int)*argPtr))
-      argPtr++; // Advance argument until the first non-whitespace character
-
-    if (argPtr[0] == '#') // Ignore commented lines
+    char *valuePtr = strchr(argPtr, ':');
+    if (!valuePtr) {
+      if (device) return -EINVAL;
       continue;
-
-    // Find the start of the value
-    valuePtr = strchr(lineBuffer, ':');
-    if (!valuePtr)
-      continue;
-
-    // Terminate the string argPtr points to at the argument name
-    *valuePtr = '\0';
-
-    // Trim whitespace and terminate the value
-    do {
-      valuePtr++;
-    } while (isspace((int)*valuePtr));
-    valuePtr[strcspn(valuePtr, "#\r\n")] = '\0'; // Terminate the value at the line end or comment token
-
-    // Trim whitespace at the end of argument and value strings
-    char *tempPtr = argPtr + strlen(argPtr) - 1;
-    while (isspace((int)*tempPtr)) {
-      *tempPtr = '\0';
-      tempPtr--;
     }
-    tempPtr = valuePtr + strlen(valuePtr) - 1;
-    while (isspace((int)*tempPtr)) {
-      *tempPtr = '\0';
-      tempPtr--;
-    }
+    char *end = valuePtr++;
+    while (end > argPtr && isspace((unsigned char)end[-1])) --end;
+    *end = '\0';
+    while (isspace((unsigned char)*valuePtr)) ++valuePtr;
+    end = valuePtr + strcspn(valuePtr, "#\r\n");
+    while (end > valuePtr && isspace((unsigned char)end[-1])) --end;
+    *end = '\0';
 
     // Admit only the supported frontend metadata; it is filtered at handoff.
     const char *name = argPtr[0] == '$' ? argPtr + 1 : argPtr;
+    if (!*name) {
+      if (device) return -EINVAL;
+      continue;
+    }
+    // Both loaders must see the same slot that the frontend checked.
+    if (device && (!strcmp(name, "mc0") || !strcmp(name, "mc1")) && getArgument(result, name))
+      return -EINVAL;
+    if (device && argPtr[0] != '$' && !strcmp(name, "luna_core") &&
+        strcmp(valuePtr, "opl") && strcmp(valuePtr, "neutrino")) return -EINVAL;
     if (!strncmp(name, "luna_", 5) &&
         strcmp(name, "luna_ps1_code_validation") &&
         strcmp(name, "luna_ps1_hdtv_fix") &&
@@ -795,30 +768,17 @@ int parseOptionsFile(ArgumentList *result, FILE *file, struct DeviceMapEntry *de
         strcmp(name, "luna_opl_gsm") && strcmp(name, "luna_opl_field_flip"))
       continue;
 
-    char *newValue = NULL;
-    if (device && (valuePtr[0] == '/' || valuePtr[0] == '\\')) {
-      // Add device mountpoint to argument value if path starts with \ or /
-      newValue = calloc(sizeof(char), strlen(valuePtr) + 1 + strlen(device->mountpoint));
-      // Replace current mountpoint with device number.
-      strcpy(newValue, device->mountpoint);
-      strcat(newValue, valuePtr);
+    char *path = NULL;
+    if (device && (*valuePtr == '/' || *valuePtr == '\\')) {
+      path = malloc(strlen(device->mountpoint) + strlen(valuePtr) + 1);
+      if (!path) return -ENOMEM;
+      strcpy(path, device->mountpoint);
+      strcat(path, valuePtr);
     }
-
-    if (argPtr[0] == '$') {
-      argPtr++;
-      isDisabled = 1;
-    } else
-      isDisabled = 0;
-
-    Argument *arg = NULL;
-    if (newValue) {
-      arg = newArgument(argPtr, newValue);
-      free(newValue);
-    } else
-      arg = newArgument(argPtr, valuePtr);
-
-    arg->isDisabled = isDisabled;
-    appendArgument(result, arg);
+    Argument *arg = insertArgument(result, name, path ? path : valuePtr);
+    free(path);
+    if (!arg) return -ENOMEM;
+    arg->isDisabled = argPtr[0] == '$';
   }
   if (ferror(file) || !feof(file)) {
     return -EIO;
@@ -827,74 +787,24 @@ int parseOptionsFile(ArgumentList *result, FILE *file, struct DeviceMapEntry *de
   return 0;
 }
 
-// Completely frees Argument and returns pointer to a previous argument in the list
-Argument *freeArgument(Argument *arg) {
-  Argument *prev = NULL;
-  if (arg->arg)
-    free(arg->arg);
-  if (arg->value)
-    free(arg->value);
-  if (arg->prev)
-    prev = arg->prev;
-
-  free(arg);
-  return prev;
-}
-
-// Completely frees ArgumentList. Passed pointer will not be valid after this function executes
 void freeArgumentList(ArgumentList *result) {
-  Argument *tArg = result->last;
-  while (tArg != NULL) {
-    tArg = freeArgument(tArg);
-  }
-  result->first = NULL;
-  result->last = NULL;
-  result->total = 0;
+  if (!result) return;
+  clearArguments(result);
   free(result);
 }
 
-// Makes and returns a deep copy of src without prev/next pointers.
-Argument *copyArgument(Argument *src) {
-  // Do a deep copy for argument and value
-  Argument *copy = calloc(sizeof(Argument), 1);
-  copy->isGlobal = src->isGlobal;
-  copy->isDisabled = src->isDisabled;
-  if (src->arg)
-    copy->arg = strdup(src->arg);
-  if (src->value)
-    copy->value = strdup(src->value);
-  return copy;
-}
-
-// Replaces argument and value in dst, freeing arg and value.
-// Keeps next and prev pointers.
-void replaceArgument(Argument *dst, Argument *src) {
-  // Do a deep copy for argument and value
-  if (dst->arg)
-    free(dst->arg);
-  if (dst->value)
-    free(dst->value);
-  dst->isGlobal = src->isGlobal;
-  dst->isDisabled = src->isDisabled;
-  if (src->arg)
-    dst->arg = strdup(src->arg);
-  if (src->value)
-    dst->value = strdup(src->value);
-}
-
-// Creates new Argument with passed argName and value.
-// Copies both argName and value
-Argument *newArgument(const char *argName, const char *value) {
-  Argument *arg = malloc(sizeof(Argument));
-  arg->isDisabled = 0;
-  arg->isGlobal = 0;
-  arg->prev = NULL;
-  arg->next = NULL;
-  if (argName)
-    arg->arg = strdup(argName);
-  if (value)
-    arg->value = strdup(value);
-
+Argument *insertArgument(ArgumentList *target, const char *argName, const char *value) {
+  Argument *arg = calloc(1, sizeof(*arg));
+  if (!arg) return NULL;
+  if (argName) arg->arg = strdup(argName);
+  if (value) arg->value = strdup(value);
+  if ((argName && !arg->arg) || (value && !arg->value)) {
+    free(arg->arg);
+    free(arg->value);
+    free(arg);
+    return NULL;
+  }
+  appendArgument(target, arg);
   return arg;
 }
 
@@ -911,47 +821,34 @@ void appendArgument(ArgumentList *target, Argument *arg) {
   target->last = arg;
 }
 
-// Does a deep copy of arg and inserts it into target.
-// Always places COMPAT_MODES_ARG on the top of the list
-void appendArgumentCopy(ArgumentList *target, Argument *arg) {
-  // Do a deep copy for argument and value
-  Argument *copy = copyArgument(arg);
-  appendArgument(target, copy);
-}
-
-// Merges two lists into one, ignoring arguments in the second list that already exist in the first list.
-// All arguments merged from the second list are a deep copy of arguments in source lists.
-// Expects both lists to be initialized.
-void mergeArgumentLists(ArgumentList *list1, ArgumentList *list2) {
-  Argument *curArg1;
-  Argument *curArg2 = list2->first;
-  int isDuplicate = 0;
-
-  // Copy arguments from the second list into result
-  while (curArg2 != NULL) {
-    isDuplicate = 0;
-    // Look for duplicate arguments in the first list
-    curArg1 = list1->first;
-    while (curArg1 != NULL) {
-      // If result already contains argument with the same name, skip it
-      if (!strcmp(curArg2->arg, curArg1->arg)) {
-        isDuplicate = 1;
-        // If argument is disabled and has no value
-        if (curArg1->isDisabled && (curArg1->value[0] == '\0')) {
-          // Replace element in list1 with disabled element from list2
-          replaceArgument(curArg1, curArg2);
-          curArg1->isDisabled = 1;
-        }
-        break;
-      }
-      curArg1 = curArg1->next;
-    }
-    // If no duplicate was found, insert the argument
-    if (!isDuplicate) {
-      appendArgumentCopy(list1, curArg2);
-    }
-    curArg2 = curArg2->next;
+// Consume the global list without copying strings. A disabled empty title
+// flag inherits the value but stays disabled, including explicit logo/core overrides.
+static void mergeGlobalArguments(ArgumentList *title, ArgumentList *global) {
+  if (!title->first) {
+    *title = *global;
+    *global = (ArgumentList){0};
+    return;
   }
+  while (global->first) {
+    Argument *arg = global->first;
+    global->first = arg->next;
+    Argument *override = getArgument(title, arg->arg);
+    if (!override) {
+      arg->next = NULL;
+      appendArgument(title, arg);
+      continue;
+    }
+    if (override->isDisabled && !override->value[0]) {
+      free(override->value);
+      override->value = arg->value;
+      arg->value = NULL;
+      override->isGlobal = strcmp(arg->arg, "logo") && strcmp(arg->arg, "luna_core");
+    }
+    free(arg->arg);
+    free(arg->value);
+    free(arg);
+  }
+  *global = (ArgumentList){0};
 }
 
 int isPS2FileCard(const Argument *argument) {
@@ -990,6 +887,7 @@ static int checkDeviceCards(TargetList *library, struct DeviceMapEntry *device, 
   int inherited = activeFileCards(global);
   freeArgumentList(global);
   if (result && result != -ENOENT) return result;
+  result = 0;
   if (inherited) {
     for (Target *t = library->first; t; t = t->next) {
       if (t->platform != TARGET_PS2 || t->device != device) continue;
@@ -1005,10 +903,17 @@ static int checkDeviceCards(TargetList *library, struct DeviceMapEntry *device, 
     if (buildConfigFilePathAtBase(path, sizeof(path), meta->mountpoint, root, NULL))
       return -ENAMETOOLONG;
     DIR *dir = opendir(path);
-    if (!dir) continue;
-    struct dirent *entry;
-    result = 0;
-    while (!result && !*conflict && (entry = readdir(dir))) {
+    if (!dir) {
+      if (!titleConfigFileMissing(path)) return -EIO;
+      continue;
+    }
+    while (!result && !*conflict) {
+      errno = 0;
+      struct dirent *entry = readdir(dir);
+      if (!entry) {
+        if (errno) result = -EIO;
+        break;
+      }
       const char *name = entry->d_name;
       size_t n = strlen(name);
       if (n > 9 && !strcmp(name + n - 9, ".yaml.bak")) n -= 4;
@@ -1026,13 +931,16 @@ static int checkDeviceCards(TargetList *library, struct DeviceMapEntry *device, 
           result = loadArgumentList(candidate, meta, path);
           checked = activeFileCards(candidate);
           freeArgumentList(candidate);
-          if (result || !checked) break;
+          // A malformed candidate may be superseded. Check the same record
+          // launch would read before rejecting the title.
+          if (result == -EINVAL || result == -ENAMETOOLONG) checked = 1;
+          else if (result || !checked) break;
         }
         result = checkTitleCards(t, 0, conflict);
         if (result || *conflict) break;
       }
     }
-    closedir(dir);
+    if (closedir(dir) < 0 && !result) result = -EIO;
     if (result || *conflict) return result;
   }
   return 0;
@@ -1068,64 +976,50 @@ Argument *getArgument(ArgumentList *target, const char *argumentName) {
   return NULL;
 }
 
-// Creates new argument and inserts it into the list
-Argument *insertArgument(ArgumentList *target, const char *argumentName, char *value) {
-  Argument *arg = newArgument(argumentName, value);
-  appendArgument(target, arg);
-  return arg;
-}
-
 // Loads both global and title launch arguments, returning pointer to a merged list
 ArgumentList *loadLaunchArgumentLists(Target *target) {
-  int res = 0;
-  // Initialize global argument list
-  ArgumentList *globalArguments = calloc(sizeof(ArgumentList), 1);
-  if ((res = getGlobalLaunchArguments(globalArguments, target->device))) {
-  }
+  ArgumentList global = {0};
+  ArgumentList *result = calloc(1, sizeof(*result));
+  if (!result) return NULL;
+  int status = getGlobalLaunchArguments(&global, target->device);
+  if (status && status != -ENOENT) goto fail;
   int globalOpl = readGameCorePreference(target);
-  if (globalOpl < 0) {
-    Argument *core = getArgument(globalArguments, "luna_core");
-    globalOpl = core != NULL && !core->isDisabled && core->value != NULL &&
-                !strcmp(core->value, "opl");
+  if (globalOpl == -ENOENT) {
+    Argument *core = getArgument(&global, "luna_core");
+    globalOpl = core && !core->isDisabled && !strcmp(core->value, "opl");
   }
-  // Initialize title list and merge global into it
-  ArgumentList *titleArguments = calloc(sizeof(ArgumentList), 1);
+
+  int globalLogo = readLogoPreference(target);
+  if (globalLogo == -ENOENT) globalLogo = 1;
+  if (globalOpl < 0 || globalLogo < 0) goto fail;
+
   int cheatSettingsAbsent = 0;
-  if ((res = readTitleArguments(titleArguments, target, &cheatSettingsAbsent))) {
-  }
-  int titleLogoOverride = getArgument(titleArguments, "logo") != NULL;
-  int titleCoreOverride = getArgument(titleArguments, "luna_core") != NULL;
-  ArgumentList *result;
-  if (titleArguments->total != 0) {
-    // Merge lists
-    mergeArgumentLists(titleArguments, globalArguments);
-    freeArgumentList(globalArguments);
-    result = titleArguments;
-  } else {
-    // If there are no title arguments, use global arguments directly.
-    free(titleArguments);
-    result = globalArguments;
-  }
+  if (readTitleArguments(result, target, &cheatSettingsAbsent)) goto fail;
+  mergeGlobalArguments(result, &global);
   result->cheatSettingsAbsent = cheatSettingsAbsent;
-  Argument *logo = getArgument(result, "logo");
-  if (titleLogoOverride && logo != NULL)
-    logo->isGlobal = 0;
-  Argument *core = getArgument(result, "luna_core");
-  if (titleCoreOverride && core != NULL)
-    core->isGlobal = 0;
-  (void)lunaApplyGlobalGameCore(result, globalOpl);
-  (void)lunaApplyGlobalPS2Logo(result, loadPS2LogoEnabled(target));
-  if (!res && target->platform == TARGET_PS2 && STORAGE_SETTINGS.ps2VirtualCards) {
+  result->defaultOpl = globalOpl;
+  result->defaultLogo = globalLogo;
+  if (!lunaApplyGlobalGameCore(result, globalOpl) ||
+      !lunaApplyGlobalPS2Logo(result, globalLogo)) goto fail;
+  if (target->platform == TARGET_PS2 && STORAGE_SETTINGS.ps2VirtualCards) {
     for (int slot = 0; slot < 2; ++slot) {
       const char *name = slot ? "mc1" : "mc0";
       char path[LUNA_VMC_PATH];
-      if (getArgument(result, name) || storagePS2SharedCardPath(target->device, slot, path, sizeof(path)))
-        continue;
+      if (getArgument(result, name)) continue;
+      status = storagePS2SharedCardPath(target->device, slot, path, sizeof(path));
+      if (status == -EINVAL) continue; // This storage type has no file cards.
+      if (status) goto fail;
       Argument *card = insertArgument(result, name, path);
-      if (card) card->isGlobal = 1;
+      if (!card) goto fail;
+      card->isGlobal = 1;
     }
   }
   return result;
+
+fail:
+  clearArguments(&global);
+  freeArgumentList(result);
+  return NULL;
 }
 
 // Generates 32-bit timestamp from RTC.
