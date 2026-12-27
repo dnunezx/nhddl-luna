@@ -223,10 +223,11 @@ set_target_properties(${EE_BIN} PROPERTIES
 )
 
 # Create packed binary
+set(PS2_PACKER "${PS2DEV}/bin/ps2-packer" CACHE FILEPATH "PS2 ELF packer executable")
 add_custom_command(
     TARGET ${EE_BIN}
     POST_BUILD
-    COMMAND ${PS2DEV}/bin/ps2-packer
+    COMMAND "${PS2_PACKER}"
             ${EE_BIN}
             ${EE_BIN_PKD}
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
