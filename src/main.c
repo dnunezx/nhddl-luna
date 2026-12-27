@@ -143,7 +143,10 @@ int main(int argc, char *argv[]) {
     lunaAnimationApply(&appearance.animations,uiNowMs());
   }
 
-  titles = storageRefresh(NULL);
+  // Both ROCKET lookups walk the full linked list to reject ambiguous games.
+  // Alphabetical order and view indexes are only needed if we enter the UI.
+  int launchLookup = favoriteSelection != NULL || replayBoot;
+  titles = launchLookup ? storageScanForLaunch() : storageRefresh(NULL);
   if (titles == NULL)
     goto fail;
 
@@ -174,6 +177,11 @@ int main(int argc, char *argv[]) {
       }
       if (arguments) freeArgumentList(arguments);
     }
+  }
+
+  if (launchLookup && sortTargetList(titles)) {
+    freeTargetList(titles);
+    goto fail;
   }
 
   // Let the audio worker preempt long cover decodes in the UI thread.

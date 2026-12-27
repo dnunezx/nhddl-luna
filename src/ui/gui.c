@@ -545,7 +545,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     res = -ENOMEM;
     goto exit;
   }
-  rocketFavoritesQueue(favoriteTitles);
+  rocketFavoritesQueue(favoriteTitles, 0);
   platformTitles = createTargetView(allTitles);
   if (!platformTitles || filterTargetView(platformTitles, allTitles,
                                           libraryPlatformFilter, NULL)) {
@@ -1542,7 +1542,10 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
         quickMenuMessage = lunaText("Could not save favorites");
         quickMenuMessageUntil = uiNowMs() + 2500;
       } else {
-        rocketFavoritesQueue(favoriteTitles);
+        if (rocketFavoritesQueue(favoriteTitles, 1)) {
+          quickMenuMessage = lunaText("Favorites saved. ROCKET sync pending.");
+          quickMenuMessageUntil = uiNowMs() + 2500;
+        }
         if (favoritesOnly) {
           filterTargetView(platformTitles, allTitles, libraryPlatformFilter, allFavoriteFlags);
           titles = platformTitles;

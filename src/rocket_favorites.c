@@ -11,12 +11,15 @@
 
 #define FAVORITE_LEGACY_COUNT 6
 #define FAVORITE_MAX 2048
-#define FAVORITE_COVER_LIMIT 196
+// Match ROCKET's 8 MiB staging region for 128 x 160 RGBA covers.
+#define FAVORITE_COVER_LIMIT ((8u * 1024u * 1024u) / ROCKET_COVER_CACHE_BYTES)
 #define FAVORITE_MAGIC 0x56414652u /* RFAV */
 #define FAVORITE_VERSION_METADATA 2
 #define FAVORITE_VERSION 3
 #define FAVORITE_JOB_INTERVAL_MS 200
 #define FAVORITE_RECHECK_INTERVAL_MS 60000
+#define FAVORITE_VERIFY_INTERVAL_MS 600000
+#define FAVORITE_RETRY_INTERVAL_MS 5000
 
 typedef struct {
   char titleId[16];
@@ -45,22 +48,22 @@ _Static_assert(sizeof(RocketFavorite) == 376, "ROCKET favorite entry size");
 
 static char metadataPath[] = "mc0:/APP_LUNA/FAVORITE.DAT";
 static char backupPath[] = "mc0:/APP_LUNA/FAVORITE.BAK";
-static char stagePath[] = "mc0:/APP_LUNA/FAVORITE.NEW";
 static int metadataEnabled;
 static RocketFavoriteFile *pendingMetadata, *activeMetadata;
 static char **pendingSources;
 static RocketCoverJob activeCover;
 static unsigned cursor, readyCovers, revision, activeRevision;
-static uint32_t nextServiceMs;
-static int deadlineSet, metadataJob;
+static uint8_t verified[FAVORITE_MAX];
+static uint32_t nextServiceMs, nextVerifyMs, retryMs;
+static int deadlineSet, metadataJob, metadataPending, flushOnStop, retryPending;
 
 static uint8_t workerStack[0x5000] __attribute__((aligned(16)));
 static int workerId = -1, wakeSema = -1, doneSema = -1;
-enum { JOB_IDLE, JOB_RUNNING, JOB_DONE, JOB_RETRY };
+enum { JOB_IDLE, JOB_RUNNING, JOB_DONE, JOB_RETRY, JOB_FAILED };
 static volatile int jobState, coverReady, cancelled, stopping;
 
 static void resetSweep(void) {
-  cursor = metadataEnabled ? 0 : 1;
+  cursor = 0;
   readyCovers = 0;
 }
 
@@ -78,7 +81,7 @@ void rocketFavoritesConfigure(const char *directory) {
       (directory[2] == '0' || directory[2] == '1') &&
       (!strcasecmp(directory + 3, ":/APP_LUNA/") || !strcasecmp(directory + 3, ":/APP_LUNA"));
   if (metadataEnabled)
-    metadataPath[2] = backupPath[2] = stagePath[2] = directory[2];
+    metadataPath[2] = backupPath[2] = directory[2];
 }
 
 static size_t metadataBytes(const RocketFavoriteFile *file) {
@@ -117,19 +120,18 @@ static int readMetadata(const char *path, const RocketFavoriteFile *expected, in
     if (selectedEntry && i == selected) *selectedEntry = entry;
   }
   valid = valid && hash == header.entriesHash;
-  if (valid && header.version != 1) valid = fgetc(file) == EOF && !ferror(file);
+  if (valid && header.version != 1)
+    valid = !fseek(file, 0, SEEK_END) && ftell(file) == (long)metadataBytes(&header);
   if (equal) *equal = valid && same;
   return !fclose(file) && valid;
 }
 
-static void writeMetadata(const RocketFavoriteFile *data) {
+static int writeVerifiedMetadata(const char *path, const RocketFavoriteFile *data) {
+  if (cancelled) return -1;
   int equal = 0;
-  int primaryValid = readMetadata(metadataPath, data, &equal, 0, NULL, &cancelled);
-  int keepBackup = !primaryValid && !cancelled && readMetadata(backupPath, data, NULL, 0, NULL, &cancelled);
   size_t bytes = metadataBytes(data);
-  if (cancelled || (primaryValid && equal)) return;
-  FILE *file = fopen(stagePath, "wb");
-  if (!file) return;
+  FILE *file = fopen(path, "wb");
+  if (!file) return -1;
   size_t offset = 0;
   const unsigned char *record = (const unsigned char *)data;
   while (offset < bytes && !cancelled) {
@@ -137,11 +139,24 @@ static void writeMetadata(const RocketFavoriteFile *data) {
     if (fwrite(record + offset, 1, chunk, file) != chunk) break;
     offset += chunk;
   }
-  if (!fclose(file) && offset == bytes && !cancelled &&
-      readMetadata(stagePath, data, &equal, 0, NULL, &cancelled) &&
-      equal && !cancelled)
-    rocketPublishFile(stagePath, metadataPath, backupPath, keepBackup);
-  remove(stagePath);
+  if (fclose(file) || offset != bytes || cancelled) return -1;
+  return readMetadata(path, data, &equal, 0, NULL, &cancelled) && equal ? 0 : -1;
+}
+
+static int writeMetadata(const RocketFavoriteFile *data) {
+  // ROM memory-card drivers can reject both rename and mcRename. Both
+  // readers already fall back to .BAK. Keep one verified file intact at
+  // every step, including when recovering from an interrupted primary write.
+  if (cancelled) return -1;
+  int equal = 0;
+  int primaryValid = readMetadata(metadataPath, data, &equal, 0, NULL, &cancelled);
+  if (primaryValid && equal) return 0;
+  if (cancelled) return -1;
+  int backupValid = readMetadata(backupPath, data, &equal, 0, NULL, &cancelled);
+  if (!backupValid || (primaryValid && !equal)) {
+    if (writeVerifiedMetadata(backupPath, data)) return -1;
+  }
+  return writeVerifiedMetadata(metadataPath, data);
 }
 
 Target *rocketFindFavorite(TargetList *titles, const char *selection) {
@@ -167,20 +182,25 @@ Target *rocketFindFavorite(TargetList *titles, const char *selection) {
   return matching;
 }
 
-void rocketFavoritesQueue(const TargetList *favorites) {
+int rocketFavoritesQueue(const TargetList *favorites, int edited) {
   unsigned capacity = favorites->total < FAVORITE_MAX ? favorites->total : FAVORITE_MAX;
   RocketFavoriteFile *data = calloc(1, sizeof(*data) + capacity * sizeof(data->entries[0]));
   char **sources = capacity ? calloc(capacity, sizeof(*sources)) : NULL;
-  if (!data || (capacity && !sources)) {
-    free(data);
-    free(sources);
-    return;
-  }
   rocketFavoritesPause();
   if (pendingMetadata)
     for (unsigned i = 0; i < pendingMetadata->count; i++) free(pendingSources[i]);
   if (pendingMetadata != activeMetadata) free(pendingMetadata);
   free(pendingSources);
+  revision++;
+  if (!data || (capacity && !sources)) {
+    free(data);
+    free(sources);
+    // Never publish a superseded snapshot on a later handoff.
+    pendingMetadata = NULL;
+    pendingSources = NULL;
+    metadataPending = flushOnStop = 0;
+    return -1;
+  }
   pendingMetadata = data;
   pendingSources = sources;
   data->magic = FAVORITE_MAGIC;
@@ -202,23 +222,31 @@ void rocketFavoritesQueue(const TargetList *favorites) {
   }
   data->version = data->count <= FAVORITE_LEGACY_COUNT ? FAVORITE_VERSION_METADATA : FAVORITE_VERSION;
   data->entriesHash = rocketQuickPlayHash(data->entries, data->count * sizeof(data->entries[0]));
-  revision++;
+  metadataPending = metadataEnabled;
+  flushOnStop = metadataEnabled && (edited || flushOnStop);
+  retryPending = 0;
   resetSweep();
   deadlineSet = 0;
+  return 0;
+}
+
+static void runJob(void) {
+  coverReady = 0;
+  if (metadataJob) {
+    int result = writeMetadata(activeMetadata);
+    jobState = !result ? JOB_DONE : cancelled ? JOB_RETRY : JOB_FAILED;
+  } else {
+    if (!cancelled && activeCover.volume[0])
+      coverReady = rocketCacheCover(activeCover.volume, activeCover.sourcePath, activeCover.titleId, &cancelled);
+    jobState = cancelled ? JOB_RETRY : JOB_DONE;
+  }
 }
 
 static void favoritesWorker(void) {
   for (;;) {
     WaitSema(wakeSema);
     if (stopping) break;
-    coverReady = 0;
-    if (!cancelled) {
-      if (metadataJob)
-        writeMetadata(activeMetadata);
-      else if (activeCover.volume[0])
-        coverReady = rocketCacheCover(activeCover.volume, activeCover.sourcePath, activeCover.titleId, &cancelled);
-    }
-    jobState = cancelled ? JOB_RETRY : JOB_DONE;
+    runJob();
   }
   SignalSema(doneSema);
   ExitThread();
@@ -237,40 +265,67 @@ static int startWorker(void) {
     if (workerId >= 0) DeleteThread(workerId);
     workerId = -1;
   }
-  rocketFavoritesStop();
+  if (wakeSema >= 0) DeleteSema(wakeSema);
+  if (doneSema >= 0) DeleteSema(doneSema);
+  wakeSema = doneSema = -1;
   return -1;
 }
 
-void rocketFavoritesService(uint32_t now) {
-  if (!pendingMetadata || jobState == JOB_RUNNING || (deadlineSet && (int32_t)(now - nextServiceMs) < 0)) return;
+// Only the foreground thread advances the snapshot. A cancelled job keeps
+// its position, and completion for an older revision cannot clear a new edit.
+static void finishJob(uint32_t now) {
   if (activeMetadata != pendingMetadata) free(activeMetadata);
   activeMetadata = NULL;
-  if (jobState == JOB_RETRY || jobState == JOB_DONE) {
-    if (activeRevision == revision) {
-      if (jobState == JOB_RETRY)
-        cursor--;
-      else
+  if (activeRevision == revision) {
+    if (jobState == JOB_DONE) {
+      if (metadataJob)
+        metadataPending = flushOnStop = retryPending = 0;
+      else {
+        verified[cursor++] = coverReady;
         readyCovers += coverReady;
+      }
+    } else if (jobState == JOB_FAILED) {
+      retryPending = 1;
+      retryMs = now + FAVORITE_RETRY_INTERVAL_MS;
     }
-    jobState = JOB_IDLE;
   }
-  deadlineSet = 1;
-  if (cursor > pendingMetadata->count || readyCovers >= FAVORITE_COVER_LIMIT) {
+  jobState = JOB_IDLE;
+}
+
+void rocketFavoritesService(uint32_t now) {
+  if (jobState == JOB_RUNNING) return;
+  if (jobState != JOB_IDLE) finishJob(now);
+  if (!pendingMetadata) return;
+  metadataJob = metadataPending && (!retryPending || (int32_t)(now - retryMs) >= 0);
+  if (!metadataJob && deadlineSet && (int32_t)(now - nextServiceMs) < 0) return;
+  if (!deadlineSet || (int32_t)(now - nextVerifyMs) >= 0) {
+    memset(verified, 0, sizeof(verified));
+    nextVerifyMs = now + FAVORITE_VERIFY_INTERVAL_MS;
+    deadlineSet = 1;
+    resetSweep();
+  }
+  // Retry missing art every minute. Recheck good cache entries (including
+  // their source PNGs) on a new snapshot or a much less frequent full sweep.
+  while (cursor < pendingMetadata->count && readyCovers < FAVORITE_COVER_LIMIT && verified[cursor]) {
+    cursor++;
+    readyCovers++;
+  }
+  if (!metadataJob && (cursor >= pendingMetadata->count || readyCovers >= FAVORITE_COVER_LIMIT)) {
     resetSweep();
     nextServiceMs = now + FAVORITE_RECHECK_INTERVAL_MS;
     return;
   }
   if (workerId < 0 && startWorker()) {
     nextServiceMs = now + FAVORITE_RECHECK_INTERVAL_MS;
-    deadlineSet = 1;
+    retryPending = 1;
+    retryMs = nextServiceMs;
     return;
   }
   nextServiceMs = now + FAVORITE_JOB_INTERVAL_MS;
-  metadataJob = cursor == 0;
   if (metadataJob)
     activeMetadata = pendingMetadata;
   else {
-    unsigned index = favoriteCoverIndex(cursor - 1, pendingMetadata->count);
+    unsigned index = favoriteCoverIndex(cursor, pendingMetadata->count);
     const char *source = pendingSources[index];
     activeCover.volume[0] = '\0';
     if (source) {
@@ -282,7 +337,6 @@ void rocketFavoritesService(uint32_t now) {
       strcpy(activeCover.titleId, pendingMetadata->entries[index].titleId);
     }
   }
-  cursor++;
   activeRevision = revision;
   cancelled = 0;
   jobState = JOB_RUNNING;
@@ -305,7 +359,12 @@ void rocketFavoritesStop(void) {
   if (wakeSema >= 0) DeleteSema(wakeSema);
   if (doneSema >= 0) DeleteSema(doneSema);
   wakeSema = doneSema = -1;
-  jobState = JOB_IDLE;
-  if (activeMetadata != pendingMetadata) free(activeMetadata);
-  activeMetadata = NULL;
+  finishJob(0);
+  // Stop and join the worker before touching the boot card from this thread.
+  // Only an unsynced user edit can add I/O to launch. Artwork stays optional.
+  if (flushOnStop && pendingMetadata) {
+    cancelled = 0;
+    if (!writeMetadata(pendingMetadata))
+      metadataPending = flushOnStop = retryPending = 0;
+  }
 }

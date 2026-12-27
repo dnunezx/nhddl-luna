@@ -307,7 +307,7 @@ static int hasScannedTarget(const TargetList *list, const Target *old) {
   return 0;
 }
 
-TargetList *storageRefresh(TargetList *previous) {
+static TargetList *scanTitles(TargetList *previous, int deferSort) {
   TargetList *next = calloc(1, sizeof(*next));
   if (!next) return NULL;
   int refreshError = -ENOMEM;
@@ -411,8 +411,10 @@ TargetList *storageRefresh(TargetList *previous) {
       mergeTitles(next, part);
     }
   }
-  refreshError = sortTargetList(next);
-  if (refreshError) goto fail;
+  if (!deferSort) {
+    refreshError = sortTargetList(next);
+    if (refreshError) goto fail;
+  }
   STORAGE_SETTINGS = desired;
   requestPending = 0;
   if (previous) freeTargetList(previous);
@@ -432,6 +434,14 @@ fail:
     if (desired.enabled & modes[s]) STORAGE_STATUS[s].error = refreshError;
   }
   return NULL;
+}
+
+TargetList *storageRefresh(TargetList *previous) {
+  return scanTitles(previous, 0);
+}
+
+TargetList *storageScanForLaunch(void) {
+  return scanTitles(NULL, 1);
 }
 
 void storageRememberSelection(Target *target, int view) {
