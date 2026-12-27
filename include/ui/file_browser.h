@@ -48,7 +48,8 @@ int browserPaneOpen(BrowserPane *pane, const char *path);
 int browserPaneEnter(BrowserPane *pane, const char *name);
 int browserPaneUp(BrowserPane *pane, const char *root);
 int browserPaneRefresh(BrowserPane *pane, const char *selectName);
-void browserPaneStep(BrowserPane *pane);
+// Nonzero when a scan, sort or directory-type correction can change the listing.
+int browserPaneStep(BrowserPane *pane);
 void browserPaneFilter(BrowserPane *pane, const char *filter);
 void browserPaneSort(BrowserPane *pane, BrowserSort sort);
 void browserPaneStop(BrowserPane *pane);

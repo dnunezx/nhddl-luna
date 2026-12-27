@@ -102,6 +102,72 @@ static int memberPath(const Target *target,unsigned disc,char out[264]) {
     return target && target->discs && disc<target->discs->count &&
         snprintf(out,264,"%.6s%s",target->fullPath,target->discs->paths[disc])<264;
 }
+
+// findISO groups one device at a time. Borrow only playlist storage, which
+// remains alive when the matching loose images are removed from the list.
+typedef struct {
+    TargetDiscSet *set;
+    const char *path; // NULL denotes the playlist identity.
+} PlaylistClaim;
+
+static int compareClaims(const void *left,const void *right) {
+    const PlaylistClaim *a=left,*b=right;
+    if(!a->path && !b->path)return strcmp(a->set->key,b->set->key);
+    if(!a->path || !b->path)return a->path?1:-1;
+    return strcasecmp(a->path,b->path);
+}
+
+static void playlistConflict(TargetDiscSet *a,TargetDiscSet *b) {
+    const char *error="Two playlists claim the same discs or LUNA identity. Keep one set.";
+    snprintf(a->error,sizeof(a->error),"%s",error);
+    snprintf(b->error,sizeof(b->error),"%s",error);
+}
+
+static size_t indexPlaylistMembers(TargetList *targets,PlaylistClaim *claims) {
+    size_t count=0;
+    for(Target *t=targets->first;t;t=t->next) {
+        TargetDiscSet *set=t->discs;
+        if(!set || !set->key[0])continue;
+        claims[count++]=(PlaylistClaim){set,NULL};
+        for(unsigned i=0;i<set->count;++i)claims[count++]=(PlaylistClaim){set,set->paths[i]};
+    }
+    qsort(claims,count,sizeof(*claims),compareClaims);
+    // Even a broken set can conflict with another set. Mark every owner of
+    // duplicate keys or paths before deciding which images may be hidden.
+    for(size_t i=1;i<count;++i)
+        if(!compareClaims(&claims[i-1],&claims[i]))
+            playlistConflict(claims[i-1].set,claims[i].set);
+    size_t members=0;
+    for(size_t i=0;i<count;++i)
+        if(claims[i].path && !claims[i].set->error[0])claims[members++]=claims[i];
+    return members;
+}
+
+static int playlistContains(const PlaylistClaim *members,size_t count,const char *path) {
+    const PlaylistClaim key={NULL,path};
+    return bsearch(&key,members,count,sizeof(*members),compareClaims)!=NULL;
+}
+
+// Keep the original grouping behavior if a large temporary index cannot fit.
+static void groupWithoutIndex(TargetList *targets) {
+    for(Target *a=targets->first;a;a=a->next)if(a->discs && a->discs->key[0])
+        for(Target *b=a->next;b;b=b->next)if(b->discs && b->discs->key[0]) {
+            int conflict=!strcmp(a->discs->key,b->discs->key);
+            for(unsigned i=0;i<a->discs->count && !conflict;++i)
+                for(unsigned j=0;j<b->discs->count;++j)
+                    if(!strcasecmp(a->discs->paths[i],b->discs->paths[j]))conflict=1;
+            if(conflict)playlistConflict(a->discs,b->discs);
+        }
+    for(Target *g=targets->first;g;g=g->next)if(g->discs && !g->discs->error[0])
+        for(Target *t=targets->first;t;) {
+            int hide=0;
+            if(t->platform==TARGET_PS1 && !t->discs)
+                for(unsigned i=0;i<g->discs->count;++i)
+                    if(!strcasecmp(t->fullPath+6,g->discs->paths[i]))hide=1;
+            t=hide?freeTarget(targets,t):t->next;
+        }
+}
+
 const char *lunaPsxGameIdentity(const Target *target,char out[256]) {
     if(!target || !target->fullPath || strlen(target->fullPath)<7)return "The game path is invalid.";
     if(target->discs) {
@@ -133,6 +199,7 @@ static const char *scannedDiscInfo(const TargetList *targets,const Target *playl
 
 int lunaPsxGroupTargets(TargetList *targets) {
     // Parse all candidates first, then resolve conflicts before hiding members.
+    size_t claimCount=0;
     for(Target *t=targets->first;t;t=t->next)if(t->discs) {
         const char *error=lunaPsxPlaylistRead(t->fullPath,t->discs);
         if(error)snprintf(t->discs->error,sizeof(t->discs->error),"%s",error);
@@ -143,26 +210,21 @@ int lunaPsxGroupTargets(TargetList *targets) {
         free(t->id);
         t->id=strdup(t->discs->serials[0][0]?t->discs->serials[0]:"PSXSET");
         if(!t->id)return -ENOMEM;
+        if(t->discs->key[0])claimCount+=1+t->discs->count;
     }
-    for(Target *a=targets->first;a;a=a->next)if(a->discs && a->discs->key[0])
-        for(Target *b=a->next;b;b=b->next)if(b->discs && b->discs->key[0]) {
-            int conflict=!strcmp(a->discs->key,b->discs->key);
-            for(unsigned i=0;i<a->discs->count && !conflict;++i)
-                for(unsigned j=0;j<b->discs->count;++j)
-                    if(!strcasecmp(a->discs->paths[i],b->discs->paths[j]))conflict=1;
-            if(conflict) {
-                snprintf(a->discs->error,sizeof(a->discs->error),"Two playlists claim the same discs or LUNA identity. Keep one set.");
-                snprintf(b->discs->error,sizeof(b->discs->error),"%s",a->discs->error);
-            }
-        }
-    for(Target *t=targets->first;t;) {
-        int hide=0;
-        if(t->platform==TARGET_PS1 && !t->discs)
-            for(Target *g=targets->first;g && !hide;g=g->next)if(g->discs && !g->discs->error[0])
-                for(unsigned i=0;i<g->discs->count;++i)
-                    if(!strcasecmp(t->fullPath+6,g->discs->paths[i]))hide=1;
+    if(!claimCount)return 0;
+    PlaylistClaim small[4*(1+LUNA_DISC_LIMIT)];
+    PlaylistClaim *claims=small;
+    if(claimCount>sizeof(small)/sizeof(*small)) {
+        claims=malloc(claimCount*sizeof(*claims));
+        if(!claims) { groupWithoutIndex(targets);return 0; }
+    }
+    size_t members=indexPlaylistMembers(targets,claims);
+    for(Target *t=targets->first;members && t;) {
+        int hide=t->platform==TARGET_PS1 && !t->discs && playlistContains(claims,members,t->fullPath+6);
         t=hide?freeTarget(targets,t):t->next;
     }
+    if(claims!=small)free(claims);
     return 0;
 }
 static int sameFile(const struct stat *a,const struct stat *b) {

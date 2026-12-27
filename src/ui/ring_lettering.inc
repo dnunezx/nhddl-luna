@@ -2,36 +2,23 @@
 #include "ui/ring_lettering_data.h"
 #include "ui/ring_apps_lettering.h"
 typedef char RingLetteringCountCheck[(RING_ITEM_COUNT==RING_LETTERING_COUNT+1)?1:-1];
-/* Keep the atlas indexed: RGBA exceeds the texture pool after the screen,
- * background work pages and shared UI font have reserved their VRAM. */
-static unsigned char ringLetteringPixels[sizeof(ringLetteringAlpha4)] __attribute__((aligned(128)));
+/* Both indexed atlases are already aligned and packed for direct GS transfers. */
 static u32 ringLetteringClut[64] __attribute__((aligned(128)));
 static GSTEXTURE ringLetteringTexture;
-static unsigned char ringAppsPixels[sizeof(ringAppsAlpha4)] __attribute__((aligned(128)));
 static GSTEXTURE ringAppsTexture;
 static void ringLetteringInit(void) {
   memset(&ringLetteringTexture,0,sizeof(ringLetteringTexture));
   ringLetteringTexture.Width=RING_LETTERING_WIDTH;
   ringLetteringTexture.Height=RING_LETTERING_HEIGHT;
-  ringLetteringTexture.PSM=GS_PSM_T4;ringLetteringTexture.Mem=(void *)ringLetteringPixels;
+  ringLetteringTexture.PSM=GS_PSM_T4;ringLetteringTexture.Mem=(void *)ringLetteringAlpha4;
   ringLetteringTexture.Clut=ringLetteringClut;
   ringLetteringTexture.ClutPSM=GS_PSM_CT32;
   ringLetteringTexture.ClutStorageMode=GS_CLUT_STORAGE_CSM1;
   ringLetteringTexture.Filter=GS_FILTER_LINEAR;ringLetteringTexture.Delayed=GS_SETTING_ON;
   for(int i=0;i<16;i++)
     ringLetteringClut[i]=0x00ffffffU|((u32)(i*128/15)<<24);
-  /* Packed artwork stores the first pixel in the high nibble; GS PSMT4
-   * transfers expect it in the low nibble. Keep every coverage level. */
-  for(unsigned int i=0;i<sizeof(ringLetteringPixels);i++) {
-    unsigned int packed=ringLetteringAlpha4[i];
-    ringLetteringPixels[i]=(unsigned char)((packed<<4)|(packed>>4));
-  }
   ringAppsTexture=ringLetteringTexture;ringAppsTexture.Height=RING_LETTERING_ROW;
-  ringAppsTexture.Mem=(void *)ringAppsPixels;
-  for(unsigned int i=0;i<sizeof(ringAppsPixels);i++) {
-    unsigned int packed=ringAppsAlpha4[i];
-    ringAppsPixels[i]=(unsigned char)((packed<<4)|(packed>>4));
-  }
+  ringAppsTexture.Mem=(void *)ringAppsAlpha4;
 }
 static void ringLetteringClose(void) {
   /* ringEffectsClose has already drained the frame and texture transfers. */

@@ -655,33 +655,33 @@ int serviceClassicArt(int *coverAvailable, int *discAvailable) {
   return finished;
 }
 
-static void releasePSBBNCoverCacheEntry(int cacheIdx) {
-  GSTEXTURE *texture = psbbnCoverTextures[cacheIdx];
-  void *sourcePixels = psbbnCoverSourcePixels[cacheIdx];
-  void *thumbnailPixels = collectionCoverThumbnailPixels[cacheIdx];
-  void *previewPixels = collectionCoverPreviewPixels[cacheIdx];
+// Slots have independent GS textures and resolution levels. Only the drawing
+// thread attaches or detaches the three immutable pixel buffers as a unit.
+static CollectionArtPixels collectionSlotPixels(int i) {
+  return (CollectionArtPixels){psbbnCoverSourcePixels[i], collectionCoverPreviewPixels[i],
+      collectionCoverThumbnailPixels[i], psbbnCoverSourceWidth[i], psbbnCoverSourceHeight[i], 0};
+}
 
-  if (texture->Vram != 0)
-    gsKit_TexManager_free(gsGlobal, texture);
-  texture->Vram = 0;
-  if (texture->Mem != NULL && texture->Mem != sourcePixels &&
-      texture->Mem != thumbnailPixels && texture->Mem != previewPixels)
+static int activeCollectionCover(const char *path) {
+  for (int i = 0; i < PSBBN_COVER_CACHE_COUNT; i++)
+    if (psbbnCoverSourcePixels[i] && !strcmp(collectionCoverKeys[i], path))
+      return i;
+  return -1;
+}
+
+static int collectionPixelsInUse(const void *source) {
+  for (int i = 0; i < PSBBN_COVER_CACHE_COUNT; i++)
+    if (psbbnCoverSourcePixels[i] == source) return 1;
+  return 0;
+}
+
+static void clearCollectionCoverSlot(int cacheIdx, int retain) {
+  GSTEXTURE *texture = psbbnCoverTextures[cacheIdx];
+  CollectionArtPixels pixels = collectionSlotPixels(cacheIdx);
+  if (texture->Mem != NULL && texture->Mem != pixels.source &&
+      texture->Mem != pixels.thumbnail && texture->Mem != pixels.preview)
     free(texture->Mem);
   texture->Mem = NULL;
-  CollectionArtPixels pixels = {
-      sourcePixels, previewPixels, thumbnailPixels,
-      psbbnCoverSourceWidth[cacheIdx], psbbnCoverSourceHeight[cacheIdx],
-      sourcePixels != NULL ? (size_t)gsKit_texture_size(psbbnCoverSourceWidth[cacheIdx],
-          psbbnCoverSourceHeight[cacheIdx], GS_PSM_CT32) +
-          (PSBBN_PREVIEW_SIZE * PSBBN_PREVIEW_SIZE +
-           PSBBN_THUMBNAIL_SIZE * PSBBN_THUMBNAIL_SIZE) * sizeof(PSBBNPixel) : 0};
-  if (psbbnCoverLoaded[cacheIdx] &&
-      collectionArtReusePut(&collectionReuseCache, collectionCoverKeys[cacheIdx], &pixels)) {
-    sourcePixels = thumbnailPixels = previewPixels = NULL;
-  }
-  free(sourcePixels);
-  free(thumbnailPixels);
-  free(previewPixels);
   psbbnCoverSourcePixels[cacheIdx] = NULL;
   collectionCoverThumbnailPixels[cacheIdx] = NULL;
   collectionCoverPreviewPixels[cacheIdx] = NULL;
@@ -691,7 +691,30 @@ static void releasePSBBNCoverCacheEntry(int cacheIdx) {
   collectionCoverAttempted[cacheIdx] = 0;
   collectionCoverResolved[cacheIdx] = 0;
   collectionCoverResidentLevel[cacheIdx] = 0;
+
+  // The ten slots are the complete set of live references, even after a
+  // rotation or filter remap. Only the last slot can transfer or free them.
+  if (pixels.source && !collectionPixelsInUse(pixels.source)) {
+    if (retain) {
+      pixels.bytes = (size_t)gsKit_texture_size(pixels.width, pixels.height, GS_PSM_CT32) +
+          (PSBBN_PREVIEW_SIZE * PSBBN_PREVIEW_SIZE +
+           PSBBN_THUMBNAIL_SIZE * PSBBN_THUMBNAIL_SIZE) * sizeof(PSBBNPixel);
+      collectionArtReusePut(&collectionReuseCache, collectionCoverKeys[cacheIdx], &pixels);
+    }
+    // A successful transfer clears all three pointers.
+    free(pixels.source);
+    free(pixels.thumbnail);
+    free(pixels.preview);
+  }
   collectionCoverKeys[cacheIdx][0] = '\0';
+}
+
+static void releasePSBBNCoverCacheEntry(int cacheIdx) {
+  GSTEXTURE *texture = psbbnCoverTextures[cacheIdx];
+  if (texture->Vram != 0)
+    gsKit_TexManager_free(gsGlobal, texture);
+  texture->Vram = 0;
+  clearCollectionCoverSlot(cacheIdx, 1);
 }
 
 // PSBBN jacket art fades into the scene instead of sitting inside a hard
@@ -898,11 +921,21 @@ static int collectionArtworkPath(struct DeviceMapEntry *device,const char *title
   return length>=0 && (size_t)length<capacity?0:-1;
 }
 
+static int reuseCollectionCover(int cacheIdx, const char *path);
+static void setCollectionCoverResidentSize(int cacheIdx, int level);
+
 static int loadPSBBNCoverArt(struct DeviceMapEntry *device, char *titleID, int cacheIdx, int selected) {
   GSTEXTURE *texture = psbbnCoverTextures[cacheIdx];
 
+  if (collectionArtworkPath(device, titleID, artPathBuffer, sizeof(artPathBuffer))) {
+    releasePSBBNCoverCacheEntry(cacheIdx);
+    return -1;
+  }
+  if (reuseCollectionCover(cacheIdx, artPathBuffer)) {
+    setCollectionCoverResidentSize(cacheIdx, selected ? 2 : 0);
+    return 0;
+  }
   releasePSBBNCoverCacheEntry(cacheIdx);
-  if(collectionArtworkPath(device,titleID,artPathBuffer,sizeof(artPathBuffer)))return -1;
   if (decodeCoverPNGTextureRGBA(gsGlobal, texture, artPathBuffer, NULL) ||
       texture->Mem == NULL || texture->Width <= 0 || texture->Height <= 0 ||
       fitPSBBNCoverToBudget(texture) < 0) {
@@ -2318,6 +2351,35 @@ static void restoreCollectionCoverPixels(int cacheIdx, const char *path,
   memset(pixels, 0, sizeof(*pixels));
 }
 
+// An active slot can lend its pixels without transferring its texture or VRAM.
+// History owns a bundle exclusively until the first slot takes it back.
+static int reuseCollectionCover(int cacheIdx, const char *path) {
+  CollectionArtPixels pixels;
+  int active = activeCollectionCover(path);
+  if (active == cacheIdx) {
+    collectionCoverAttempted[cacheIdx] = collectionCoverResolved[cacheIdx] = 1;
+    return 1;
+  }
+  if (active >= 0)
+    pixels = collectionSlotPixels(active);
+  else if (!collectionArtReuseTake(&collectionReuseCache, path, &pixels))
+    return 0;
+  releasePSBBNCoverCacheEntry(cacheIdx);
+  restoreCollectionCoverPixels(cacheIdx, path, &pixels);
+  return 1;
+}
+
+static void restoreAvailableCollectionCovers(TargetList *titles, int selectedTitleIdx,
+                                              const uint8_t *priority) {
+  char path[COLLECTION_ART_PATH];
+  for (int p = 0; p < PSBBN_COVER_CACHE_COUNT; p++) {
+    int i = priority[p];
+    if (!collectionCoverResolved[i] &&
+        collectionCoverPath(titles, selectedTitleIdx, i, path, sizeof(path)) == 0)
+      reuseCollectionCover(i, path);
+  }
+}
+
 int getCollectionCoverSourceSize(int cacheIdx,int *width,int *height) {
   if(cacheIdx<0 || cacheIdx>=PSBBN_COVER_CACHE_COUNT || !width || !height ||
      psbbnCoverSourceWidth[cacheIdx]<=0 || psbbnCoverSourceHeight[cacheIdx]<=0)return 0;
@@ -2463,37 +2525,31 @@ static void serviceBackgroundCovers(TargetList *titles, int selectedTitleIdx,
           collectionCoverAttempted[i] = 0;
       }
     } else if (job->generation == generation) {
+      // A wrapped list can request the same path at several positions. Resolve
+      // them together before either worker can schedule another copy.
       for (int p = 0; p < PSBBN_COVER_CACHE_COUNT; p++) {
         int i = priority[p];
         if (collectionCoverResolved[i] ||
             collectionCoverPath(titles, selectedTitleIdx, i, path, sizeof(path)) < 0 ||
             strcmp(path, job->path) != 0)
           continue;
-        if (job->result == 0) {
-          GSTEXTURE *texture = psbbnCoverTextures[i];
-          // Only the drawing thread touches the texture manager and cache slots.
-          releasePSBBNCoverCacheEntry(i);
-          *texture = job->texture;
-          psbbnCoverSourcePixels[i] = job->sourcePixels;
-          collectionCoverThumbnailPixels[i] = texture->Mem;
-          collectionCoverPreviewPixels[i] = job->previewPixels;
-          psbbnCoverSourceWidth[i] = job->sourceWidth;
-          psbbnCoverSourceHeight[i] = job->sourceHeight;
-          snprintf(collectionCoverKeys[i], sizeof(collectionCoverKeys[i]), "%s", job->path);
-          memset(&job->texture, 0, sizeof(job->texture));
-          job->sourcePixels = NULL;
-          job->previewPixels = NULL;
-          psbbnCoverLoaded[i] = 1;
+        if (reuseCollectionCover(i, job->path))
+          continue;
+        if (job->result != 0) {
+          collectionCoverAttempted[i] = collectionCoverResolved[i] = 1;
+          continue;
         }
-        collectionCoverAttempted[i] = 1;
-        collectionCoverResolved[i] = 1;
-        break;
+        CollectionArtPixels pixels = {job->sourcePixels, job->previewPixels,
+            job->texture.Mem, job->sourceWidth, job->sourceHeight, 0};
+        job->sourcePixels = job->previewPixels = job->texture.Mem = NULL;
+        releasePSBBNCoverCacheEntry(i);
+        restoreCollectionCoverPixels(i, job->path, &pixels);
       }
     }
 
     // A successful decode that left the window is still useful on a reversal
     // or list switch. Retain its complete artwork without touching worker memory.
-    if (job->sourcePixels != NULL && !job->cancelled &&
+    if (job->sourcePixels != NULL && !job->cancelled && activeCollectionCover(job->path) < 0 &&
         (!job->prefetch || job->generation == generation)) {
       CollectionArtPixels pixels = {job->sourcePixels, job->previewPixels, job->texture.Mem,
           job->sourceWidth, job->sourceHeight,
@@ -2520,6 +2576,10 @@ static void serviceBackgroundCovers(TargetList *titles, int selectedTitleIdx,
       continue;
     if (otherJob != NULL && otherJob->state != 0 &&
         strcmp(path, otherJob->path) == 0)
+      continue;
+    // A late completion can enter history after this frame's restore pass.
+    // Leave it there for the next pass instead of decoding it again.
+    if (collectionReuseCache.bytes && collectionArtReuseContains(&collectionReuseCache, path))
       continue;
     collectionCoverAttempted[i] = 1;
     snprintf(job->path, sizeof(job->path), "%s", path);
@@ -2552,7 +2612,8 @@ static void serviceCollectionForwardPrefetch(TargetList *titles, int selectedTit
     if (target < 0) break;
     if (collectionTitleArtworkPath(titles, target, path, sizeof(path)) < 0 ||
         collectionArtReuseContains(&collectionReuseCache, path) ||
-        collectionArtPrefetchAttempted(&collectionReuseCache, path)) continue;
+        collectionArtPrefetchAttempted(&collectionReuseCache, path) ||
+        activeCollectionCover(path) >= 0) continue;
     size_t minimum = collectionArtPrefetchBytes(&collectionReuseCache, path);
     if (minimum == 0)
       minimum = (PSBBN_PREVIEW_SIZE * PSBBN_PREVIEW_SIZE +
@@ -2628,18 +2689,7 @@ static int serviceCollectionCoversInternal(TargetList *titles, int selectedTitle
       requestCount = 1;
   }
   if (collectionArtThreadId >= 0 && titles->total > 0) {
-    // Restoring ownership costs no allocation, decode, or pixel copy.
-    for (int p = 0; p < PSBBN_COVER_CACHE_COUNT; p++) {
-      int i = nearPriority[p];
-      char path[255];
-      CollectionArtPixels pixels = {0};
-      if (collectionCoverResolved[i] ||
-          collectionCoverPath(titles, selectedTitleIdx, i, path, sizeof(path)) < 0 ||
-          !collectionArtReuseTake(&collectionReuseCache, path, &pixels))
-        continue;
-      releasePSBBNCoverCacheEntry(i);
-      restoreCollectionCoverPixels(i, path, &pixels);
-    }
+    restoreAvailableCollectionCovers(titles, selectedTitleIdx, nearPriority);
     if (entering)
       entryCached = collectionEntryArtReady(titles, selectedTitleIdx, mode);
     if (collectionArtForeground) prioritizeCollectionVisibleArt(titles, selectedTitleIdx);
@@ -2696,31 +2746,7 @@ int serviceCollectionFilterEntryCovers(TargetList *titles, int selectedTitleIdx)
 void serviceOrbitCovers(TargetList *titles, int selectedTitleIdx) {
   static const uint8_t priority[PSBBN_COVER_CACHE_COUNT] = {3, 4, 2, 5, 1, 6, 7, 8, 9, 0};
   if (orbitArtThreadId >= 0 && titles->total > 0) {
-    // Reattach decoded covers on the UI thread before scheduling disk work.
-    for (int p = 0; p < PSBBN_COVER_CACHE_COUNT; p++) {
-      int i = priority[p];
-      char path[255];
-      CollectionArtPixels pixels = {0};
-      if (collectionCoverResolved[i] ||
-          collectionCoverPath(titles, selectedTitleIdx, i, path, sizeof(path)) < 0 ||
-          !collectionArtReuseTake(&collectionReuseCache, path, &pixels))
-        continue;
-      releasePSBBNCoverCacheEntry(i);
-      GSTEXTURE *texture = psbbnCoverTextures[i];
-      memset(texture, 0, sizeof(*texture));
-      texture->Mem = pixels.thumbnail;
-      texture->Width = texture->Height = PSBBN_THUMBNAIL_SIZE;
-      texture->PSM = GS_PSM_CT32;
-      texture->Filter = GS_FILTER_LINEAR;
-      texture->Delayed = 1;
-      psbbnCoverSourcePixels[i] = pixels.source;
-      collectionCoverPreviewPixels[i] = pixels.preview;
-      collectionCoverThumbnailPixels[i] = pixels.thumbnail;
-      psbbnCoverSourceWidth[i] = pixels.width;
-      psbbnCoverSourceHeight[i] = pixels.height;
-      strcpy(collectionCoverKeys[i], path);
-      psbbnCoverLoaded[i] = collectionCoverAttempted[i] = collectionCoverResolved[i] = 1;
-    }
+    restoreAvailableCollectionCovers(titles, selectedTitleIdx, priority);
     serviceBackgroundCovers(titles, selectedTitleIdx, &orbitArtJob,
                             orbitArtGeneration, orbitArtWakeSema, priority, NULL, 1,
                             PSBBN_COVER_CACHE_COUNT);
@@ -2900,7 +2926,6 @@ void artCacheShutdown(void) {
   stopScrollArtWorker();
   releaseOrbsArt();
   collectionArtReuseClear(&collectionReuseCache);
-  memset(collectionCoverKeys, 0, sizeof(collectionCoverKeys));
   collectionNavigationDirection = 0;
   for (int i = 0; i < ORBS_LOGO_CACHE_COUNT; i++) {
     if (orbsLogoTextures[i] != NULL) {
@@ -2932,23 +2957,10 @@ void artCacheShutdown(void) {
   }
   for (int i = 0; i < PSBBN_COVER_CACHE_COUNT; i++) {
     if (psbbnCoverTextures[i] != NULL) {
-      if (psbbnCoverTextures[i]->Mem != NULL &&
-          psbbnCoverTextures[i]->Mem != psbbnCoverSourcePixels[i] &&
-          psbbnCoverTextures[i]->Mem != collectionCoverThumbnailPixels[i] &&
-          psbbnCoverTextures[i]->Mem != collectionCoverPreviewPixels[i])
-        free(psbbnCoverTextures[i]->Mem);
+      clearCollectionCoverSlot(i, 0);
       free(psbbnCoverTextures[i]);
       psbbnCoverTextures[i] = NULL;
     }
-    free(psbbnCoverSourcePixels[i]);
-    free(collectionCoverThumbnailPixels[i]);
-    free(collectionCoverPreviewPixels[i]);
-    psbbnCoverSourcePixels[i] = NULL;
-    collectionCoverThumbnailPixels[i] = NULL;
-    collectionCoverPreviewPixels[i] = NULL;
-    psbbnCoverSourceWidth[i] = 0;
-    psbbnCoverSourceHeight[i] = 0;
-    psbbnCoverLoaded[i] = 0;
   }
   for (int i = 0; i < CASE_GRID_PAGE_SIZE; i++) {
     if (gridCoverTextures[i] != NULL) {

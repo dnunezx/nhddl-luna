@@ -30,9 +30,9 @@
 #include <string.h>
 #include <unistd.h>
 
-// Loads 32-bit RGBA PNG texture from memory into GSTEXTURE and uploads it to GS VRAM.
-static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *buf, size_t size, int whiteTransparentRgb,
-                                 int upload);
+// Fonts and icons use coverage for fades. Artwork uses inverse GS alpha.
+typedef enum { PNG_GS_COVERAGE, PNG_GS_INVERSE } PngAlphaMode;
+static int decodePngMemory(GSTEXTURE *texture, const void *buf, size_t size, PngAlphaMode mode);
 
 // Array of initialized GS textures containing font pages
 GSTEXTURE **fontPages;
@@ -157,23 +157,6 @@ static void prepareLunaLogoTexture(LunaLogo *logo, const unsigned char *coverage
 
 static void prepareCounterGlyphs(GSTEXTURE *page);
 
-static void prepareFontPageAlpha(GSTEXTURE *page) {
-  // The shared PNG decoder uses inverted GS alpha for artwork. Fonts need
-  // zero for transparent texels so vertex opacity can fade the glyph without
-  // turning its transparent rectangle into an opaque, depth-writing block.
-  u8 *pixels = (u8 *)page->Mem;
-  for (size_t i = 0; i < (size_t)page->Width * page->Height; i++)
-    pixels[i * 4 + 3] = 0x80 - pixels[i * 4 + 3];
-}
-
-static void prepareIconsAlpha(void) {
-  // Use source alpha for the whole atlas so buttons can fade with their labels.
-  // At full opacity this is equivalent to the old inverse-alpha icon blend.
-  u8 *pixels=(u8 *)icons->Mem;
-  for(size_t i=0;i<(size_t)icons->Width*icons->Height;i++)
-    pixels[i*4+3]=0x80-pixels[i*4+3];
-}
-
 int setUIFont(UIFont selection) {
   if (selection < UI_FONT_DEJAVU || selection >= UI_FONT_COUNT)
     return -1;
@@ -193,8 +176,8 @@ int setUIFont(UIFont selection) {
   for (int i = 0; i < next->pageCount; i++) {
     nextPages[i] = calloc(1, sizeof(*nextPages[i]));
     if (nextPages[i] == NULL ||
-        gsKit_texture_png_mem(gsGlobal, nextPages[i], next->pages[i].data,
-                              next->pages[i].size, 0, 0)) {
+        decodePngMemory(nextPages[i], next->pages[i].data, next->pages[i].size,
+                        PNG_GS_COVERAGE)) {
       for (int j = 0; j <= i; j++) {
         if (nextPages[j] != NULL) {
           free(nextPages[j]->Mem);
@@ -213,7 +196,6 @@ int setUIFont(UIFont selection) {
   activeUIFont = selection;
   for (int i = 0; i < next->pageCount; i++) {
     GSTEXTURE *page = fontPages[i];
-    prepareFontPageAlpha(page);
     if (i == 0) prepareCounterGlyphs(page);
     page->Vram = fontVram + pageSize * i;
     gsKit_setup_tbw(page);
@@ -238,10 +220,9 @@ int initGraphics() {
   // Upload icons texture to GS
   icons = calloc(sizeof(GSTEXTURE), 1);
   if (icons == NULL ||
-      gsKit_texture_png_mem(gsGlobal, icons, ICONS_PNG, SIZE_ICONS_PNG, 0, 0)) {
+      decodePngMemory(icons, ICONS_PNG, SIZE_ICONS_PNG, PNG_GS_COVERAGE)) {
     goto fail;
   }
-  prepareIconsAlpha();
   if(!bindTextureSafe(gsGlobal,icons))goto fail;
   prepareLunaLogoTexture(&headerLogo, LUNA_WORDMARK_ALPHA, headerSilver);
 
@@ -1072,12 +1053,9 @@ static void readPngBuffer(png_structp png, png_bytep output, png_size_t count) {
   input->remaining -= count;
 }
 
-// Loads a 32-bit RGBA PNG texture from memory. Callers that are going to
-// resize the decoded pixels can defer the GS upload and bind only the final
-// texture, avoiding a redundant full-resolution transfer.
+// Decode to 32-bit RGBA. Callers bind the texture after any resizing or edits.
 // Code based on gsToolkit.
-static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *buf, size_t size, int whiteTransparentRgb,
-                                 int upload) {
+static int decodePngMemory(GSTEXTURE *texture, const void *buf, size_t size, PngAlphaMode mode) {
   if (texture == NULL || buf == NULL || size == 0)
     return -1;
   PngBuffer input = {buf, size};
@@ -1127,12 +1105,11 @@ static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *b
   if (color_type == PNG_COLOR_TYPE_GRAY || color_type == PNG_COLOR_TYPE_GRAY_ALPHA)
     png_set_gray_to_rgb(png_ptr);
 
-  // Opaque pixels use zero inverse GS alpha. Have libpng write that byte
-  // directly so RGB and opaque palette images need no second pixel pass.
+  // Opaque images can get the final alpha directly from libpng.
   const int hasAlpha = (color_type == PNG_COLOR_TYPE_RGBA || color_type == PNG_COLOR_TYPE_GRAY_ALPHA ||
                         png_get_valid(png_ptr, info_ptr, PNG_INFO_tRNS));
   if (!hasAlpha)
-    png_set_filler(png_ptr, 0, PNG_FILLER_AFTER);
+    png_set_filler(png_ptr, mode == PNG_GS_COVERAGE ? 128 : 0, PNG_FILLER_AFTER);
 
   png_set_interlace_handling(png_ptr);
   png_read_update_info(png_ptr, info_ptr);
@@ -1159,13 +1136,14 @@ static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *b
   png_read_end(png_ptr, NULL);
 
   if (hasAlpha) {
-    png_bytep pixel = pixelBuffer;
-    for (size_t remaining = (size_t)width * height; remaining; --remaining, pixel += 4) {
-      uint8_t alpha = pixel[3];
-      // Avoid a dark fringe when transparent logo pixels are interpolated.
-      if (whiteTransparentRgb && !alpha)
-        pixel[0] = pixel[1] = pixel[2] = 0xff;
-      pixel[3] = 128 - ((int)alpha * 128 / 255);
+    const size_t count = (size_t)width * height;
+    png_bytep pixels = pixelBuffer;
+    if (mode == PNG_GS_COVERAGE) {
+      for (size_t i = 0; i < count; i++)
+        pixels[4 * i + 3] = pixels[4 * i + 3] * 128 / 255;
+    } else {
+      for (size_t i = 0; i < count; i++)
+        pixels[4 * i + 3] = 128 - pixels[4 * i + 3] * 128 / 255;
     }
   }
 
@@ -1180,12 +1158,6 @@ static int gsKit_texture_png_mem(GSGLOBAL *gsGlobal, GSTEXTURE *texture, void *b
   texture->PSM = GS_PSM_CT32;
   texture->Filter = GS_FILTER_NEAREST;
   texture->Mem = (u32 *)pixelBuffer;
-
-  if (upload && !bindTextureSafe(gsGlobal, texture)) {
-    free(texture->Mem);
-    texture->Mem = NULL;
-    return -1;
-  }
 
   return 0;
 
@@ -1276,7 +1248,7 @@ static int loadPNGTextureRGBAInternal(GSGLOBAL *gsGlobal, GSTEXTURE *texture,
     free(buffer);
     return -1;
   }
-  int result = gsKit_texture_png_mem(gsGlobal, texture, buffer, fileSize, 0, 0);
+  int result = decodePngMemory(texture, buffer, fileSize, PNG_GS_INVERSE);
   if (result == 0 &&
       ((cancelled != NULL && *cancelled) ||
        (fitVram && fitTextureToVram(gsGlobal, texture) < 0) ||

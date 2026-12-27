@@ -148,7 +148,8 @@ void launchTitleWithProgress(Target *target, ArgumentList *arguments,
                              LaunchProgressCallback progress, void *userdata) {
   char *payload = NULL;
   char error[160];
-  if (lunaCheatsPrepare(target, NULL, &payload, error, sizeof(error))) {
+  if (lunaCheatsPrepareForLaunch(target, NULL, arguments && arguments->cheatSettingsAbsent,
+                                 &payload, error, sizeof(error))) {
     return;
   }
   launchTitleWithCheatProgress(target, arguments, payload, progress, userdata);
@@ -365,7 +366,8 @@ int launchELF(int argc, char *argv[]) {
   t_ExecData elfdata = {0};
 
   // Wipe Neutrino ELF memory regions
-  for (int i = 0x1000000; i < GetMemorySize(); i += 64) {
+  const int memorySize = GetMemorySize();
+  for (int i = 0x1000000; i < memorySize; i += 64) {
     asm volatile("\tsq $0, 0(%0) \n"
                  "\tsq $0, 16(%0) \n"
                  "\tsq $0, 32(%0) \n"

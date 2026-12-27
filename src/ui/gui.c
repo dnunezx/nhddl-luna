@@ -1867,7 +1867,8 @@ int uiLaunchTitleWithCheats(Target *target, ArgumentList *arguments,
   int ownedArguments = arguments == NULL;
   if (ownedArguments) arguments = loadLaunchArgumentLists(target);
   char error[192], *payload = NULL;
-  int result = lunaCheatsPrepare(target, cheats, &payload, error, sizeof(error));
+  int result = lunaCheatsPrepareForLaunch(target, cheats, arguments && arguments->cheatSettingsAbsent,
+                                         &payload, error, sizeof(error));
   if(!result) {
     const char *problem=uiVmcCheckPs2(target,arguments);
     if(problem){snprintf(error,sizeof(error),"%s",lunaText(problem));result=-1;}

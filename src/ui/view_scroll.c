@@ -1052,15 +1052,21 @@ static void drawRedClouds(uint32_t frameNowMs) {
 
   bindTextureSafe(gsGlobal, &fogTexture);
   gsKit_set_primalpha(gsGlobal, GS_SETREG_ALPHA(0, 2, 0, 1, 0), 0);
+  // Patches with the same radius wrap at the same distance. Reduce time before
+  // multiplying by speed (at most 23) so the entire calculation fits in 32 bits.
+  enum { radiusCount = 6 };
+  uint32_t wrappedMs[radiusCount];
   for (int i = 0; i < 36; i++) {
-    const int radius = 72 + (i % 6) * 18;
-    const int span = height + radius * 2;
-    const int speed = 5 + (i % 7) * 3;
+    const int band = i % radiusCount;
+    const int radius = 72 + band * 18;
+    const uint32_t period = (height + radius * 2) * 1000U;
+    if (i < radiusCount)
+      wrappedMs[band] = elapsedMs % period;
+    const uint32_t speed = 5 + (i % 7) * 3;
+    const uint32_t offset = (i * 73 + i * i * 11) * 1000U;
     const float baseX = (i * 107 + i * i * 19 + 37) % (width + 160) - 80;
     const float x = baseX + orbWave(glassPhase(elapsedMs, 15000 + i * 270, i * 313)) / 8.0f;
-    const float y = (float)(((uint64_t)elapsedMs * speed +
-                              (uint64_t)((i * 73 + i * i * 11) % span) * 1000) %
-                             ((uint64_t)span * 1000)) / 1000.0f - radius;
+    const float y = (float)((wrappedMs[band] * speed + offset) % period) / 1000.0f - radius;
     const int alpha = 0x1A + (i % 4) * 4;
     drawRedCloudPatch(x, y, radius, alpha,
                       0x68 + (i % 5) * 8, 0x20 + (i % 3) * 7,

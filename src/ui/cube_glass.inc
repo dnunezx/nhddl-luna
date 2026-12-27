@@ -184,21 +184,30 @@ static void cubeGlassBuildFaces(CubeGlass *s,CubeVec angles,CubeVec size,CubeVec
   // Every face, corner and reflection offset shares this crystal's rotation.
   s->rotation=cubePrepareRotation(angles);
   s->rotation.yxz=yxz;
+  // The first two faces are opposite and together contain all eight corners.
+  CubeVec corners[8];
+  for(int f=0;f<2;f++)for(int j=0;j<4;j++) {
+    const float *v=cubeUnitMesh[f][j];
+    CubeVec q=cubeRotate((CubeVec){size.x*v[0],size.y*v[1],size.z*v[2]},&s->rotation);
+    corners[cubeUnitCorner[f][j]]=(CubeVec){q.x+s->position.x,q.y+s->position.y,q.z+s->position.z};
+  }
   for(int f=0;f<6;f++) {
     CubeGlassFace *face=&s->face[f];
     const float *normal=cubeUnitMesh[f][0]+3;
     face->normal=cubeRotate((CubeVec){normal[0],normal[1],normal[2]},&s->rotation);
     CubeVec centerFace={0,0,0};
     for(int j=0;j<4;j++) {
-      const float *v=cubeUnitMesh[f][j];
-      CubeVec q=cubeRotate((CubeVec){size.x*v[0],size.y*v[1],size.z*v[2]},&s->rotation);
-      face->v[j]=(CubeVec){q.x+s->position.x,q.y+s->position.y,q.z+s->position.z};
+      face->v[j]=corners[cubeUnitCorner[f][j]];
       centerFace.x+=face->v[j].x*.25f;centerFace.y+=face->v[j].y*.25f;centerFace.z+=face->v[j].z*.25f;
     }
     face->front=face->normal.x*(-camera.x-centerFace.x)+face->normal.y*(camera.y-centerFace.y)+
       face->normal.z*(camera.z-500-centerFace.z);
     if(face->front>0)s->visible|=1U<<f;
   }
+}
+static void cubeGlassProjectCorners(const CubeGlass *s,CubeVec camera,CubePoint *corners) {
+  for(int f=0;f<2;f++)for(int j=0;j<4;j++)
+    corners[cubeUnitCorner[f][j]]=cubeProject(s->face[f].v[j],camera);
 }
 static void cubeGlassBuild(CubeGlass *s,int row,const CubeMenu *m,CubeVec camera,float fade) {
   int index=row%CUBE_SCENE_CAPACITY;
@@ -244,7 +253,7 @@ static void cubeGlassBuild(CubeGlass *s,int row,const CubeMenu *m,CubeVec camera
   if(portal || !original) {
     // Off-axis faces can extend past a crop centered on the crystal.
     float left=640,top=480,right=0,bottom=0;
-    for(int f=0;f<6;f++)for(int j=0;j<4;j++) {
+    for(int f=0;f<2;f++)for(int j=0;j<4;j++) {
       CubePoint p=cubeProject(s->face[f].v[j],camera);
       left=fminf(left,p.x);top=fminf(top,p.y);
       right=fmaxf(right,p.x);bottom=fmaxf(bottom,p.y);
@@ -350,9 +359,7 @@ static float cubeGlassGlowWidth(const CubeGlass *s) {
 }
 static int cubeGlassOutline(const CubeGlass *s,CubeVec camera,CubePoint *inner,CubePoint *outer) {
   CubePoint corners[8];
-  for(int f=0;f<6;f++)for(int j=0;j<4;j++) {
-    corners[cubeUnitCorner[f][j]]=cubeProject(s->face[f].v[j],camera);
-  }
+  cubeGlassProjectCorners(s,camera,corners);
   /* Join the XOR silhouette edges into one closed contour. This uses the
    * exact projected glass vertices, not an independently sized selection box. */
   unsigned mask=0;

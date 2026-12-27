@@ -161,13 +161,14 @@ static void fileMenuSwitch(FileMenuWindow *window,int first) {
   fileMenuResume(&window->list);
 }
 
-static void fileMenuStep(FileMenuWindow *window,BrowserPane *pane) {
-  browserPaneStep(pane);
+static int fileMenuStep(FileMenuWindow *window,BrowserPane *pane) {
+  int changed=browserPaneStep(pane);
   if(window->restore && !pane->scanning) {
     window->list.first=window->restore;
     window->list.pageFocus.menuFocus=(LunaMenuFocus){0};
     window->restore=0;
   }
+  return changed;
 }
 
 static void fileMenuRoots(FileMenuWindow *window,BrowserPane *pane) {
@@ -1562,7 +1563,6 @@ typedef struct {
   uint64_t scannedBytes;
   int totalFiles;
   int files;
-  int lastFiles;
   int itemIndex;
   int itemCount;
   uint32_t startMs;
@@ -1578,16 +1578,16 @@ static int copyCancelled(CopyProgress *progress) {
 
 static void showCopyProgress(CopyProgress *progress, const char *name,
                              int force) {
+  // Force the start of each queued item. Files inside a folder share its timer.
+  uint32_t now = uiNowMs();
+  if (!force && now - progress->lastDrawMs < 250)
+    return;
+  progress->lastDrawMs = now;
+
   char status[160], footer[160];
   const char *basename = strrchr(name, '/');
   if (basename != NULL)
     name = basename + 1;
-  uint32_t now = uiNowMs();
-  if (!force && now - progress->lastDrawMs < 250 &&
-      progress->files == progress->lastFiles)
-    return;
-  progress->lastDrawMs = now;
-  progress->lastFiles = progress->files;
   uint32_t elapsed = now - progress->startMs;
   int percent = progress->totalBytes ?
       (int)((progress->bytes > progress->totalBytes ? progress->totalBytes :

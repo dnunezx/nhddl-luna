@@ -1,5 +1,6 @@
 // LUNA 2026
 #include "options.h"
+#include "cheat_storage.h"
 #include "common.h"
 #include "devices/devices.h"
 #include "ui/game_options.h"
@@ -133,8 +134,8 @@ static int writeAll(int fd, const void *buffer, size_t length) {
   return 0;
 }
 
-int commitConfigFile(const char *tempPath, const char *path) {
-  if (!strcmp(tempPath, path))
+int commitConfigFileBuffered(const char *tempPath, const char *path, void *buffer, size_t capacity) {
+  if (!buffer || !capacity || !strcmp(tempPath, path))
     return -EINVAL;
   // Keep the complete staged record until the destination is closed. On the
   // ATA filesystem, remove/rename has left neither file available after a
@@ -148,10 +149,9 @@ int commitConfigFile(const char *tempPath, const char *path) {
     close(source);
     return -EIO;
   }
-  char buffer[256];
   int result = 0;
-  int count;
-  while ((count = read(source, buffer, sizeof(buffer))) > 0) {
+  ssize_t count;
+  while ((count = read(source, buffer, capacity)) > 0) {
     if (writeAll(destination, buffer, (size_t)count)) {
       result = -EIO;
       break;
@@ -167,6 +167,11 @@ int commitConfigFile(const char *tempPath, const char *path) {
   }
   remove(tempPath);
   return 0;
+}
+
+int commitConfigFile(const char *tempPath, const char *path) {
+  char buffer[256];
+  return commitConfigFileBuffered(tempPath, path, buffer, sizeof(buffer));
 }
 
 static int readLastTitleFile(const char *path, char *titlePath, size_t titlePathSize,
@@ -490,8 +495,7 @@ static int titleConfigFileMissing(const char *path) {
   return 0;
 }
 
-// Generates ArgumentList from global and title-specific config file
-int getTitleLaunchArguments(ArgumentList *result, Target *target) {
+static int readTitleArguments(ArgumentList *result, Target *target, int *cheatSettingsAbsent) {
   struct DeviceMapEntry *device = target->device;
   if (device->metadev) { // Fallback to metadata device if set
     device = device->metadev;
@@ -520,8 +524,21 @@ int getTitleLaunchArguments(ArgumentList *result, Target *target) {
       snprintf(setName, sizeof(setName), "PS1SET-%s", target->discs->key);
     const char *configName = target->discs && target->discs->key[0] ? setName : target->name;
     size_t nameLength = strlen(configName);
+    // Check the primary and backup together, including differently cased names
+    // and unreadable entries. Only a complete /LUNA listing proves absence.
+    char cheatName[sizeof(LUNA_CHEAT_SETTINGS_FORMAT ".bak") + 11];
+    size_t cheatLength = 0;
+    if (!base && cheatSettingsAbsent && target->platform == TARGET_PS2 &&
+        target->id && strlen(target->id) == 11) {
+      snprintf(cheatName, sizeof(cheatName), LUNA_CHEAT_SETTINGS_FORMAT ".bak", target->id);
+      cheatLength = strlen(cheatName) - 4;
+    }
+    errno = 0;
     while ((entry = readdir(directory)) != NULL) {
       size_t entryLength = strlen(entry->d_name);
+      if (cheatLength && (entryLength == cheatLength || entryLength == cheatLength + 4) &&
+          !strncasecmp(entry->d_name, cheatName, entryLength))
+        cheatLength = 0;
       if (entryLength >= 9 && !strcmp(entry->d_name + entryLength - 9, ".yaml.bak"))
         entryLength -= 4;
       if (entry->d_type == DT_DIR || entryLength < nameLength + 5 ||
@@ -538,7 +555,10 @@ int getTitleLaunchArguments(ArgumentList *result, Target *target) {
       if (entryLength == nameLength + 5 && entry->d_name[nameLength] == '.')
         break;
     }
-    closedir(directory);
+    int complete = entry == NULL && errno == 0;
+    // Some PS2 drivers return the closed descriptor on success.
+    if (closedir(directory) >= 0 && complete && cheatLength)
+      *cheatSettingsAbsent = 1;
     if (filename[0] == '\0')
       continue;
     if (snprintf(targetPath, sizeof(targetPath), "%s/%s", directoryPath, filename) >= sizeof(targetPath))
@@ -564,6 +584,10 @@ int getTitleLaunchArguments(ArgumentList *result, Target *target) {
     return getTitleLaunchArguments(result, &first);
   }
   return 0;
+}
+
+int getTitleLaunchArguments(ArgumentList *result, Target *target) {
+  return readTitleArguments(result, target, NULL);
 }
 
 // UDPFS honors O_TRUNC on create and overwrite. Leave the destination in
@@ -1066,7 +1090,8 @@ ArgumentList *loadLaunchArgumentLists(Target *target) {
   }
   // Initialize title list and merge global into it
   ArgumentList *titleArguments = calloc(sizeof(ArgumentList), 1);
-  if ((res = getTitleLaunchArguments(titleArguments, target))) {
+  int cheatSettingsAbsent = 0;
+  if ((res = readTitleArguments(titleArguments, target, &cheatSettingsAbsent))) {
   }
   int titleLogoOverride = getArgument(titleArguments, "logo") != NULL;
   int titleCoreOverride = getArgument(titleArguments, "luna_core") != NULL;
@@ -1081,6 +1106,7 @@ ArgumentList *loadLaunchArgumentLists(Target *target) {
     free(titleArguments);
     result = globalArguments;
   }
+  result->cheatSettingsAbsent = cheatSettingsAbsent;
   Argument *logo = getArgument(result, "logo");
   if (titleLogoOverride && logo != NULL)
     logo->isGlobal = 0;

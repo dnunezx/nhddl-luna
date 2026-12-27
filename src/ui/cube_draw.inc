@@ -305,6 +305,11 @@ static int cubeDraw(CubeMenu *m,const char *status,int confirming,const LunaCube
     firstRow=m->firstRow;
     pastRow=firstRow+m->itemCount;
   }
+  // Only the expanded portal is visible once the submenu finishes opening.
+  if(submenuProgress>=1) {
+    firstRow=m->selected;
+    pastRow=firstRow+1;
+  }
   int sceneCount=pastRow-firstRow;
   int portal=m->submenuOpen?m->selected-firstRow:-1;
   CubeGlass scene[CUBE_DRAW_CAPACITY];int order[CUBE_DRAW_CAPACITY];

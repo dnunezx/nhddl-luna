@@ -280,17 +280,28 @@ static const char *formatCard(const char *stage,int platform,LunaVmcProgress pro
   if(platform==LUNA_VMC_PS2) {
     if(lunaCreateVMC8(stage,createProgress,&progress))return "Could not create the 8 MB card.";
   } else if(platform==LUNA_VMC_PS1) {
-    int fd=fileXioOpen(stage,FIO_O_WRONLY|FIO_O_CREAT|FIO_O_EXCL,0666);if(fd<0)return "Cannot create the card.";
-    int bad=0;unsigned char frame[128];
-    for(unsigned i=0;i<1024 && !bad;++i) {
-      memset(frame,0,sizeof(frame));
-      if(!i || i==63){frame[0]='M';frame[1]='C';}
-      else if(i<=15){frame[0]=0xa0;frame[8]=frame[9]=0xff;}
-      else if(i<=35){memset(frame,0xff,4);frame[8]=frame[9]=0xff;}
-      for(unsigned j=0;j<127;++j)frame[127]^=frame[j];
-      bad=ioAll(fd,frame,sizeof(frame),1);
-      if(progress && !(i%64))progress(i*100/1024);
+    // Keep the aligned 4 KiB transfer off the save worker's stack.
+    enum { framesPerWrite=32, frameBytes=128, batchBytes=framesPerWrite*frameBytes };
+    unsigned char (*frames)[frameBytes]=memalign(64,batchBytes);
+    if(!frames)return "Not enough memory to create the card.";
+    int fd=fileXioOpen(stage,FIO_O_WRONLY|FIO_O_CREAT|FIO_O_EXCL,0666);
+    if(fd<0){free(frames);return "Cannot create the card.";}
+    int bad=0;
+    for(unsigned base=0;base<1024 && !bad;base+=framesPerWrite) {
+      memset(frames,0,batchBytes);
+      // Only the first 64 frames contain metadata. Empty frames have zero XOR.
+      for(unsigned slot=0;slot<framesPerWrite && base+slot<64;++slot) {
+        unsigned i=base+slot;
+        unsigned char *frame=frames[slot];
+        if(!i || i==63){frame[0]='M';frame[1]='C';}
+        else if(i<=15){frame[0]=0xa0;frame[8]=frame[9]=0xff;}
+        else if(i<=35){memset(frame,0xff,4);frame[8]=frame[9]=0xff;}
+        for(unsigned j=0;j<127;++j)frame[127]^=frame[j];
+      }
+      bad=ioAll(fd,frames,batchBytes,1);
+      if(progress && !(base%64))progress(base*100/1024);
     }
+    free(frames);
     if(fileXioClose(fd)<0)bad=1;
     if(bad)return "Card creation was interrupted. Recover its staged copy.";
   } else return "Unknown memory card format.";

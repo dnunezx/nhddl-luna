@@ -31,6 +31,8 @@ typedef struct {
   int total;       // Total number of arguments
   Argument *first; // First argument
   Argument *last;  // Last argument
+  // Only valid for the same launch that scanned the title's metadata directory.
+  int cheatSettingsAbsent;
 } ArgumentList;
 
 // Writes full path to targetFileName into targetPath.
@@ -41,6 +43,8 @@ int buildConfigFilePath(char *targetPath, size_t targetSize, const char *targetM
 int configFileMissing(const char *path);
 // Copy a completed temporary config file into place before removing the temporary copy.
 int commitConfigFile(const char *tempPath, const char *path);
+// Same staged copy using the caller's scratch space for larger records.
+int commitConfigFileBuffered(const char *tempPath, const char *path, void *buffer, size_t capacity);
 int buildLegacyConfigFilePath(char *targetPath, size_t targetSize, const char *targetMountpoint,
                               const char *targetFileName);
 

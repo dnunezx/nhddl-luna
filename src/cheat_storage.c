@@ -28,7 +28,7 @@ static int settingsPath(Target *target, char *path, size_t size) {
   const char *root = metadataRoot(target);
   if (!root || !validID(target->id)) return -EINVAL;
   char filename[64];
-  snprintf(filename, sizeof(filename), "cheats-%s.cfg", target->id);
+  snprintf(filename, sizeof(filename), LUNA_CHEAT_SETTINGS_FORMAT, target->id);
   for (char *p = filename + 7; *p && *p != '.'; p++) *p = (char)toupper((unsigned char)*p);
   return buildConfigFilePath(path, size, root, filename);
 }
@@ -69,9 +69,11 @@ static int missingSettingsFile(const char *root, const char *path) {
 }
 
 static int readSettingsPath(const char *root, const char *path,
-                             LunaCheatSettings *settings) {
+                             LunaCheatSettings *settings, int settingsAbsent) {
   FILE *stream = fopen(path, "rb");
-  if (!stream) return missingSettingsFile(root, path);
+  // Still try the actual file. The listing only replaces a failed open's
+  // directory check, never a successful read or a parser error.
+  if (!stream) return settingsAbsent ? -ENOENT : missingSettingsFile(root, path);
   int result = lunaCheatSettingsRead(stream, settings);
   fclose(stream);
   return result;
@@ -124,7 +126,7 @@ int lunaCheatsLoad(Target *target, LunaCheatFile *file, char *path, size_t pathS
   return result;
 }
 
-int lunaCheatsLoadSettings(Target *target, LunaCheatSettings *settings) {
+static int loadSettings(Target *target, LunaCheatSettings *settings, int settingsAbsent) {
   memset(settings, 0, sizeof(*settings));
   // Nonstandard homebrew IDs have no cheat settings; their launches are unchanged.
   if (!target || !metadataRoot(target) || !validID(target->id)) return 0;
@@ -132,13 +134,17 @@ int lunaCheatsLoadSettings(Target *target, LunaCheatSettings *settings) {
   int result = settingsPath(target, path, sizeof(path));
   if (result) return result;
   const char *root = metadataRoot(target);
-  result = readSettingsPath(root, path, settings);
+  result = readSettingsPath(root, path, settings, settingsAbsent);
   if (!result) return 0;
   char backup[PATH_MAX + 8];
   snprintf(backup, sizeof(backup), "%s.bak", path);
-  int fallback = readSettingsPath(root, backup, settings);
+  int fallback = readSettingsPath(root, backup, settings, settingsAbsent);
   if (!fallback) return 0;
   return result == -ENOENT && fallback == -ENOENT ? 0 : result;
+}
+
+int lunaCheatsLoadSettings(Target *target, LunaCheatSettings *settings) {
+  return loadSettings(target, settings, 0);
 }
 
 int lunaCheatsSaveSettings(Target *target, const LunaCheatSettings *settings) {
@@ -172,11 +178,16 @@ int lunaCheatsSaveSettings(Target *target, const LunaCheatSettings *settings) {
 
 int lunaCheatsPrepare(Target *target, const LunaCheatSettings *settings,
                       char **payload, char *error, size_t size) {
+  return lunaCheatsPrepareForLaunch(target, settings, 0, payload, error, size);
+}
+
+int lunaCheatsPrepareForLaunch(Target *target, const LunaCheatSettings *settings,
+                               int settingsAbsent, char **payload, char *error, size_t size) {
   *payload = NULL;
   error[0] = 0;
   LunaCheatSettings saved;
   if (!settings) {
-    int result = lunaCheatsLoadSettings(target, &saved);
+    int result = loadSettings(target, &saved, settingsAbsent);
     if (result) {
       snprintf(error, size, lunaText("Could not read cheat settings. Open Cheats and change an option."));
       return result;

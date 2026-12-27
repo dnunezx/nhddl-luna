@@ -22,6 +22,8 @@ static u64 crystalColor(CubeVec tint,float amount,float glint) {
  * of assuming OSDSYS's fixed 640x224 field and XYOFFSET. */
 static void crystalBuild(CubeCrystalFace *faces,const CubeGlass *s,CubeVec camera) {
   CubePoint center=cubeProject(s->position,camera);
+  CubePoint corners[8];
+  cubeGlassProjectCorners(s,camera,corners);
   CubeVec tint=cubeStyleTint(s->style);
   float focus=s->highlight;
   if(s->style->color==LUNA_CUBE_COLOR_ORIGINAL)
@@ -35,7 +37,7 @@ static void crystalBuild(CubeCrystalFace *faces,const CubeGlass *s,CubeVec camer
     CubeVec n=s->face[f].normal;
     n.x=-n.x;n.y=-n.y;
     for(int j=0;j<4;j++) {
-      CubePoint p=cubeProject(s->face[f].v[j],camera);
+      CubePoint p=corners[cubeUnitCorner[f][j]];
       CubeCrystalVertex *v=&face->v[j];
       float x=(p.x-320)/500,y=(p.y-240)/500;
       float inv=1/sqrtf(1+x*x+y*y);

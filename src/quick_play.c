@@ -18,6 +18,10 @@ static char recordPath[PATH_MAX + 1];
 static char tempPath[PATH_MAX + 1];
 static int slot = -1;
 
+enum { QUICK_PLAY_IO_BYTES = 8192 };
+_Static_assert(ROCKET_QUICK_PLAY_PIXELS >= QUICK_PLAY_IO_BYTES + 63,
+               "Cover storage must fit a cache-line aligned transfer buffer");
+
 static int readAll(int fd, void *buffer, size_t length) {
   uint8_t *bytes = buffer;
   while (length) {
@@ -62,7 +66,7 @@ static int removeRecord(void) {
   return fd < 0 ? -1 : close(fd);
 }
 
-static int readRecord(const char *path, RocketQuickPlay *header) {
+static int readRecord(const char *path, RocketQuickPlay *header, uint8_t *buffer, size_t capacity) {
   int fd = open(path, O_RDONLY);
   if (fd < 0) return -1;
   off_t size = lseek(fd, 0, SEEK_END);
@@ -72,11 +76,10 @@ static int readRecord(const char *path, RocketQuickPlay *header) {
       size != (off_t)(sizeof(*header) + header->payloadBytes))
     goto done;
 
-  uint8_t buffer[2048];
-  uint32_t remaining = header->payloadBytes;
+  size_t remaining = header->payloadBytes;
   uint32_t hash = 2166136261u;
   while (remaining) {
-    uint32_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+    size_t count = remaining < capacity ? remaining : capacity;
     if (readAll(fd, buffer, count)) goto done;
     for (size_t i = 0; i < count; i++) hash = (hash ^ buffer[i]) * 16777619u;
     remaining -= count;
@@ -87,12 +90,18 @@ done:
   return result;
 }
 
-static int publishRecord(const RocketQuickPlay *expected) {
+static int publishRecord(const RocketQuickPlay *expected, uint8_t *payload) {
+  // The stage is closed. Its original pixels are no longer needed, so both
+  // checks and the copy can share one aligned slice of the cover allocation.
+  // The expected header and hashes stay independent of all three reads.
+  uint8_t small[sizeof(RocketQuickPlay)];
+  uint8_t *buffer = payload ? payload + (-(uintptr_t)payload & 63u) : small;
+  size_t capacity = payload ? QUICK_PLAY_IO_BYTES : sizeof(small);
   RocketQuickPlay checked;
-  if (readRecord(tempPath, &checked) || memcmp(expected, &checked, sizeof(checked)))
+  if (readRecord(tempPath, &checked, buffer, capacity) || memcmp(expected, &checked, sizeof(checked)))
     return -1;
   if (slot < 0) {
-    if (commitConfigFile(tempPath, recordPath)) return -1;
+    if (commitConfigFileBuffered(tempPath, recordPath, buffer, capacity)) return -1;
   } else if (rename(tempPath, recordPath)) {
     // Some filesystems need the old name removed before renaming a replacement.
     remove(recordPath);
@@ -106,11 +115,12 @@ static int publishRecord(const RocketQuickPlay *expected) {
     {
       // The card may lack rename support. The verified stage stays available
       // until the copy closes, and readers reject an incomplete destination.
-      if (commitConfigFile(tempPath, recordPath)) return -1;
+      if (commitConfigFileBuffered(tempPath, recordPath, buffer, capacity)) return -1;
     }
   }
 verify:
-  return readRecord(recordPath, &checked) || memcmp(expected, &checked, sizeof(checked)) ? -1 : 0;
+  return readRecord(recordPath, &checked, buffer, capacity) ||
+         memcmp(expected, &checked, sizeof(checked)) ? -1 : 0;
 }
 
 // Match the older bridge's bilinear filter and conversion from inverted GS alpha.
@@ -185,7 +195,7 @@ int quickPlayExport(Target *target) {
     }
     header.headerHash = rocketQuickPlayHeaderHash(&header);
     if (!writeFile(tempPath, &header, sizeof(header), payload, header.payloadBytes))
-      result = publishRecord(&header);
+      result = publishRecord(&header, payload);
     free(payload);
   }
   remove(tempPath);
@@ -195,7 +205,8 @@ int quickPlayExport(Target *target) {
 
 Target *quickPlayFindTarget(TargetList *titles) {
   RocketQuickPlay header;
-  if (slot < 0 || !titles || readRecord(recordPath, &header)) return NULL;
+  uint8_t buffer[2048];
+  if (slot < 0 || !titles || readRecord(recordPath, &header, buffer, sizeof(buffer))) return NULL;
   Target *match = NULL;
   for (Target *target = titles->first; target; target = target->next) {
     if (target->platform != TARGET_PS2 || !target->id || !target->fullPath ||

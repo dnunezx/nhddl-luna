@@ -251,22 +251,25 @@ static int reserveEntry(BrowserPane *pane, size_t nameLength) {
   return 1;
 }
 
-static void loadMetadata(BrowserPane *pane, BrowserEntry *entry) {
+static int loadMetadata(BrowserPane *pane, BrowserEntry *entry) {
   char path[PATH_MAX + 1];
   struct stat info;
   int length = snprintf(path, sizeof(path), "%s%s%s", pane->path,
       pane->path[strlen(pane->path) - 1] == '/' ? "" : "/", entry->name);
   entry->metadataLoaded = 1;
-  if (length < 0 || (size_t)length >= sizeof(path)) return;
+  if (length < 0 || (size_t)length >= sizeof(path)) return 0;
   entry->hasSize = stat(path, &info) == 0;
   if (entry->hasSize) {
+    int wasDirectory = entry->isDirectory;
     entry->size = info.st_size > 0 ? (uint64_t)info.st_size : 0;
     entry->modified = info.st_mtime;
     entry->isDirectory = S_ISDIR(info.st_mode);
+    return wasDirectory != entry->isDirectory;
   }
+  return 0;
 }
 
-void browserPaneStep(BrowserPane *pane) {
+int browserPaneStep(BrowserPane *pane) {
   if (pane->scanning) {
     // Yield to drawing/input after a small batch; no per-file stat for known types.
     for (int batch = 0; batch < 32; batch++) {
@@ -302,20 +305,21 @@ void browserPaneStep(BrowserPane *pane) {
         pane->visible[pane->visibleCount++] = pane->count;
       pane->count++;
     }
-    return;
+    return 1;
   }
   // Visible rows first. Name browsing avoids stat calls for off-screen files.
   for (int i = pane->selected; i < pane->visibleCount && i < pane->selected + 12; i++) {
     BrowserEntry *entry = browserPaneEntry(pane, i);
-    if (!entry->metadataLoaded) { loadMetadata(pane, entry); return; }
+    if (!entry->metadataLoaded) return loadMetadata(pane, entry);
   }
   if (pane->sort != BROWSER_SORT_NAME) {
-    int loaded = 0;
+    int loaded = 0, changed = 0;
     while (pane->metadataNext < pane->count && loaded < 8) {
       BrowserEntry *entry = &pane->entries[pane->metadataNext++];
-      if (!entry->metadataLoaded) { loadMetadata(pane, entry); loaded++; }
+      if (!entry->metadataLoaded) { changed |= loadMetadata(pane, entry); loaded++; }
     }
-    if (pane->metadataNext < pane->count) return;
-    if (pane->metadataNext == pane->count) { sortListing(pane); pane->metadataNext++; }
+    if (pane->metadataNext < pane->count) return changed;
+    if (pane->metadataNext == pane->count) { sortListing(pane); pane->metadataNext++; return 1; }
   }
+  return 0;
 }

@@ -329,13 +329,17 @@ int init(char *elfPath) {
         initialModules, 1);
   }
 
-  int res = 0;
   // Basic startup already loads MMCE. MX4SIO needs a clean driver setup.
-  initStorageModules(STORAGE_SETTINGS.enabled | initialModules | MODE_BASIC,
-                     (STORAGE_SETTINGS.enabled & MODE_MX4SIO) != 0);
+  ModeType wanted = STORAGE_SETTINGS.enabled | initialModules | MODE_BASIC;
+  ModeType failed = initStorageModules(wanted, (STORAGE_SETTINGS.enabled & MODE_MX4SIO) != 0);
 
-  // Initialize device map
-  if (initDevices() < 0) {
+  // Saved sources can override YAML defaults still present in the mode mask.
+  // Match storageRefresh: probe enabled and boot-required drivers that loaded.
+  ModeType loaded = LAUNCHER_OPTIONS.mode;
+  LAUNCHER_OPTIONS.mode = wanted & ~failed;
+  int res = initDevices();
+  LAUNCHER_OPTIONS.mode = loaded;
+  if (res < 0) {
     free(elfPath);
     return -EIO;
   }

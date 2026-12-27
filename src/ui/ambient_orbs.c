@@ -1117,6 +1117,11 @@ typedef struct {
   float opacity, remaining;
 } OrbTrailPoint;
 
+typedef struct {
+  float outerWidth, innerWidth;
+  uint64_t outerColor, innerColor;
+} OrbTrailStyle;
+
 // Outer halo and inner stroke, matching the original trail widths and alphas.
 static const struct {
   float baseWidth, extraWidth;
@@ -1825,9 +1830,8 @@ static void drawAmbientOrbs(int centerX, int centerY, int radiusX, int radiusY,
     for (int sample = 1; sample <= trailSegments; sample++)
       trailAges[sample] = sample * trailStepMs;
   }
-  const u32 outerTrailColor = orbLightColor(0x40, 0x78, 0xC8, 0, ORBS_COLOR_PART_TAILS);
-  const u32 innerTrailColor = orbLightColor(0xA0, 0xD8, 0xFF, 0, ORBS_COLOR_PART_TAILS);
-  const int trailProfileBound = anchoredTrail && bindOrbTrailProfile(outerTrailColor, innerTrailColor);
+  u32 outerTrailColor = 0, innerTrailColor = 0;
+  int trailProfileBound = 0;
   OrbMotion motion[ORB_TRAIL_SAMPLE_CAPACITY];
   uint32_t animationTime[ORB_TRAIL_SAMPLE_CAPACITY];
   uint32_t formationTime[ORB_TRAIL_SAMPLE_CAPACITY];
@@ -1835,6 +1839,9 @@ static void drawAmbientOrbs(int centerX, int centerY, int radiusX, int radiusY,
   float positionsX[ORB_COUNT], positionsY[ORB_COUNT];
   float depths[ORB_COUNT], opacities[ORB_COUNT];
   if (anchoredTrail) {
+    outerTrailColor = orbLightColor(0x40, 0x78, 0xC8, 0, ORBS_COLOR_PART_TAILS);
+    innerTrailColor = orbLightColor(0xA0, 0xD8, 0xFF, 0, ORBS_COLOR_PART_TAILS);
+    trailProfileBound = bindOrbTrailProfile(outerTrailColor, innerTrailColor);
     const int viewport[] = {centerX, centerY, radiusX, radiusY, gsGlobal->Width, gsGlobal->Height};
     if (memcmp(&orbTrailCache.formation, formation, sizeof(*formation)) ||
         memcmp(orbTrailCache.viewport, viewport, sizeof(viewport))) {
@@ -1919,6 +1926,23 @@ static void drawAmbientOrbs(int centerX, int centerY, int radiusX, int radiusY,
       (formation->to == ORB_SHAPE_LUNA ? toExtent : 0.0f);
   const float trailScale = (1.0f - logoStrength * 0.4f) *
                            (1.0f - playtimeWeight * 0.15f);
+  // Regular samples have unit opacity and share a style across all twelve orbs.
+  // Breakup ribbons use the same scratch space for their individually timed points.
+  union {
+    OrbTrailStyle style[ORB_PLAYTIME_TRAIL_SEGMENTS + 1];
+    OrbTrailPoint ribbon[ORB_TRAIL_SAMPLE_CAPACITY];
+  } trail;
+  if (!anchoredTrail) {
+    for (int sample = 0; sample <= trailSegments; sample++) {
+      const int remaining = trailSegments - sample;
+      trail.style[sample].outerWidth = (3 + remaining * 6 / trailSegments) * trailScale;
+      trail.style[sample].innerWidth = (2 + remaining * 3 / trailSegments) * trailScale;
+      trail.style[sample].outerColor = orbLightColor(0x40, 0x78, 0xC8,
+          4 + remaining * 28 / trailSegments, ORBS_COLOR_PART_TAILS);
+      trail.style[sample].innerColor = orbLightColor(0xA0, 0xD8, 0xFF,
+          5 + remaining * 45 / trailSegments, ORBS_COLOR_PART_TAILS);
+    }
+  }
   for (int i = 0; i < ORB_COUNT; i++) {
     const float x = positionsX[i];
     const float y = positionsY[i];
@@ -1926,10 +1950,8 @@ static void drawAmbientOrbs(int centerX, int centerY, int radiusX, int radiusY,
     const float opacity = opacities[i];
     float newX = x;
     float newY = y;
-    float newOpacity = opacity;
-    OrbTrailPoint trail[ORB_TRAIL_SAMPLE_CAPACITY];
     if (anchoredTrail)
-      trail[0] = (OrbTrailPoint){.x = x, .y = y, .opacity = opacity, .remaining = 1.0f};
+      trail.ribbon[0] = (OrbTrailPoint){.x = x, .y = y, .opacity = opacity, .remaining = 1.0f};
     for (int segment = 1; segment <= trailSegments; segment++) {
       float oldX, oldY, oldDepth, oldOpacity;
       if (cachedSamples[segment]) {
@@ -1944,41 +1966,22 @@ static void drawAmbientOrbs(int centerX, int centerY, int radiusX, int radiusY,
       }
       if (anchoredTrail) {
         const float remaining = (trailHistoryMs - trailAges[segment]) / (float)trailHistoryMs;
-        trail[segment] = (OrbTrailPoint){.x = oldX, .y = oldY, .opacity = oldOpacity, .remaining = remaining};
+        trail.ribbon[segment] = (OrbTrailPoint){.x = oldX, .y = oldY, .opacity = oldOpacity, .remaining = remaining};
         continue;
       }
-      const int oldOuterAlpha = (int)((4 + (trailSegments - segment) * 28 /
-                                      trailSegments) * oldOpacity);
-      const int newOuterAlpha = (int)((4 + (trailSegments - segment + 1) * 28 /
-                                      trailSegments) * newOpacity);
-      const int oldInnerAlpha = (int)((5 + (trailSegments - segment) * 45 /
-                                      trailSegments) * oldOpacity);
-      const int newInnerAlpha = (int)((5 + (trailSegments - segment + 1) * 45 /
-                                      trailSegments) * newOpacity);
-      const int oldOuterWidth = 3 + (trailSegments - segment) * 6 / trailSegments;
-      const int newOuterWidth = 3 + (trailSegments - segment + 1) * 6 / trailSegments;
-      const int oldInnerWidth = 2 + (trailSegments - segment) * 3 / trailSegments;
-      const int newInnerWidth = 2 + (trailSegments - segment + 1) * 3 / trailSegments;
-      if (oldOuterAlpha || newOuterAlpha)
-        drawOrbTrailSegment(oldX, oldY, newX, newY,
-                            oldOuterWidth * trailScale, newOuterWidth * trailScale, trailZ,
-                            orbLightColor(0x40, 0x78, 0xC8, oldOuterAlpha,
-                                          ORBS_COLOR_PART_TAILS),
-                            orbLightColor(0x40, 0x78, 0xC8, newOuterAlpha,
-                                          ORBS_COLOR_PART_TAILS));
-      if (oldInnerAlpha || newInnerAlpha)
-        drawOrbTrailSegment(oldX, oldY, newX, newY,
-                            oldInnerWidth * trailScale, newInnerWidth * trailScale, trailZ,
-                            orbLightColor(0xA0, 0xD8, 0xFF, oldInnerAlpha,
-                                          ORBS_COLOR_PART_TAILS),
-                            orbLightColor(0xA0, 0xD8, 0xFF, newInnerAlpha,
-                                          ORBS_COLOR_PART_TAILS));
+      const OrbTrailStyle *older = &trail.style[segment];
+      const OrbTrailStyle *newer = &trail.style[segment - 1];
+      drawOrbTrailSegment(oldX, oldY, newX, newY,
+                          older->outerWidth, newer->outerWidth, trailZ,
+                          older->outerColor, newer->outerColor);
+      drawOrbTrailSegment(oldX, oldY, newX, newY,
+                          older->innerWidth, newer->innerWidth, trailZ,
+                          older->innerColor, newer->innerColor);
       newX = oldX;
       newY = oldY;
-      newOpacity = oldOpacity;
     }
     if (anchoredTrail)
-      drawOrbTrailRibbon(trail, trailSegments, trailScale, trailZ,
+      drawOrbTrailRibbon(trail.ribbon, trailSegments, trailScale, trailZ,
                          outerTrailColor, innerTrailColor, trailProfileBound);
     if (opacity <= 0.0f)
       continue;

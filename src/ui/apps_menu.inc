@@ -118,12 +118,16 @@ static int appFileMatches(const char *name) {
   return length>4 && !strcasecmp(name+length-4,".elf");
 }
 static void appPickerStep(FileMenuWindow *window,BrowserPane *pane) {
-  fileMenuStep(window,pane);
+  int first=pane->count,visible=pane->visibleCount;
+  if(!fileMenuStep(window,pane))return;
+  // During a scan only newly appended entries need filtering. A final sort
+  // or a corrected directory flag can change earlier rows too.
+  if(!pane->scanning)first=visible=0;
   // Sorting restores a name in the unfiltered directory. Locate that
   // same entry in the ELF-only list before exposing it to the controls.
   BrowserEntry *highlight=browserPaneEntry(pane,pane->selected);
-  pane->visibleCount=0;
-  for(int i=0;i<pane->count;i++) {
+  pane->visibleCount=visible;
+  for(int i=first;i<pane->count;i++) {
     BrowserEntry *entry=&pane->entries[i];
     if(!entry->isDirectory && !appFileMatches(entry->name))continue;
     if(entry==highlight)pane->selected=pane->visibleCount;
