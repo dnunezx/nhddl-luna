@@ -22,7 +22,6 @@
 #define PSBBN_PREVIEW_SIZE 128
 #define CASE_THUMBNAIL_WIDTH 64
 #define CASE_THUMBNAIL_HEIGHT 96
-#define GRID_THUMBNAIL_CACHE_COUNT (GRID_PAGE_BUFFERS * GRID_PAGE_SIZE)
 
 typedef struct {
   uint8_t r, g, b, a;
@@ -46,26 +45,26 @@ static TargetList *collectionPrefetchTitles;
 static int collectionPrefetchSelected = -1, collectionPrefetchTotal, collectionPrefetchDirection;
 static uint32_t collectionPrefetchGeneration;
 static char collectionDemandPaths[COLLECTION_DEMAND_COUNT][COLLECTION_ART_PATH];
-GSTEXTURE *gridCoverTextures[GRID_PAGE_BUFFERS][GRID_CACHE_PAGE_SIZE];
-uint8_t gridCoverLoaded[GRID_PAGE_BUFFERS][GRID_CACHE_PAGE_SIZE];
-static uint8_t gridCoverAttempted[GRID_PAGE_BUFFERS][GRID_CACHE_PAGE_SIZE];
-static uint8_t gridCoverResolved[GRID_PAGE_BUFFERS][GRID_CACHE_PAGE_SIZE];
-static uint32_t gridPageGeneration[GRID_PAGE_BUFFERS];
+// The 3D shelf holds one visible page and a separate full-size preview.
+GSTEXTURE *gridCoverTextures[CASE_GRID_PAGE_SIZE];
+uint8_t gridCoverLoaded[CASE_GRID_PAGE_SIZE];
+static uint8_t gridCoverAttempted[CASE_GRID_PAGE_SIZE];
+static uint8_t gridCoverResolved[CASE_GRID_PAGE_SIZE];
+static uint32_t gridPageGeneration;
 typedef struct {
   char path[255];
   PSBBNPixel *pixels;
   int width, height;
   uint32_t lastUsed;
   uint8_t state; // 0: empty, 1: thumbnail, 2: missing file
-  uint8_t caseArtwork;
 } GridThumbnailCacheEntry;
-static GridThumbnailCacheEntry gridThumbnailCache[GRID_THUMBNAIL_CACHE_COUNT];
+static GridThumbnailCacheEntry gridThumbnailCache[CASE_GRID_PAGE_SIZE];
 static uint32_t gridThumbnailCacheClock;
-GSTEXTURE *gridSelectedTextures[GRID_SELECTED_BUFFERS];
-uint8_t gridSelectedLoaded[GRID_SELECTED_BUFFERS];
-static uint32_t gridSelectedGeneration[GRID_SELECTED_BUFFERS];
-static uint8_t gridSelectedStatus[GRID_SELECTED_BUFFERS]; // 0: idle, 1: loading, 2: ready, 3: missing
-static char gridSelectedPath[GRID_SELECTED_BUFFERS][255];
+GSTEXTURE *gridSelectedTexture;
+uint8_t gridSelectedLoaded;
+static uint32_t gridSelectedGeneration;
+static uint8_t gridSelectedStatus; // 0: idle, 1: loading, 2: ready, 3: missing
+static char gridSelectedPath[255];
 GSTEXTURE *orbsLogoTextures[ORBS_LOGO_CACHE_COUNT];
 uint8_t orbsLogoLoaded[ORBS_LOGO_CACHE_COUNT];
 static int orbsLogoTargets[ORBS_LOGO_CACHE_COUNT];
@@ -73,7 +72,6 @@ static uint8_t orbsLogoResolved[ORBS_LOGO_CACHE_COUNT];
 
 static const char artPath[] = "/ART";
 static const char psbbnArtPath[] = "/ART/PSBBN";
-static int gridCaseArtwork;
 
 extern void *_gp;
 static int classicArtThreadId = -1;
@@ -229,9 +227,7 @@ static int gridArtAccepting;
 static uint8_t gridArtStack[16384] __attribute__((aligned(16)));
 static struct {
   volatile int state; // 0: idle, 1: decoding, 2: ready
-  int thumbnail;
-  int buffer;
-  int slot;
+  int slot; // -1 for the full-size preview, otherwise a shelf thumbnail
   uint32_t generation;
   char path[255];
   GSTEXTURE texture;
@@ -282,23 +278,11 @@ static void stopGridArtWorker(void);
 static void scrollArtWorker(void);
 static void stopScrollArtWorker(void);
 
-void setGridCaseArtwork(int enabled) {
-  enabled = enabled != 0;
-  if (!enabled)
-    stopGridArtWorker();
-  if (gridCaseArtwork && !enabled) {
-    // Case thumbnails are larger than Grid's and have no use after exit.
-    for (int i = 0; i < GRID_THUMBNAIL_CACHE_COUNT; i++) {
-      GridThumbnailCacheEntry *entry = &gridThumbnailCache[i];
-      if (!entry->caseArtwork)
-        continue;
-      free(entry->pixels);
-      memset(entry, 0, sizeof(*entry));
-    }
-  }
-  gridCaseArtwork = enabled;
-  if (enabled)
-    startGridArtWorker();
+static void clearGridThumbnails(void) {
+  for (int i = 0; i < CASE_GRID_PAGE_SIZE; i++)
+    free(gridThumbnailCache[i].pixels);
+  memset(gridThumbnailCache, 0, sizeof(gridThumbnailCache));
+  gridThumbnailCacheClock = 0;
 }
 
 static char artPathBuffer[255];
@@ -323,24 +307,20 @@ int artCacheInit(void) {
     }
     psbbnCoverTextures[i]->Delayed = 1;
   }
-  for (int buffer = 0; buffer < GRID_PAGE_BUFFERS; buffer++) {
-    for (int i = 0; i < GRID_CACHE_PAGE_SIZE; i++) {
-      gridCoverTextures[buffer][i] = calloc(sizeof(GSTEXTURE), 1);
-      if (gridCoverTextures[buffer][i] == NULL) {
-        artCacheShutdown();
-        return -1;
-      }
-      gridCoverTextures[buffer][i]->Delayed = 1;
-    }
-  }
-  for (int buffer = 0; buffer < GRID_SELECTED_BUFFERS; buffer++) {
-    gridSelectedTextures[buffer] = calloc(sizeof(GSTEXTURE), 1);
-    if (gridSelectedTextures[buffer] == NULL) {
+  for (int i = 0; i < CASE_GRID_PAGE_SIZE; i++) {
+    gridCoverTextures[i] = calloc(sizeof(GSTEXTURE), 1);
+    if (gridCoverTextures[i] == NULL) {
       artCacheShutdown();
       return -1;
     }
-    gridSelectedTextures[buffer]->Delayed = 1;
+    gridCoverTextures[i]->Delayed = 1;
   }
+  gridSelectedTexture = calloc(sizeof(GSTEXTURE), 1);
+  if (gridSelectedTexture == NULL) {
+    artCacheShutdown();
+    return -1;
+  }
+  gridSelectedTexture->Delayed = 1;
   for (int i = 0; i < ORBS_LOGO_CACHE_COUNT; i++) {
     orbsLogoTextures[i] = calloc(sizeof(GSTEXTURE), 1);
     if (orbsLogoTextures[i] == NULL) {
@@ -1280,14 +1260,11 @@ void adoptCollectionCoversForOrbit(void) {
 }
 
 void releaseGridTexture(GSTEXTURE *texture) {
-  for (int buffer = 0; buffer < GRID_SELECTED_BUFFERS; buffer++) {
-    if (texture == gridSelectedTextures[buffer]) {
-      gridSelectedGeneration[buffer]++;
-      gridSelectedStatus[buffer] = 0;
-      gridSelectedPath[buffer][0] = '\0';
-      gridSelectedLoaded[buffer] = 0;
-      break;
-    }
+  if (texture == gridSelectedTexture) {
+    gridSelectedGeneration++;
+    gridSelectedStatus = 0;
+    gridSelectedPath[0] = '\0';
+    gridSelectedLoaded = 0;
   }
   if (texture->Vram != 0)
     gsKit_TexManager_free(gsGlobal, texture);
@@ -1735,9 +1712,7 @@ static int gridArtworkPath(Target *target, char *path, size_t capacity) {
   device = target->device->metadev ? target->device->metadev : target->device;
   if (device->mountpoint == NULL)
     return -1;
-  int length = gridCaseArtwork ? snprintf(path, capacity, "%s/ART/%s_COV.png", device->mountpoint, target->id)
-      : snprintf(path, capacity, "%s%s/%s.png", device->mountpoint,
-                 psbbnArtPath, target->id);
+  int length = snprintf(path, capacity, "%s/ART/%s_COV.png", device->mountpoint, target->id);
   return length >= 0 && length < (int)capacity ? 0 : -1;
 }
 
@@ -1749,9 +1724,8 @@ static int gridArtworkMissing(const char *path) {
 }
 
 static int findGridThumbnail(const char *path) {
-  for (int i = 0; i < GRID_THUMBNAIL_CACHE_COUNT; i++) {
-    if (gridThumbnailCache[i].state && gridThumbnailCache[i].caseArtwork == gridCaseArtwork &&
-        !strcmp(gridThumbnailCache[i].path, path))
+  for (int i = 0; i < CASE_GRID_PAGE_SIZE; i++) {
+    if (gridThumbnailCache[i].state && !strcmp(gridThumbnailCache[i].path, path))
       return i;
   }
   return -1;
@@ -1760,9 +1734,7 @@ static int findGridThumbnail(const char *path) {
 static void rememberGridThumbnail(const char *path, const PSBBNPixel *pixels,
                                    int width, int height) {
   int victim = -1;
-  // Keep at most one case page in RAM; Grid can retain its smaller 64x64 tiles.
-  int limit = gridCaseArtwork ? CASE_GRID_PAGE_SIZE : GRID_THUMBNAIL_CACHE_COUNT;
-  for (int i = 0; i < limit; i++) {
+  for (int i = 0; i < CASE_GRID_PAGE_SIZE; i++) {
     if (!gridThumbnailCache[i].state) {
       victim = i;
       break;
@@ -1786,7 +1758,6 @@ static void rememberGridThumbnail(const char *path, const PSBBNPixel *pixels,
   entry->height = height;
   entry->lastUsed = ++gridThumbnailCacheClock;
   entry->state = pixels != NULL ? 1 : 2;
-  entry->caseArtwork = gridCaseArtwork;
 }
 
 static int loadGridCoverArt(Target *target, GSTEXTURE *texture, int thumbnail) {
@@ -1829,10 +1800,8 @@ static int loadGridCoverArt(Target *target, GSTEXTURE *texture, int thumbnail) {
   texture->Filter = GS_FILTER_LINEAR;
 
   if (thumbnail) {
-    int width = gridCaseArtwork ? CASE_THUMBNAIL_WIDTH : GRID_THUMBNAIL_SIZE;
-    int height = gridCaseArtwork ? CASE_THUMBNAIL_HEIGHT : GRID_THUMBNAIL_SIZE;
-    if (gridCaseArtwork)
-      caseThumbnailSize(texture->Width, texture->Height, &width, &height);
+    int width, height;
+    caseThumbnailSize(texture->Width, texture->Height, &width, &height);
     PSBBNPixel *pixels = createArtThumbnail((const PSBBNPixel *)texture->Mem,
         texture->Width, texture->Height, width, height);
     if (pixels == NULL) {
@@ -1910,11 +1879,9 @@ static void gridArtWorker(void) {
     gridArtJob.result = decodeCoverPNGTextureRGBA(gsGlobal, &decoded, gridArtJob.path, NULL);
     if (gridArtJob.result == 0 && decoded.Mem != NULL &&
         decoded.Width > 0 && decoded.Height > 0) {
-      if (gridArtJob.thumbnail == 1 || gridArtJob.thumbnail == 3) {
-        int width = gridArtJob.thumbnail == 3 ? CASE_THUMBNAIL_WIDTH : GRID_THUMBNAIL_SIZE;
-        int height = gridArtJob.thumbnail == 3 ? CASE_THUMBNAIL_HEIGHT : GRID_THUMBNAIL_SIZE;
-        if (gridArtJob.thumbnail == 3)
-          caseThumbnailSize(decoded.Width, decoded.Height, &width, &height);
+      if (gridArtJob.slot >= 0) {
+        int width, height;
+        caseThumbnailSize(decoded.Width, decoded.Height, &width, &height);
         PSBBNPixel *pixels = createArtThumbnail((const PSBBNPixel *)decoded.Mem,
             decoded.Width, decoded.Height, width, height);
         if (pixels == NULL) {
@@ -1972,45 +1939,41 @@ int serviceGridArt(void) {
   if (gridArtThreadId < 0 || gridArtJob.state != 2)
     return 0;
   __asm__ __volatile__("" ::: "memory");
-  if (gridArtJob.thumbnail) {
-    int buffer = gridArtJob.buffer;
+  if (gridArtJob.slot >= 0) {
     int slot = gridArtJob.slot;
-    if (gridArtJob.generation == gridPageGeneration[buffer] &&
-        gridCoverAttempted[buffer][slot] && !gridCoverResolved[buffer][slot]) {
+    if (gridArtJob.generation == gridPageGeneration &&
+        gridCoverAttempted[slot] && !gridCoverResolved[slot]) {
       if (gridArtJob.result == 0) {
-        GSTEXTURE *texture = gridCoverTextures[buffer][slot];
+        GSTEXTURE *texture = gridCoverTextures[slot];
         releaseGridTexture(texture);
         *texture = gridArtJob.texture;
         memset(&gridArtJob.texture, 0, sizeof(gridArtJob.texture));
-        gridCoverLoaded[buffer][slot] = 1;
-        if (gridArtJob.thumbnail == 1 || gridArtJob.thumbnail == 3)
-          rememberGridThumbnail(gridArtJob.path, (const PSBBNPixel *)texture->Mem,
-                                 texture->Width, texture->Height);
+        gridCoverLoaded[slot] = 1;
+        rememberGridThumbnail(gridArtJob.path, (const PSBBNPixel *)texture->Mem,
+                              texture->Width, texture->Height);
         // Refresh can evict these pixels before drawing. Inline uploads retain
         // Mem until queue_exec, so bind only in the renderer after replacements.
-      } else if (gridArtJob.missingFile &&
-                 (gridArtJob.thumbnail == 1 || gridArtJob.thumbnail == 3)) {
+      } else if (gridArtJob.missingFile) {
         rememberGridThumbnail(gridArtJob.path, NULL, 0, 0);
       }
-      gridCoverResolved[buffer][slot] = 1;
+      gridCoverResolved[slot] = 1;
     }
   } else {
-    int buffer = gridArtJob.buffer;
-    if (gridArtJob.generation == gridSelectedGeneration[buffer] &&
-        gridSelectedStatus[buffer] == 1 &&
-        strcmp(gridSelectedPath[buffer], gridArtJob.path) == 0) {
-      GSTEXTURE *texture = gridSelectedTextures[buffer];
+    if (gridArtJob.generation == gridSelectedGeneration &&
+        gridSelectedStatus == 1 &&
+        strcmp(gridSelectedPath, gridArtJob.path) == 0) {
+      GSTEXTURE *texture = gridSelectedTexture;
       releaseGridTexture(texture);
-      snprintf(gridSelectedPath[buffer], sizeof(gridSelectedPath[buffer]),
+      snprintf(gridSelectedPath, sizeof(gridSelectedPath),
                "%s", gridArtJob.path);
       if (gridArtJob.result == 0) {
         *texture = gridArtJob.texture;
         memset(&gridArtJob.texture, 0, sizeof(gridArtJob.texture));
-        gridSelectedLoaded[buffer] = 1;
-        gridSelectedStatus[buffer] = 2;
+        gridSelectedLoaded = 1;
+        gridSelectedStatus = 2;
         // Upload while drawing, after the page/selection cache is refreshed.
       } else {
-        gridSelectedStatus[buffer] = 3;
+        gridSelectedStatus = 3;
       }
     }
   }
@@ -2020,49 +1983,45 @@ int serviceGridArt(void) {
   return 1;
 }
 
+void resetGridPage(void) {
+  gridPageGeneration++;
+  for (int slot = 0; slot < CASE_GRID_PAGE_SIZE; slot++) {
+    releaseGridTexture(gridCoverTextures[slot]);
+    gridCoverLoaded[slot] = 0;
+    gridCoverAttempted[slot] = 0;
+    gridCoverResolved[slot] = 0;
+  }
+}
+
 void releaseGridCovers(void) {
-  // Invalidate generations only after the decoder has stopped touching the
-  // heap. The destination view must never decode alongside a retiring job.
+  // Finish decoding before freeing the page and preview.
   stopGridArtWorker();
-  for (int buffer = 0; buffer < GRID_PAGE_BUFFERS; buffer++) {
-    gridPageGeneration[buffer]++;
-    for (int slot = 0; slot < GRID_CACHE_PAGE_SIZE; slot++) {
-      releaseGridTexture(gridCoverTextures[buffer][slot]);
-      gridCoverLoaded[buffer][slot] = 0;
-      gridCoverAttempted[buffer][slot] = 0;
-      gridCoverResolved[buffer][slot] = 0;
-    }
-  }
-  for (int buffer = 0; buffer < GRID_SELECTED_BUFFERS; buffer++) {
-    releaseGridTexture(gridSelectedTextures[buffer]);
-    gridSelectedLoaded[buffer] = 0;
-  }
+  resetGridPage();
+  releaseGridTexture(gridSelectedTexture);
 }
 
-static void resetGridPageBuffer(int buffer) {
-  gridPageGeneration[buffer]++;
-  for (int slot = 0; slot < GRID_CACHE_PAGE_SIZE; slot++) {
-    releaseGridTexture(gridCoverTextures[buffer][slot]);
-    gridCoverLoaded[buffer][slot] = 0;
-    gridCoverAttempted[buffer][slot] = 0;
-    gridCoverResolved[buffer][slot] = 0;
-  }
+void resetGridArt(void) {
+  // A case style change can reuse the same cached thumbnails.
+  releaseGridCovers();
+  startGridArtWorker();
 }
 
-int gridPageSlotReady(int buffer, int slot) {
-  return buffer >= 0 && buffer < GRID_PAGE_BUFFERS &&
-         slot >= 0 && slot < GRID_CACHE_PAGE_SIZE && gridCoverResolved[buffer][slot];
+void closeGridArt(void) {
+  releaseGridCovers();
+  clearGridThumbnails();
+}
+
+int gridPageSlotReady(int slot) {
+  return slot >= 0 && slot < CASE_GRID_PAGE_SIZE && gridCoverResolved[slot];
 }
 
 // Queue one requested tile first, then resume the remaining slots in order.
 // A missing PNG still resolves its slot so the page can show a placeholder.
-int loadGridPageStep(TargetList *titles, int pageBase, int buffer, int *nextSlot,
-                     int prioritySlot, int *didLoadArtwork) {
-  const int pageSize = gridCaseArtwork ? CASE_GRID_PAGE_SIZE : GRID_PAGE_SIZE;
-  *didLoadArtwork = 0;
+int loadGridPageStep(TargetList *titles, int pageBase, int *nextSlot, int prioritySlot) {
+  const int pageSize = CASE_GRID_PAGE_SIZE;
   if (!gridArtAccepting) {
     for (int slot = 0; slot < pageSize; slot++) {
-      if (!gridCoverResolved[buffer][slot])
+      if (!gridCoverResolved[slot])
         return 0;
     }
     return 1;
@@ -2070,10 +2029,10 @@ int loadGridPageStep(TargetList *titles, int pageBase, int buffer, int *nextSlot
   if (gridArtThreadId >= 0) {
     while (1) {
       int slot = prioritySlot >= 0 && prioritySlot < pageSize &&
-                 !gridCoverAttempted[buffer][prioritySlot]
+                 !gridCoverAttempted[prioritySlot]
           ? prioritySlot : -1;
       if (slot < 0) {
-        while (*nextSlot < pageSize && gridCoverAttempted[buffer][*nextSlot])
+        while (*nextSlot < pageSize && gridCoverAttempted[*nextSlot])
           (*nextSlot)++;
         if (*nextSlot >= pageSize)
           break;
@@ -2081,52 +2040,47 @@ int loadGridPageStep(TargetList *titles, int pageBase, int buffer, int *nextSlot
       }
       int targetIdx = pageBase + slot;
       if (targetIdx >= titles->total) {
-        gridCoverAttempted[buffer][slot] = 1;
-        gridCoverResolved[buffer][slot] = 1;
+        gridCoverAttempted[slot] = 1;
+        gridCoverResolved[slot] = 1;
         continue;
       }
       Target *target = getTargetByIdx(titles, targetIdx);
       char path[255];
       if (gridArtworkPath(target, path, sizeof(path)) < 0) {
-        gridCoverAttempted[buffer][slot] = 1;
-        gridCoverResolved[buffer][slot] = 1;
+        gridCoverAttempted[slot] = 1;
+        gridCoverResolved[slot] = 1;
         continue;
       }
       if (findGridThumbnail(path) >= 0) {
-        gridCoverLoaded[buffer][slot] =
-            loadGridCoverArt(target, gridCoverTextures[buffer][slot], 1) == 0;
-        gridCoverAttempted[buffer][slot] = 1;
-        gridCoverResolved[buffer][slot] = 1;
-        *didLoadArtwork = 1;
+        gridCoverLoaded[slot] =
+            loadGridCoverArt(target, gridCoverTextures[slot], 1) == 0;
+        gridCoverAttempted[slot] = 1;
+        gridCoverResolved[slot] = 1;
       } else if (gridArtJob.state == 0) {
-        gridArtJob.thumbnail = gridCaseArtwork ? 3 : 1;
-        gridArtJob.buffer = buffer;
         gridArtJob.slot = slot;
-        gridArtJob.generation = gridPageGeneration[buffer];
+        gridArtJob.generation = gridPageGeneration;
         snprintf(gridArtJob.path, sizeof(gridArtJob.path), "%s", path);
         gridArtJob.state = 1;
-        gridCoverAttempted[buffer][slot] = 1;
+        gridCoverAttempted[slot] = 1;
         SignalSema(gridArtWakeSema);
-        *didLoadArtwork = 1;
       }
       break;
     }
     for (int slot = 0; slot < pageSize; slot++) {
-      if (!gridCoverResolved[buffer][slot])
+      if (!gridCoverResolved[slot])
         return 0;
     }
     return 1;
   }
   if (prioritySlot >= 0 && prioritySlot < pageSize &&
-      !gridCoverAttempted[buffer][prioritySlot]) {
+      !gridCoverAttempted[prioritySlot]) {
     int targetIdx = pageBase + prioritySlot;
-    gridCoverAttempted[buffer][prioritySlot] = 1;
-    gridCoverResolved[buffer][prioritySlot] = 1;
+    gridCoverAttempted[prioritySlot] = 1;
+    gridCoverResolved[prioritySlot] = 1;
     if (targetIdx < titles->total) {
       Target *target = getTargetByIdx(titles, targetIdx);
-      gridCoverLoaded[buffer][prioritySlot] =
-          (loadGridCoverArt(target, gridCoverTextures[buffer][prioritySlot], 1) == 0);
-      *didLoadArtwork = 1;
+      gridCoverLoaded[prioritySlot] =
+          (loadGridCoverArt(target, gridCoverTextures[prioritySlot], 1) == 0);
     }
     return 0;
   }
@@ -2134,59 +2088,49 @@ int loadGridPageStep(TargetList *titles, int pageBase, int buffer, int *nextSlot
     int slot = (*nextSlot)++;
     int targetIdx = pageBase + slot;
 
-    if (gridCoverAttempted[buffer][slot])
+    if (gridCoverAttempted[slot])
       continue;
-    gridCoverAttempted[buffer][slot] = 1;
-    gridCoverResolved[buffer][slot] = 1;
+    gridCoverAttempted[slot] = 1;
+    gridCoverResolved[slot] = 1;
 
     if (targetIdx < titles->total) {
       Target *target = getTargetByIdx(titles, targetIdx);
-      gridCoverLoaded[buffer][slot] =
-          (loadGridCoverArt(target, gridCoverTextures[buffer][slot], 1) == 0);
-      *didLoadArtwork = 1;
+      gridCoverLoaded[slot] =
+          (loadGridCoverArt(target, gridCoverTextures[slot], 1) == 0);
       break;
     }
   }
   return *nextSlot >= pageSize;
 }
 
-int refreshGridSelectedCover(Target *target, int buffer) {
+int refreshGridSelectedCover(Target *target) {
   if (!gridArtAccepting)
-    return gridSelectedStatus[buffer] == 2 ? 1 : gridSelectedStatus[buffer] == 3 ? 0 : -1;
+    return gridSelectedStatus == 2 ? 1 : gridSelectedStatus == 3 ? 0 : -1;
   if (gridArtThreadId >= 0) {
     char path[255];
     int pathResult = gridArtworkPath(target, path, sizeof(path));
     if (pathResult < 0)
       return 0;
-    if (strcmp(gridSelectedPath[buffer], path) != 0) {
-      releaseGridTexture(gridSelectedTextures[buffer]);
-      snprintf(gridSelectedPath[buffer], sizeof(gridSelectedPath[buffer]), "%s", path);
+    if (strcmp(gridSelectedPath, path) != 0) {
+      releaseGridTexture(gridSelectedTexture);
+      snprintf(gridSelectedPath, sizeof(gridSelectedPath), "%s", path);
     }
-    if (gridSelectedStatus[buffer] == 2)
+    if (gridSelectedStatus == 2)
       return 1;
-    if (gridSelectedStatus[buffer] == 3)
+    if (gridSelectedStatus == 3)
       return 0;
-    if (gridSelectedStatus[buffer] == 1 || gridArtJob.state != 0)
+    if (gridSelectedStatus == 1 || gridArtJob.state != 0)
       return -1;
-    gridArtJob.thumbnail = 0;
-    gridArtJob.buffer = buffer;
     gridArtJob.slot = -1;
-    gridArtJob.generation = gridSelectedGeneration[buffer];
+    gridArtJob.generation = gridSelectedGeneration;
     snprintf(gridArtJob.path, sizeof(gridArtJob.path), "%s", path);
     gridArtJob.state = 1;
-    gridSelectedStatus[buffer] = 1;
+    gridSelectedStatus = 1;
     SignalSema(gridArtWakeSema);
     return -1;
   }
-  gridSelectedLoaded[buffer] = (loadGridCoverArt(target, gridSelectedTextures[buffer], 0) == 0);
-  return gridSelectedLoaded[buffer];
-}
-
-void prepareGridPageBuffer(int buffer, int pageBase, int *pageBases, int *pageComplete, int *pageNextSlot) {
-  resetGridPageBuffer(buffer);
-  pageBases[buffer] = pageBase;
-  pageComplete[buffer] = 0;
-  pageNextSlot[buffer] = 0;
+  gridSelectedLoaded = (loadGridCoverArt(target, gridSelectedTexture, 0) == 0);
+  return gridSelectedLoaded;
 }
 
 static void loadPSBBNCoverCacheEntry(TargetList *titles, int selectedTitleIdx, int cacheIdx,
@@ -3006,32 +2950,23 @@ void artCacheShutdown(void) {
     psbbnCoverSourceHeight[i] = 0;
     psbbnCoverLoaded[i] = 0;
   }
-  for (int buffer = 0; buffer < GRID_PAGE_BUFFERS; buffer++) {
-    for (int i = 0; i < GRID_CACHE_PAGE_SIZE; i++) {
-      if (gridCoverTextures[buffer][i] != NULL) {
-        free(gridCoverTextures[buffer][i]->Mem);
-        free(gridCoverTextures[buffer][i]->Clut);
-        free(gridCoverTextures[buffer][i]);
-        gridCoverTextures[buffer][i] = NULL;
-      }
-      gridCoverLoaded[buffer][i] = 0;
+  for (int i = 0; i < CASE_GRID_PAGE_SIZE; i++) {
+    if (gridCoverTextures[i] != NULL) {
+      free(gridCoverTextures[i]->Mem);
+      free(gridCoverTextures[i]->Clut);
+      free(gridCoverTextures[i]);
+      gridCoverTextures[i] = NULL;
     }
+    gridCoverLoaded[i] = 0;
   }
-  for (int i = 0; i < GRID_THUMBNAIL_CACHE_COUNT; i++) {
-    free(gridThumbnailCache[i].pixels);
-    gridThumbnailCache[i].pixels = NULL;
-    gridThumbnailCache[i].state = 0;
-    gridThumbnailCache[i].path[0] = '\0';
-    gridThumbnailCache[i].lastUsed = 0;
+  clearGridThumbnails();
+  if (gridSelectedTexture != NULL) {
+    free(gridSelectedTexture->Mem);
+    free(gridSelectedTexture->Clut);
+    free(gridSelectedTexture);
+    gridSelectedTexture = NULL;
   }
-  gridThumbnailCacheClock = 0;
-  for (int buffer = 0; buffer < GRID_SELECTED_BUFFERS; buffer++) {
-    if (gridSelectedTextures[buffer] != NULL) {
-      free(gridSelectedTextures[buffer]->Mem);
-      free(gridSelectedTextures[buffer]->Clut);
-      free(gridSelectedTextures[buffer]);
-      gridSelectedTextures[buffer] = NULL;
-    }
-    gridSelectedLoaded[buffer] = 0;
-  }
+  gridSelectedLoaded = 0;
+  gridSelectedStatus = 0;
+  gridSelectedPath[0] = '\0';
 }

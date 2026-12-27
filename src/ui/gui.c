@@ -1489,8 +1489,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
       } else if (previousView == UI_VIEW_ORBS) {
         releaseOrbsArt();
       } else if (previousView == UI_VIEW_3D) {
-        setGridCaseArtwork(0);
-        releaseGridCovers();
+        closeGridArt();
       }
       if (view == UI_VIEW_3D)
         resetCaseGrid();

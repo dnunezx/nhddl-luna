@@ -9,9 +9,9 @@
 #include <stdio.h>
 #include <string.h>
 
-static int pageBases[GRID_PAGE_BUFFERS];
-static int pageComplete[GRID_PAGE_BUFFERS];
-static int nextSlots[GRID_PAGE_BUFFERS];
+static int loadedPageBase = -1;
+static int pageComplete;
+static int nextSlot;
 static int selectedArtIdx;
 static LunaCasePage casePage;
 static Ps1CaseStyle ps1CaseStyle = PS1_CASE_TALL;
@@ -284,13 +284,9 @@ static void updateCaseFocus(int pageBase, int selectedSlot, uint32_t now) {
 }
 
 void resetCaseGrid(void) {
-  releaseGridCovers();
+  resetGridArt();
   caseGridStyle = ps1CaseStyle;
-  setGridCaseArtwork(1);
-  for (int i = 0; i < GRID_PAGE_BUFFERS; i++) {
-    pageBases[i] = -1;
-    pageComplete[i] = nextSlots[i] = 0;
-  }
+  loadedPageBase = -1;
   selectedArtIdx = -1;
   caseFocusPage = caseFocusSlot = -1;
   caseEntryPending = 1;
@@ -632,18 +628,16 @@ void drawCaseGrid(TargetList *titles, int selectedTitleIdx, uint32_t frameNowMs)
   uint32_t focusNow = casePage.stage == CASE_PAGE_OUT ? casePage.startMs : pageNow;
   updateCaseFocus(pageBase, casePage.stage == CASE_PAGE_IN ? -1 : selectedTitleIdx - pageBase,
                   focusNow);
-  // No neighboring page is drawn or prefetched. Reuse one texture page so
-  // browsing 3D cannot leave three case pages resident in EE RAM and VRAM.
-  int buffer = 0;
-  if (pageBases[buffer] != pageBase) {
-    prepareGridPageBuffer(buffer, pageBase, pageBases, pageComplete, nextSlots);
+  // Reuse the page only after the outgoing shelf has left the screen.
+  if (loadedPageBase != pageBase) {
+    resetGridPage();
+    loadedPageBase = pageBase;
+    pageComplete = nextSlot = 0;
   }
   Target *target = getTargetByIdx(titles, selectedTitleIdx);
-  int selectedReady = refreshGridSelectedCover(target, 0);
-  int didLoad = 0;
-  if (!pageComplete[buffer])
-    pageComplete[buffer] = loadGridPageStep(titles, pageBase, buffer,
-        &nextSlots[buffer], selectedTitleIdx - pageBase, &didLoad);
+  int selectedReady = refreshGridSelectedCover(target);
+  if (!pageComplete)
+    pageComplete = loadGridPageStep(titles, pageBase, &nextSlot, selectedTitleIdx - pageBase);
   // Never show the previous game's full-size jacket for a new selection.
   if (selectedReady >= 0)
     selectedArtIdx = selectedTitleIdx;
@@ -709,8 +703,8 @@ void drawCaseGrid(TargetList *titles, int selectedTitleIdx, uint32_t frameNowMs)
           cellWidth * rowScale - caseWidth / 2 + pageOffset * pageTravel / 1000.0f;
       float y = foot - caseHeight;
       drawCase(x, y, caseWidth, caseHeight,
-          gridCoverLoaded[buffer][slot] ? gridCoverTextures[buffer][slot] : NULL,
-          selected, gridPageSlotReady(buffer, slot), 0,
+          gridCoverLoaded[slot] ? gridCoverTextures[slot] : NULL,
+          selected, gridPageSlotReady(slot), 0,
           selected ? 68 : 8 + row * 16, caseTurn[slot],
           selected && !caseExitActive && casePage.stage == CASE_PAGE_IDLE ? shimmerPhase : -1.0f,
           entry * pageVisibility / 1000.0f, entry, jewel);
@@ -771,8 +765,8 @@ void drawCaseGrid(TargetList *titles, int selectedTitleIdx, uint32_t frameNowMs)
   if (jewel) previewHeight = previewWidth;
   int slot = selectedTitleIdx - pageBase;
   GSTEXTURE *preview = selectedArtIdx == selectedTitleIdx && selectedReady == 1 &&
-      gridSelectedLoaded[0] ? gridSelectedTextures[0] :
-      gridCoverLoaded[buffer][slot] ? gridCoverTextures[buffer][slot] : NULL;
+      gridSelectedLoaded ? gridSelectedTexture :
+      gridCoverLoaded[slot] ? gridCoverTextures[slot] : NULL;
   float previewEntry = infoVisibility;
   if (previewEntry > 0.0f && pagePreviewVisibility > 0.0f) {
     float previewScale = 0.86f + 0.14f * previewEntry;

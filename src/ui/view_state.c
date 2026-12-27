@@ -41,7 +41,7 @@ static const char ambientSoundPath[] = "/ambientSound.txt";
 static const char ambientSoundTempPath[] = "/ambientSound.txt.tmp";
 static const char *const viewNames[UI_VIEW_ID_LIMIT] = {
     [UI_VIEW_CLASSIC] = "classic", [UI_VIEW_PSBBN] = "collection",
-    [UI_VIEW_GRID] = "grid", [UI_VIEW_ORBIT] = "orbit",
+    [UI_VIEW_ORBIT] = "orbit",
     [UI_VIEW_ORBS] = "orbs", [UI_VIEW_3D] = "3d",
     [UI_VIEW_COLLECTION_V2] = "collection-v2"};
 static const char *const glassColorNames[GLASS_COLOR_COUNT] = {

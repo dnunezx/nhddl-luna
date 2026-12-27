@@ -12,10 +12,10 @@ extern GSTEXTURE *classicPreviousCoverTexture;
 extern GSTEXTURE *discTexture;
 extern GSTEXTURE *psbbnCoverTextures[PSBBN_COVER_CACHE_COUNT];
 extern uint8_t psbbnCoverLoaded[PSBBN_COVER_CACHE_COUNT];
-extern GSTEXTURE *gridCoverTextures[GRID_PAGE_BUFFERS][GRID_CACHE_PAGE_SIZE];
-extern uint8_t gridCoverLoaded[GRID_PAGE_BUFFERS][GRID_CACHE_PAGE_SIZE];
-extern GSTEXTURE *gridSelectedTextures[GRID_SELECTED_BUFFERS];
-extern uint8_t gridSelectedLoaded[GRID_SELECTED_BUFFERS];
+extern GSTEXTURE *gridCoverTextures[CASE_GRID_PAGE_SIZE];
+extern uint8_t gridCoverLoaded[CASE_GRID_PAGE_SIZE];
+extern GSTEXTURE *gridSelectedTexture;
+extern uint8_t gridSelectedLoaded;
 extern GSTEXTURE *orbsLogoTextures[ORBS_LOGO_CACHE_COUNT];
 extern uint8_t orbsLogoLoaded[ORBS_LOGO_CACHE_COUNT];
 
@@ -33,18 +33,17 @@ void cancelClassicArt(void);
 void releaseClassicArtVRAM(void);
 void releasePSBBNCovers(void);
 void releaseGridCovers(void);
-void setGridCaseArtwork(int enabled);
+void resetGridArt(void);
+void closeGridArt(void);
 void releaseGridTexture(GSTEXTURE *texture);
-int loadGridPageStep(TargetList *titles, int pageBase, int buffer, int *nextSlot,
-                     int prioritySlot, int *didLoadArtwork);
+void resetGridPage(void);
+int loadGridPageStep(TargetList *titles, int pageBase, int *nextSlot, int prioritySlot);
 int serviceGridArt(void);
 void pauseGridArtRequests(void);
 int gridArtIsIdle(void);
-int gridPageSlotReady(int buffer, int slot);
+int gridPageSlotReady(int slot);
 // Returns -1 while loading, 0 for missing artwork, 1 when the cover is ready.
-int refreshGridSelectedCover(Target *target, int buffer);
-void prepareGridPageBuffer(int buffer, int pageBase, int *pageBases,
-                           int *pageComplete, int *pageNextSlot);
+int refreshGridSelectedCover(Target *target);
 void refreshPSBBNCovers(TargetList *titles, int selectedTitleIdx, int previousTitleIdx,
                         int useFullResolution);
 void refreshCollectionCovers(TargetList *titles, int selectedTitleIdx, int previousTitleIdx);
