@@ -8,6 +8,7 @@
 #ifdef LUNA_ENABLE_PSXCORE
 #include "luna_psxcore_library.h"
 #include "luna_psxcore_discset.h"
+#include "luna_psx_storage.h"
 #include "psxcore_cue.h"
 #include "psxcore_vcd.h"
 #endif
@@ -45,11 +46,11 @@ typedef struct {
 
 static int openIsoDir(IsoDirectory *dir, const char *path, VcdCatalog *catalog) {
 #ifdef VCD_DIRECTORY_STAMPS
-  if (catalog) {
+  if (catalog && !catalog->disabled) {
     // fileXioDopen copies into a fixed 512-byte RPC pathname.
     if (strlen(path) >= 512) return -1;
     dir->stream = NULL;
-    dir->fd = fileXioDopen(path);
+    dir->fd = fileXioDopen(!strcmp(path, "pfs0:") ? "pfs0:/" : path);
     return dir->fd < 0 ? -1 : 0;
   }
 #else
@@ -154,7 +155,11 @@ int findISO(TargetList *result, struct DeviceMapEntry *device) {
   VcdCatalog *catalog = NULL;
 #ifdef LUNA_ENABLE_PSXCORE
   VcdCatalog vcds = {0};
-  if (!device->replay && ps1Volume(device)) catalog = &vcds;
+  if (!device->replay && ps1Volume(device)) {
+    catalog = &vcds;
+    // The cache is optional. These drivers cannot publish it by rename.
+    vcds.disabled = device->mode == MODE_UDPFS || device->mode == MODE_MMCE;
+  }
 #endif
   if (openIsoDir(&directory, device->mountpoint, catalog)) {
     uiSplashError("ERROR: Can't open %s\n", device->mountpoint);
@@ -285,6 +290,8 @@ static int _findISO(IsoDirectory *directory, TargetList *result, struct DeviceMa
       int isVcd = catalog && np_vcd_filename(name);
       isPs1Image = isVcd || (catalog && np_cue_filename(name));
       isPlaylist = catalog && lunaPsxPlaylistFilename(name);
+      // PS2 titles on APA are HDL partitions, never metadata-volume ISOs.
+      if (device->mode == MODE_HDL && !isPs1Image && !isPlaylist) continue;
 #endif
       if (isPs1Image || isPlaylist || (fileext && !strcasecmp(fileext, ".iso"))) {
         // Generate full path
@@ -311,7 +318,7 @@ static int _findISO(IsoDirectory *directory, TargetList *result, struct DeviceMa
 
         appendTarget(result, title);
 #ifdef LUNA_ENABLE_PSXCORE
-        if (isVcd) rememberVcd(catalog, title, vcdStamp(directory, titlePath));
+        if (isVcd && !catalog->disabled) rememberVcd(catalog, title, vcdStamp(directory, titlePath));
 #endif
       }
     }

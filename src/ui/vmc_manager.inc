@@ -1,3 +1,4 @@
+#include "luna_psx_storage.h"
 // One card-management interface; console-specific formats stay in vmc_storage.
 static TargetList *vmcLibrary;
 void uiVmcSetLibrary(TargetList *library) { vmcLibrary=library; }
@@ -85,7 +86,7 @@ static int vmcCollectRoots(int platform,BrowserRoot *roots) {
     const char *path=NULL;
 #ifdef LUNA_ENABLE_PSXCORE
     char ps1Root[8];
-    if(platform==LUNA_VMC_PS1) {if(lunaPsxVmcDevice(&deviceModeMap[i],ps1Root))path=ps1Root;}
+    if(platform==LUNA_VMC_PS1) {if(deviceModeMap[i].mode!=MODE_MMCE && deviceModeMap[i].mode!=MODE_UDPFS && lunaPsxVmcDevice(&deviceModeMap[i],ps1Root))path=ps1Root;}
     else
 #endif
       path=storageVMCRoot(&deviceModeMap[i]);
@@ -106,7 +107,7 @@ static int vmcCreateNamedFor(int platform,const char *directory,char path[256],i
     return 0;
   }
 #ifdef LUNA_ENABLE_PSXCORE
-  if(platform==LUNA_VMC_PS1 && !np_file_card_path_valid(path+6)) {
+  if(platform==LUNA_VMC_PS1 && (!lunaPsxRootLength(path) || !np_file_card_path_valid(path+lunaPsxRootLength(path)))) {
     ps1Message("PS1 card names must end in .vmc inside /POPS/CARDS.");return 0;
   }
 #endif
@@ -133,8 +134,8 @@ static int vmcAssignSelected(const char *path,void *context) {
     char root[8],cards[2][NP_FILE_PATH_BYTES],selectedRoot[8];unsigned char volume[16],gameVolume[16];
     if(a->ps1->mode==LUNA_PS1_CARDS_DEFAULT){error=lunaPsxVmcPrepareForLaunch(a->ps1,1);if(error){ps1Message(error);return 0;}}
     const char *colon=strchr(path,':');
-    if(!colon || colon-path!=5 || !np_file_card_path_valid(colon+1)){ps1Message("Choose a PS1 card inside /POPS/CARDS on a supported drive.");return 0;}
-    snprintf(selectedRoot,sizeof(selectedRoot),"%.6s",path);
+    if(!colon || !lunaPsxRootLength(path) || colon+1!=path+lunaPsxRootLength(path) || !np_file_card_path_valid(colon+1)){ps1Message("Choose a PS1 card inside /POPS/CARDS on a supported drive.");return 0;}
+    snprintf(selectedRoot,sizeof(selectedRoot),"%.*s",(int)lunaPsxRootLength(path),path);
     error=lunaPsxVmcResolve(a->ps1,root,cards);if(error){ps1Message(error);return 0;}
     if(strcmp(root,selectedRoot)){ps1Message("Both PS1 slots must use the same drive. Choose a shared pair first to change drives.");return 0;}
     error=lunaPsxVmcVolume(root,volume,1);if(!error)error=lunaPsxVmcVolume(a->ps1->gameRoot,gameVolume,1);
@@ -239,13 +240,13 @@ static int vmcCardActions(int platform,const char *path,VmcAssignCard assign,voi
       snprintf(folder,sizeof(folder),"%s",path);
       char *slash=strrchr(folder,'/');if(!slash)continue;*slash=0;
       if(action==0) {
-        if(platform==LUNA_VMC_PS1){snprintf(folder,sizeof(folder),"%.6s/POPS/CARDS",path);if(!vmcEnsureDirectory(folder)){ps1Message("Cannot create the card folder.");continue;}}
+        if(platform==LUNA_VMC_PS1){snprintf(folder,sizeof(folder),"%.*s/POPS/CARDS",(int)lunaPsxRootLength(path),path);if(!vmcEnsureDirectory(folder)){ps1Message("Cannot create the card folder.");continue;}}
         if(vmcCreateNamed(platform,folder,destination) && assign && ps1Confirm("Assign new card?","Use the new card in this slot?") && assign(destination,context))return 1;
         continue;
       }
       char name[64];snprintf(name,sizeof(name),"%s",platform==LUNA_VMC_PS1?"Card Copy.vmc":"Card Copy.bin");
       if(!editFileName(lunaText("Duplicate filename"),name,sizeof(name),sizeof(name)-1))continue;
-      if(platform==LUNA_VMC_PS1)snprintf(folder,sizeof(folder),"%.6s/POPS/CARDS",path);
+      if(platform==LUNA_VMC_PS1)snprintf(folder,sizeof(folder),"%.*s/POPS/CARDS",(int)lunaPsxRootLength(path),path);
       if(!joinPath(destination,sizeof(destination),folder,name)){ps1Message("The destination path is too long.");continue;}
       ps1Busy("Duplicating and verifying the card...");error=lunaVmcCopy(path,destination,platform,vmcProgress);
     } else if(action==3 || action==6) {
@@ -452,6 +453,7 @@ static int uiPs1VmcSlotPage(Target *target,LunaPsxVmcSettings *settings,int slot
   snprintf(path,sizeof(path),"%s%s",root,cards[slot]);return vmcCardMenu(LUNA_VMC_PS1,path,vmcAssignSelected,&assignment);
 }
 int uiPs1VmcSlot(Target *target,LunaPsxVmcSettings *settings,int slot) {
+  if(ps1Journaled(settings))return 0;
   int selected=0;
   do {
     int changed=uiPs1VmcSlotPage(target,settings,slot,&selected);
@@ -496,6 +498,8 @@ static int uiPs1VmcPolicyPage(Target *target,LunaPsxVmcSettings *settings,int *s
   next.mode=LUNA_PS1_CARDS_CUSTOM;memset(next.cards,0,sizeof(next.cards));snprintf(next.key,sizeof(next.key),"%s",key);*settings=next;return 1;
 }
 int uiPs1VmcPolicy(Target *target,LunaPsxVmcSettings *settings) {
+  if(ps1Journaled(settings))return 0;
+  if(target->device->mode==MODE_UDPFS)return uiPs1VmcPicker(target,settings);
   int selected=0;
   do {
     int changed=uiPs1VmcPolicyPage(target,settings,&selected);

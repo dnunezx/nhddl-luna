@@ -23,8 +23,17 @@ struct VcdCatalog {
 };
 
 static int ps1Volume(const struct DeviceMapEntry *device) {
-  return (device->mode == MODE_ATA && device->index == 0) ||
-         (device->mode == MODE_USB && device->index <= 1);
+  const char *path = device->mountpoint;
+  unsigned root = lunaPsxRootLength(path);
+  if (!root || (path[root] && path[root] != '/')) return 0;
+  if (device->mode == MODE_HDL) return root == 5 && device->index == 0;
+  if (device->mode == MODE_UDPFS) return root == 7 && device->index == 0;
+  if (device->mode == MODE_MMCE)
+    return !strncmp(path, "mmce", 4) && path[4] - '0' == device->index;
+  if (strncmp(path, "mass", 4)) return 0;
+  if (device->mode == MODE_ATA) return device->index == 0;
+  return (device->mode == MODE_USB || device->mode == MODE_MX4SIO ||
+          device->mode == MODE_ILINK) && device->index <= 1;
 }
 
 static void rememberVcd(VcdCatalog *catalog, Target *target, VcdStamp stamp) {

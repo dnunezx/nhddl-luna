@@ -1,5 +1,6 @@
 // LUNA selects card sources and hands them to the PSXCore bootstrap.
 #include "luna_psxcore.h"
+#include "luna_psx_storage.h"
 #include "luna_psxcore_library.h"
 #include "luna_psxcore_discset.h"
 #include "psxcore_cue.h"
@@ -38,7 +39,8 @@ static const char *firmwareCheck(const char *path,unsigned index,unsigned char *
         if(fread(data,1,take,f)!=take){error="Cannot read firmware";break;}
         np_sha256_update(&sha,data,take);done+=take;
     }
-    if(!error && (fgetc(f)!=EOF || ferror(f)))error="Cannot read firmware";
+    // Some MMCE firmware reports a past-end read as an error.
+    if(!error && (ferror(f) || fseek(f,0,SEEK_END) || ftell(f)!=(long)sizes[index]))error="Cannot read firmware";
     if(fclose(f) && !error)error="Cannot read firmware";
     if(!error) {
         np_sha256_final(&sha,actual);
@@ -47,7 +49,25 @@ static const char *firmwareCheck(const char *path,unsigned index,unsigned char *
     return error;
 }
 static int titleError(char *out,size_t size,const char *message) {snprintf(out,size,"%s",lunaText(message));return -1;}
+typedef struct { ModeType mode; uint32_t backend; const char *name; unsigned maxIndex; } PsxStorage;
+static const PsxStorage *psxStorage(const struct DeviceMapEntry *device) {
+    static const PsxStorage sources[]={
+        {MODE_ATA,NP_FILE_BACKEND_ATA,"ata",0},
+        {MODE_USB,NP_FILE_BACKEND_USB,"usb",1},
+        {MODE_MX4SIO,NP_FILE_BACKEND_MX4SIO,"mx4sio",1},
+        {MODE_ILINK,NP_FILE_BACKEND_ILINK,"ilink",1},
+        {MODE_MMCE,NP_FILE_BACKEND_MMCE,"mmce",1},
+        {MODE_HDL,NP_FILE_BACKEND_PFS,"pfs",0},
+        {MODE_UDPFS,NP_FILE_BACKEND_UDPFS,"udpfs",0}
+    };
+    if(device && (STORAGE_SETTINGS.enabled & device->mode))
+        for(unsigned i=0;i<sizeof(sources)/sizeof(sources[0]);i++)
+            if(sources[i].mode==device->mode && device->index<=sources[i].maxIndex)return &sources[i];
+    return NULL;
+}
 const char *lunaPsxHardwareCardRestriction(const Target *target) {
+    if(!target || !target->device || (target->device->mode!=MODE_ATA && target->device->mode!=MODE_USB))
+        return "This storage device requires virtual PS1 memory cards.";
     if(target->discs) return "Physical PS1 cards require a single-disc launch.";
     if(!strncasecmp(NEUTRINO_ELF_PATH,"mc1:",4) || !strncasecmp(NEUTRINO_ELF_PATH,"mmce1:",6) ||
        !strncasecmp(LUNA_PSXCORE_RETURN_PATH,"mc1:",4))
@@ -63,7 +83,7 @@ static const char *checkDiscIds(const Target *target) {
         char member[264],id[12];
         const char *path=target->fullPath,*expected=target->id;
         if(set) {
-            snprintf(member,sizeof(member),"%.6s%s",path,set->paths[i]);
+            snprintf(member,sizeof(member),"%.*s%s",(int)lunaPsxRootLength(path),path,set->paths[i]);
             path=member;
             expected=set->serials[i];
         }
@@ -76,11 +96,18 @@ static const char *checkDiscIds(const Target *target) {
 
 int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
     int createCards,int codeValidation,int hdtvFix,int startDisc,char *error,size_t size,int (*progress)(uint64_t,uint64_t)) {
-    if(!target || target->platform!=TARGET_PS1 || !target->device ||
-       !(STORAGE_SETTINGS.enabled & target->device->mode) ||
-       !((target->device->mode==MODE_ATA && target->device->index==0) ||
-         (target->device->mode==MODE_USB && target->device->index<=1)))
-        return titleError(error,size,"PS1 games require an enabled internal ATA or USB drive.");
+    const PsxStorage *source=target?psxStorage(target->device):NULL;
+    unsigned rootLen=target?lunaPsxRootLength(target->fullPath):0;
+    if(!source || target->platform!=TARGET_PS1 || !rootLen)
+        return titleError(error,size,"The PS1 game drive is unavailable.");
+    const int network=source->mode==MODE_UDPFS;
+    const int extra=source->mode!=MODE_USB && source->mode!=MODE_ATA;
+    const char *partition=source->mode==MODE_HDL?getMountedPFSPartition():NULL;
+    if(source->mode==MODE_HDL && (!partition || strncmp(partition,"hdd0:",5) || !partition[5] ||
+       strlen(partition)>37 || strpbrk(partition+5,",:/\\")!=NULL))
+        return titleError(error,size,"The PS1 game partition is unavailable.");
+    if(network && !LAUNCHER_OPTIONS.udpfsIp[0])
+        return titleError(error,size,"UDPFS needs a configured PS2 IP address.");
     if(target->discs && target->discs->error[0])return titleError(error,size,target->discs->error);
     if(codeValidation<0 || hdtvFix<0 || startDisc<0) {
         ArgumentList saved={0};int result=getTitleLaunchArguments(&saved,target);
@@ -106,7 +133,7 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
     char selectedPath[264];
     if(target->discs) {
         if((unsigned)startDisc>=target->discs->count)return titleError(error,size,"The starting disc is unavailable. Choose it again.");
-        snprintf(selectedPath,sizeof(selectedPath),"%.6s%s",target->fullPath,target->discs->paths[startDisc]);
+        snprintf(selectedPath,sizeof(selectedPath),"%.*s%s",(int)rootLen,target->fullPath,target->discs->paths[startDisc]);
     } else snprintf(selectedPath,sizeof(selectedPath),"%s",target->fullPath);
     const char *path=target->discs?selectedPath:target->fullPath;
     LunaPsxVmcSettings settings;const char *reason=lunaPsxVmcLoad(target,&settings,progress);
@@ -132,7 +159,7 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
     char asset[192];const char *names[]={"POPS.ELF","IOPRP252.IMG"};
     unsigned char *firmwareBuffer=memalign(64,FIRMWARE_CHUNK);
     for(unsigned i=0;i<2;++i) {
-        snprintf(asset,sizeof(asset),"%.6s/POPS/%s",path,names[i]);
+        snprintf(asset,sizeof(asset),"%s/POPS/%s",settings.gameRoot,names[i]);
         reason=firmwareCheck(asset,i,firmwareBuffer);
         if(reason)break;
     }
@@ -153,32 +180,41 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
     }
     char cards[2][NP_FILE_PATH_BYTES],saveRoot[8],discId[33],saveId[33],saveDevice[4],discDevice[4];
     reason=lunaPsxVmcResolve(&settings,saveRoot,cards);if(reason)return titleError(error,size,reason);
-    const char *saveBackend=NULL;
+    const PsxStorage *saveSource=NULL;
     for(int i=0;i<MAX_DEVICES;++i) {
         char root[8];
         if(lunaPsxVmcDevice(&deviceModeMap[i],root) && !strcmp(root,saveRoot)) {
             // The selected volume was resolved again after card preparation.
-            if(deviceModeMap[i].mode!=target->device->mode)
+            if(deviceModeMap[i].mode!=(network?MODE_USB:source->mode))
                 return titleError(error,size,"The card drive changed. Reopen the game's memory card settings.");
-            saveBackend=deviceModeMap[i].mode==MODE_USB?"usb":"ata";
+            saveSource=psxStorage(&deviceModeMap[i]);
             snprintf(saveDevice,sizeof(saveDevice),"%u",(unsigned)deviceModeMap[i].index);break;
         }
     }
-    if(!saveBackend)return titleError(error,size,"The selected card drive is unavailable.");
+    if(!saveSource)return titleError(error,size,"The selected card drive is unavailable.");
     int custom=settings.mode!=LUNA_PS1_CARDS_DEFAULT;
-    unsigned char gameVolume[16]={0};
-    if(custom || target->discs) {
+    int explicitSave=custom || network;
+    unsigned char gameVolume[16]={0},saveVolume[16]={0};
+    if(extra || custom || target->discs) {
         char verified[8];
         reason=lunaPsxVmcVolume(settings.gameRoot,gameVolume,1);if(reason)return titleError(error,size,reason);
         reason=lunaPsxVmcFindVolume(gameVolume,verified);if(reason)return titleError(error,size,reason);
-        np_file_volume_id_text(gameVolume,discId);np_file_volume_id_text(settings.volume,saveId);
+        if(strcmp(verified,settings.gameRoot))return titleError(error,size,"The PS1 game drive changed.");
+        memcpy(saveVolume,gameVolume,16);
+        if(explicitSave) {
+            reason=lunaPsxVmcVolume(saveRoot,saveVolume,1);if(reason)return titleError(error,size,reason);
+            reason=lunaPsxVmcFindVolume(saveVolume,verified);if(reason)return titleError(error,size,reason);
+            if(strcmp(verified,saveRoot) || (custom && memcmp(saveVolume,settings.volume,16)))
+                return titleError(error,size,"The selected card drive changed.");
+        }
+        np_file_volume_id_text(gameVolume,discId);np_file_volume_id_text(saveVolume,saveId);
     }
     char descriptor[NP_FILE_PATH_BYTES];
     if(target->discs) {
         memcpy(discSet.disc_volume,gameVolume,16);
-        np_file_disc_save_binding(cards,!strcmp(saveBackend,"usb")?NP_FILE_BACKEND_USB:NP_FILE_BACKEND_ATA,
-            (uint32_t)strtoul(saveDevice,NULL,10),custom?settings.volume:gameVolume,discSet.save_binding);
-        reason=np_file_disc_set_check(&discSet,sizeof(discSet),path+6,gameVolume,discSet.save_binding);
+        np_file_disc_save_binding(cards,saveSource->backend,
+            (uint32_t)strtoul(saveDevice,NULL,10),saveVolume,discSet.save_binding);
+        reason=np_file_disc_set_check(&discSet,sizeof(discSet),path+rootLen,gameVolume,discSet.save_binding);
         if(!reason)reason=lunaPsxDiscSetPublish(settings.gameRoot,&discSet,descriptor);
         if(reason)return titleError(error,size,reason);
     }
@@ -187,8 +223,11 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
         return titleError(error,size,"Cannot locate PSXCore beside the LUNA runtime.");
     snprintf(bootstrap,sizeof(bootstrap),"%.*s/psxcore-runtime-bootstrap.elf",(int)(slash-NEUTRINO_ELF_PATH),NEUTRINO_ELF_PATH);
     snprintf(discDevice,sizeof(discDevice),"%u",(unsigned)target->device->index);
-    const char *args[LUNA_PSX_MAX_ARGS]={"--file",path,"--backend",target->device->mode==MODE_USB?"usb":"ata",
+    const char *args[LUNA_PSX_MAX_ARGS]={"--file",path,"--backend",source->name,
         "--device",discDevice};unsigned count=6;
+    if(partition){args[count++]="--pfs-partition";args[count++]=partition;}
+    if(network){args[count++]="--udpfs-ip";args[count++]=LAUNCHER_OPTIONS.udpfsIp;}
+    if(source->mode==MODE_MMCE)args[count++]="--mmce-save-states";
     if(cardOption)args[count++]=cardOption;
     else {args[count++]="--card0";args[count++]=cards[0];}
     args[count++]="--card1";args[count++]=cards[1];
@@ -203,11 +242,11 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
             if(np_cue_filename(discSet.entries[i].path))option="--cue-disc-set";
         args[count++]=option;args[count++]=descriptor;
     }
-    if(custom || target->discs) {args[count++]="--volume-id";args[count++]=discId;}
-    if(custom) {
+    if(extra || custom || target->discs) {args[count++]="--volume-id";args[count++]=discId;}
+    if(explicitSave) {
         args[count++]="--save-volume";args[count++]=saveRoot;
         args[count++]="--save-volume-id";args[count++]=saveId;
-        args[count++]="--save-backend";args[count++]=saveBackend;
+        args[count++]="--save-backend";args[count++]=saveSource->name;
         args[count++]="--save-device";args[count++]=saveDevice;
     }
     reason=lunaPsxPrepare(bootstrap,count,args);

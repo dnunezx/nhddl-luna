@@ -295,10 +295,25 @@ static Target *scanPartition(char *deviceMountpoint, char *partitionName,
 // Scans given storage device and appends valid launch candidates to TargetList
 // Returns 0 if successful, non-zero if no targets were found or an error occurs
 int findHDLTargets(TargetList *result, struct DeviceMapEntry *device) {
+  int partial = 0;
+#ifdef LUNA_ENABLE_PSXCORE
+  // Scan the mounted metadata partition independently of the HDL headers.
+  // The map owns the parent, not the metadata entry. Rebind before a refresh
+  // can rebase the targets, keeping each full PFS path including /OPL.
+  if (!device->replay && device->metadev) {
+    device->metadev->rescan = device->rescan;
+    int status = findISO(result, device->metadev);
+    device->metadev->rescan = 0;
+    if (status == -ENOMEM) return status;
+    if (status && status != -ENOENT) partial = TITLE_SCAN_PARTIAL;
+    for (Target *t = result->first; t; t = t->next)
+      if (t->device == device->metadev) t->device = device;
+  }
+#endif
   // Open the drive
   int fd = fileXioDopen(device->mountpoint);
   if (fd < 0) {
-    return -ENODEV;
+    return result->total ? TITLE_SCAN_PARTIAL : -ENODEV;
   }
 
   iox_dirent_t dirent = {0};
@@ -321,8 +336,9 @@ int findHDLTargets(TargetList *result, struct DeviceMapEntry *device) {
   }
   if (readResult < 0 && !scanError) scanError = -EIO;
   if (fileXioDclose(fd) < 0 && !scanError) scanError = -EIO;
-  if (scanError) return scanError;
+  if (scanError) return scanError == -ENOMEM || !result->total ? scanError : TITLE_SCAN_PARTIAL;
 
+  if (partial) return partial;
   if (result->total == 0)
     return -ENOENT;
 

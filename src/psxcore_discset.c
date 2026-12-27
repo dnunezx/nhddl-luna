@@ -1,5 +1,6 @@
 // Explicit PS1 playlists, discovery and complete-image measurements for LUNA.
 #include "luna_psxcore_discset.h"
+#include "luna_psx_storage.h"
 #include "psxcore_cue.h"
 #include "luna_psxcore_library.h"
 #include "psxcore_boot.h"
@@ -91,16 +92,22 @@ const char *lunaPsxPlaylistParse(const void *text,size_t bytes,const char *path,
     return NULL;
 }
 static const char *readPlaylist(const char *path,TargetDiscSet *out,int *incomplete) {
-    if(!path || strlen(path)<7)return "The playlist path is invalid.";
+    unsigned root=lunaPsxRootLength(path);
+    if(!root || path[root]!='/')return "The playlist path is invalid.";
     // An unreadable playlist can own images anywhere on this drive. Avoid
     // silently replacing a saved order with a guess during this scan.
     FILE *file=fopen(path,"rb");
     if(!file){*incomplete=1;return "Cannot open the disc playlist.";}
     unsigned char *text=malloc(PLAYLIST_BYTES+1);
     if(!text){*incomplete=1;fclose(file);return "Not enough memory for the playlist.";}
-    size_t n=fread(text,1,PLAYLIST_BYTES+1,file);int bad=ferror(file),closed=fclose(file);
+    long size=fseek(file,0,SEEK_END)?-1:ftell(file);
+    int bad=size<0 || fseek(file,0,SEEK_SET);
+    size_t want=bad?0:(size>(long)PLAYLIST_BYTES?PLAYLIST_BYTES+1:(size_t)size);
+    size_t n=fread(text,1,want,file);
+    bad=bad || n!=want || ferror(file) || fseek(file,0,SEEK_END) || ftell(file)!=size;
+    int closed=fclose(file);
     if(bad || closed)*incomplete=1;
-    const char *error=bad || closed?"Cannot read the disc playlist.":lunaPsxPlaylistParse(text,n,path+6,out);
+    const char *error=bad || closed?"Cannot read the disc playlist.":lunaPsxPlaylistParse(text,n,path+root,out);
     free(text);return error;
 }
 const char *lunaPsxPlaylistRead(const char *path,TargetDiscSet *out) {
@@ -108,11 +115,17 @@ const char *lunaPsxPlaylistRead(const char *path,TargetDiscSet *out) {
     return readPlaylist(path,out,&incomplete);
 }
 static int memberPath(const Target *target,unsigned disc,char out[264]) {
-    return target && target->discs && disc<target->discs->count &&
-        snprintf(out,264,"%.6s%s",target->fullPath,target->discs->paths[disc])<264;
+    unsigned root=target?lunaPsxRootLength(target->fullPath):0;
+    if(!root || !target->discs || disc>=target->discs->count)return 0;
+    int n=snprintf(out,264,"%.*s%s",(int)root,target->fullPath,target->discs->paths[disc]);
+    return n>0 && n<264;
 }
 static int sameVolume(const Target *a,const Target *b) {
-    return a->device==b->device && !strncmp(a->fullPath,b->fullPath,6);
+    unsigned root=lunaPsxRootLength(a->fullPath);
+    return root && a->device==b->device && !strncmp(a->fullPath,b->fullPath,root);
+}
+static const char *discRelative(const Target *t) {
+    return t->fullPath+lunaPsxRootLength(t->fullPath);
 }
 
 // findISO groups one device at a time. Borrow only playlist storage, which
@@ -175,19 +188,20 @@ static void groupWithoutIndex(TargetList *targets) {
             int hide=0;
             if(t->platform==TARGET_PS1 && !t->discs && sameVolume(t,g))
                 for(unsigned i=0;i<g->discs->count;++i)
-                    if(!strcasecmp(t->fullPath+6,g->discs->paths[i]))hide=1;
+                    if(!strcasecmp(discRelative(t),g->discs->paths[i]))hide=1;
             t=hide?freeTarget(targets,t):t->next;
         }
 }
 
 const char *lunaPsxGameIdentity(const Target *target,char out[256]) {
-    if(!target || !target->fullPath || strlen(target->fullPath)<7)return "The game path is invalid.";
+    if(!target || !lunaPsxRootLength(target->fullPath))return "The game path is invalid.";
     if(target->discs) {
         if(strlen(target->discs->key)!=32)return "The disc set has no valid identity. Rescan the library.";
         snprintf(out,256,"/LUNA/PS1SETS/%s.m3u",target->discs->key);
     } else {
-        if(!np_file_image_path_valid(target->fullPath+6,LUNA_DISC_PATH_BYTES))return "The game path is invalid.";
-        snprintf(out,256,"%s",target->fullPath+6);
+        const char *path=discRelative(target);
+        if(!np_file_image_path_valid(path,LUNA_DISC_PATH_BYTES))return "The game path is invalid.";
+        snprintf(out,256,"%s",path);
     }
     return NULL;
 }
@@ -210,7 +224,7 @@ static const char *scannedDiscInfo(const TargetList *targets,const Target *playl
 }
 
 // Follow the playlist convention of case-insensitive paths without the
-// transient massN: prefix. Separate the hash domain from explicit playlists.
+// transient volume prefix. Separate the hash domain from explicit playlists.
 static void automaticKey(TargetDiscSet *set) {
     static const char domain[]="LUNA automatic CUE set v1";
     NpSha256 sha;unsigned char hash[32];
@@ -350,7 +364,7 @@ static const char *automaticSetCheck(const Target *target,TargetDiscSet *out) {
     const char *changed="The detected disc set changed. Rescan the library.";
     const TargetDiscSet *set=target?target->discs:NULL;
     char key[256];
-    if(!out || !set || !set->automatic || !target->fullPath || strlen(target->fullPath)<7 ||
+    if(!out || !set || !set->automatic || !lunaPsxRootLength(target->fullPath) ||
        !validOrder(set,key))return changed;
     *out=*set;
     for(unsigned i=0;i<set->count;++i) {
@@ -374,7 +388,7 @@ static int compareGames(const void *a,const void *b) {
     const DiscCandidate *x=a,*y=b;
     uintptr_t left=(uintptr_t)x->target->device,right=(uintptr_t)y->target->device;
     if(left!=right)return left<right?-1:1;
-    int volume=strncmp(x->target->fullPath,y->target->fullPath,6);
+    int volume=strncmp(x->target->fullPath,y->target->fullPath,lunaPsxRootLength(x->target->fullPath));
     return volume?volume:strcasecmp(x->key,y->key);
 }
 
@@ -387,7 +401,7 @@ static int groupGame(const TargetList *saved,DiscCandidate *members,unsigned cou
         Target *t=members[i].target;
         if(!n || n>count || set.paths[n-1][0])return 0;
         if(n==1)first=t;
-        strcpy(set.paths[n-1],t->fullPath+6);
+        strcpy(set.paths[n-1],discRelative(t));
         strcpy(set.serials[n-1],t->id);
     }
     char key[256];
@@ -422,7 +436,7 @@ static int groupImages(TargetList *targets,int hasSaved) {
         DiscLabel label;
         char key[256];
         if(t->platform!=TARGET_PS1 || t->discs || !t->id || strlen(t->id)!=11 ||
-           !t->fullPath || strlen(t->fullPath)<7 || !discLabel(t->fullPath+6,key,&label))continue;
+           !lunaPsxRootLength(t->fullPath) || !discLabel(discRelative(t),key,&label))continue;
         char *copy=strdup(key);
         if(!copy){result=-ENOMEM;break;}
         items[count++]=(DiscCandidate){t,copy,label.number};
@@ -472,7 +486,7 @@ int lunaPsxGroupTargets(TargetList *targets,int allowAuto) {
     }
     size_t members=indexPlaylistMembers(targets,claims);
     for(Target *t=targets->first;members && t;) {
-        int hide=t->platform==TARGET_PS1 && !t->discs && playlistContains(claims,members,t->fullPath+6);
+        int hide=t->platform==TARGET_PS1 && !t->discs && playlistContains(claims,members,discRelative(t));
         t=hide?freeTarget(targets,t):t->next;
     }
     if(claims!=small)free(claims);
@@ -581,7 +595,7 @@ const char *lunaPsxDiscSetMeasure(const Target *target,unsigned initial,NpFileDi
         if(cue) {
             if(np_cue_close(cue)<0 && !error)error="Cannot close a BIN file.";
         } else {
-            if(!error && (fgetc(file)!=EOF || ferror(file)))error="A disc changed during validation.";
+            if(!error && (ferror(file) || fseek(file,0,SEEK_END) || ftell(file)!=before[i].st_size))error="A disc changed during validation.";
             if(fclose(file) && !error)error="Cannot close a disc image.";
         }
         if(!error) {
@@ -613,7 +627,7 @@ const char *lunaPsxDiscSetMeasure(const Target *target,unsigned initial,NpFileDi
     }
     free(buffer);
     for(unsigned i=0;!error && i<current.count;++i) {
-        char root[8];snprintf(root,sizeof(root),"%.6s",target->fullPath);
+        char root[8];snprintf(root,sizeof(root),"%.*s",(int)lunaPsxRootLength(target->fullPath),target->fullPath);
         error=lunaPsxDiscIdentityCheck(root,current.key,current.paths[i],result.entries[i].image_bytes,hashes[i]);
     }
     if(!error)*out=result;

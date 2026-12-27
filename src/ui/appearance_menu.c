@@ -510,7 +510,7 @@ static const char *defaultsDescription(void *context,int row) {
   if(row==DEFAULT_PS1_CARDS) {
     if(STORAGE_SETTINGS.ps1CardDefault==LUNA_PS1_SLOT1_MMCE)
       return "Needs sd2psXtd with PS1 Game ID enabled and an existing channel 1 image for this game.";
-    return "Default for PS1 slot 1. Physical cards use console slot 2 on single-disc launches.";
+    return "Physical PS1 cards use console slot 2 for single-disc USB and exFAT HDD games. Other sources use virtual cards.";
   }
 #endif
   if(row==DEFAULT_PS2_CARDS && STORAGE_SETTINGS.mmceMode==MMCE_SHARED)

@@ -1,6 +1,7 @@
 // Disc management reuses LUNA's existing browser and on-screen keyboard.
 #include "luna_psxcore_discset.h"
 #include "luna_psxcore_library.h"
+#include "luna_psx_storage.h"
 
 static int ps1DiscConfirm(const char *title,const char *detail) {
   static const char *const actions[]={"Cancel","Continue"};
@@ -27,6 +28,9 @@ static int ps1DiscOrderChanged(const TargetDiscSet *set,const TargetDiscSet *sav
 }
 
 int uiPs1DiscManage(Target *target) {
+  unsigned prefix=target?lunaPsxRootLength(target->fullPath):0;
+  if(!prefix || target->fullPath[prefix]!='/')return 0;
+  char root[8];memcpy(root,target->fullPath,prefix);root[prefix]=0;
   // Keep the initial order on the heap. Undoing an edit should allow a clean exit.
   TargetDiscSet *set=calloc(2,sizeof(*set));if(!set)return 0;
   TargetDiscSet *saved=set+1;
@@ -34,7 +38,8 @@ int uiPs1DiscManage(Target *target) {
     *set=*target->discs;
     set->error[0]=0;
   } else {
-    snprintf(set->paths[0],sizeof(set->paths[0]),"%s",target->fullPath+6);
+    if(strlen(target->fullPath+prefix)>=sizeof(set->paths[0])) {free(set);return 0;}
+    strcpy(set->paths[0],target->fullPath+prefix);
     set->count=1;
   }
   *saved=*set;
@@ -74,7 +79,6 @@ int uiPs1DiscManage(Target *target) {
           if(!target->discs || strcmp(set->key,target->discs->key))
             snprintf(status,sizeof(status),"%s","Save the disc set before revalidating its images.");
           else if(ps1DiscConfirm("Revalidate this image?","The previous fingerprint will be preserved. The next launch will read the complete image and record its current content.")) {
-            char root[8];snprintf(root,sizeof(root),"%.6s",target->fullPath);
             const char *error=lunaPsxDiscIdentityReset(root,set->key,set->paths[selected]);
             snprintf(status,sizeof(status),"%s",error?error:"The next launch will revalidate this image.");
           }
@@ -87,12 +91,12 @@ int uiPs1DiscManage(Target *target) {
         if(set->count==4)snprintf(status,sizeof(status),"%s","PSXCore supports at most four discs in a set.");
         else if(ps1PickPath(2,"Add disc",path)) {
           const char *error=NULL;char id[12];
-          if(strncmp(path,target->fullPath,6))error="All discs must be on the game's drive.";
+          if(strncmp(path,root,prefix) || path[prefix]!='/')error="All discs must be on the game's drive.";
           for(unsigned i=0;!error && i<set->count;++i)
-            if(!strcasecmp(path+6,set->paths[i]))error="This disc is already in the set.";
+            if(!strcasecmp(path+prefix,set->paths[i]))error="This disc is already in the set.";
           if(!error)error=lunaPsxDiscInfo(path,id);
           if(error)snprintf(status,sizeof(status),"%s",error);
-          else {snprintf(set->paths[set->count++],256,"%s",path+6);status[0]=0;}
+          else {snprintf(set->paths[set->count++],256,"%s",path+prefix);status[0]=0;}
         }
       } else {
         char playlist[264];
@@ -115,7 +119,7 @@ int uiPs1DiscManage(Target *target) {
         if(!ps1DiscConfirm("Save this disc set?","Check that every disc belongs to this game and the order is correct. All discs will use the same selected memory cards."))continue;
         const char *error=NULL;
         for(unsigned i=0;i<set->count && !error;++i) {
-          char path[264],id[12];snprintf(path,sizeof(path),"%.6s%s",target->fullPath,set->paths[i]);
+          char path[264],id[12];snprintf(path,sizeof(path),"%s%s",root,set->paths[i]);
           error=lunaPsxDiscInfo(path,id);
         }
         if(!error)error=lunaPsxPlaylistSave(playlist,set,replace);

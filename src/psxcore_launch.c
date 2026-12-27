@@ -43,16 +43,25 @@ const char *lunaPsxPrepare(const char *bootstrap,unsigned argumentCount,
     const char *error=lunaPsxArgumentsCheck(bootstrap,argumentCount,arguments,&plan);
     if(error)return error;
     FILE *f=fopen(bootstrap,"rb");if(!f)return "bootstrap-open";
-    size_t n=fread((void *)LUNA_PSX_STAGE,1,LUNA_PSX_CAPACITY,f);
-    int extra=fgetc(f),bad=ferror(f),closed=fclose(f);
-    if(extra!=EOF || bad || closed)return "bootstrap-read-size";
+    long bytesOnDisk=fseek(f,0,SEEK_END)?-1:ftell(f);
+    if(bytesOnDisk<=0 || (unsigned long)bytesOnDisk>LUNA_PSX_CAPACITY || fseek(f,0,SEEK_SET)) {
+        fclose(f);return "bootstrap-read-size";
+    }
+    size_t n=fread((void *)LUNA_PSX_STAGE,1,(size_t)bytesOnDisk,f);
+    int bad=n!=(size_t)bytesOnDisk || ferror(f) || fseek(f,0,SEEK_END) || ftell(f)!=bytesOnDisk;
+    if(fclose(f) || bad)return "bootstrap-read-size";
     // Reject features unavailable in an older bootstrap before leaving the library.
     const unsigned char *bytes=(const unsigned char *)LUNA_PSX_STAGE;
     for(unsigned i=0;i+1<argumentCount;++i)
         if(!strcmp(arguments[i],"--file") && np_cue_filename(arguments[i+1]) &&
            !bootstrapHasToken(bytes,n,"cue-layout-unverified"))
             return "This PSXCore bootstrap does not support BIN/CUE. Update PSXCore.";
+    for(unsigned i=0;i+1<argumentCount;++i)
+        if(!strcmp(arguments[i],"--backend") && strcmp(arguments[i+1],"ata") &&
+           strcmp(arguments[i+1],"usb") && !bootstrapHasToken(bytes,n,"--pfs-partition"))
+            return "Update PSXCore to use additional PS1 game drives.";
     static const struct { const char *option, *error; } features[] = {
+        {"--mmce-save-states", "Update PSXCore to use MMCE game files."},
         {"--code-validation", "This PSXCore bootstrap does not support Code Validation On. Update PSXCore."},
         {"--disc-set", "This PSXCore bootstrap does not support disc sets. Update PSXCore."},
         {"--cue-disc-set", "Update PSXCore to swap BIN/CUE discs directly."},

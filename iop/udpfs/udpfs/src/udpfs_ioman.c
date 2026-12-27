@@ -402,8 +402,7 @@ int udpfs_init(void)
 {
     M_DEBUG("UDPFS over UDPRDMA by Maximus32\n");
 
-    /* Register iomanX device */
-    AddDrv(&udpfs_device);
-
-    return 0;
+    /* After the POPS reset, fileXio has a private iomanX registry.
+     * Legacy AddDrv would publish a device invisible to these callers. */
+    return iomanX_AddDrv(&udpfs_device);
 }

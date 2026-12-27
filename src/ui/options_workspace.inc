@@ -13,8 +13,11 @@ static const char *owSectionLabel(GameSection section) {
   return lunaText(gameSectionLabels[section]);
 }
 static int owRowCount(const OptionsMenuState *s, GameSection section) {
-  if (s->target->platform == TARGET_PS1)
+  if (s->target->platform == TARGET_PS1) {
+    if(section==GAME_MEMORY_CARDS && s->target->device && s->target->device->mode==MODE_MMCE)
+      return 3; // Assignment and the two journaled slots are informational.
     return section == GAME_MEMORY_CARDS ? 5 : section == GAME_DISCS ? 2 : 1;
+  }
   if (section == GAME_CHEATS) return 3 + s->cheatFile.entryCount;
   if (section == GAME_MEMORY_CARDS) return gameVMCEnabled(s->titleArguments) ? 4 : 3;
   return gameSectionRowCount(s,section);
@@ -31,6 +34,11 @@ static void owDescribeRow(OptionsMenuState *s, GameSection section, int row,
 #ifdef LUNA_ENABLE_PSXCORE
       value=!s->ps1CardsReady ? s->vmcStatus[0] ? "Unavailable" : "Open" : row==0 ? s->ps1SetName :
             row<3 ? s->ps1SlotStatus[row-1] : ">";
+      if(s->target->device && s->target->device->mode==MODE_MMCE) {
+        if(!row)label="Shared cards";
+        help="PSXCore manages both MMCE cards. Back up the base cards and all .np files together.";
+      } else if(s->target->device && s->target->device->mode==MODE_UDPFS)
+        help="Network games save to USB. Select Card assignment to choose a drive and shared pair.";
       unsigned source=lunaPsxVmcSlot1Source(&s->ps1Cards);
       if(row==1 && source!=LUNA_PS1_SLOT1_VIRTUAL)label="Virtual slot 1";
       if(row==4) {

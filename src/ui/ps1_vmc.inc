@@ -1,5 +1,6 @@
 // Uses the same browser rows, controller prompts and keyboard as PS2 VMCs.
 #include "psxcore_file.h"
+#include "luna_psx_storage.h"
 #include <io_common.h>
 
 int uiPs1VmcRetry(Target *target, const char *error) {
@@ -20,7 +21,13 @@ const char *uiPs1VmcSlot1SourceLabel(unsigned source) {
   return ps1Slot1Sources[source];
 }
 
+static int ps1Journaled(const LunaPsxVmcSettings *settings) {
+  if(strncmp(settings->gameRoot,"mmce",4))return 0;
+  ps1Message("PSXCore manages two shared cards on this MMCE. Preserve the base cards and their .np files together.");
+  return 1;
+}
 int uiPs1VmcSlot1Source(Target *target,LunaPsxVmcSettings *settings) {
+  if(ps1Journaled(settings))return 0;
   const char *restriction=lunaPsxHardwareCardRestriction(target);
   const char *const virtualSources[]={ps1Slot1Sources[LUNA_PS1_SLOT1_VIRTUAL],ps1Slot1Sources[LUNA_PS1_SLOT1_DEFAULT]};
   int current=restriction?(settings->slot1Source==LUNA_PS1_SLOT1_DEFAULT):settings->slot1Source;
@@ -34,21 +41,33 @@ int uiPs1VmcSlot1Source(Target *target,LunaPsxVmcSettings *settings) {
   settings->slot1Source=source;
   return 1;
 }
-static int ps1CollectRoots(BrowserRoot *roots) {
+static int ps1CollectRoots(BrowserRoot *roots,const Target *target) {
   int count = 0;
   for (int i = 0; i < MAX_DEVICES; ++i) {
     char root[8];
     if (!lunaPsxVmcDevice(&deviceModeMap[i], root)) continue;
-    char label[64]; snprintf(label, sizeof(label), "%s (%s)",
-        deviceModeMap[i].mode == MODE_USB ? "USB" : "ATA HDD", root);
+    const unsigned mode=deviceModeMap[i].mode;
+    if(mode==MODE_MMCE || mode==MODE_UDPFS)continue;
+    if(target) {
+      if(!target->device)continue;
+      if(target->device->mode==MODE_UDPFS || target->device->mode==MODE_USB) {
+        if(mode!=MODE_USB)continue;
+      } else {
+        char gameRoot[8];
+        if(!lunaPsxVmcDevice(target->device,gameRoot) || strcmp(root,gameRoot))continue;
+      }
+    }
+    const char *labelType=mode==MODE_USB?"USB":mode==MODE_MX4SIO?"MX4SIO":
+      mode==MODE_ILINK?"i.LINK":mode==MODE_HDL?"PFS":"ATA HDD";
+    char label[64]; snprintf(label, sizeof(label), "%s (%s)",labelType,root);
     count = addRoot(roots, count, root, label);
   }
   return count;
 }
-static int ps1ChooseRoot(char root[8]) {
+static int ps1ChooseRoot(char root[8],const Target *target) {
   BrowserRoot *roots = calloc(BROWSER_MAX_ROOTS, sizeof(*roots));
   if (!roots) return 0;
-  int count = ps1CollectRoots(roots), selected = 0, result = 0;
+  int count = ps1CollectRoots(roots,target), selected = 0, result = 0;
   for(int i=0;i<count;i++)if(!strcmp(root,roots[i].path))selected=i;
   BrowserSelector selector = {.selected = -1};
   fileMenuResume(&selector);
@@ -59,7 +78,7 @@ static int ps1ChooseRoot(char root[8]) {
         count, selected, rootRow, roots, &selector);
     int input = vmcListInput(&selector,&selected,count);
     if (input & (PAD_CIRCLE | PAD_TRIANGLE)) break;
-    if (count && (input & PAD_CROSS)) { snprintf(root, 8, "%.6s", roots[selected].path); result = 1; break; }
+    if (count && (input & PAD_CROSS)) { snprintf(root, 8, "%.7s", roots[selected].path); result = 1; break; }
   }
   free(roots); return result;
 }
@@ -89,9 +108,21 @@ static int ps1LoadSets(const char *root,Ps1SetEntry *sets) {
   closedir(dir);return count;
 }
 static int ps1Assign(Target *target,LunaPsxVmcSettings *settings,const char *root,const char *key) {
-  (void)target;
   if(!key[0] && !strcmp(root,settings->gameRoot)) {
     settings->mode=LUNA_PS1_CARDS_DEFAULT;settings->key[0]=0;memset(settings->cards,0,sizeof(settings->cards));memset(settings->volume,0,16);return 1;
+  }
+  if(!key[0] && target->device->mode==MODE_UDPFS) {
+    // Pin a specific USB drive even when two are mounted or ports change.
+    LunaPsxVmcSettings pair={0},selected=*settings;
+    snprintf(pair.gameRoot,sizeof(pair.gameRoot),"%s",root);
+    const char *error=lunaPsxVmcVolume(root,selected.volume,1);
+    if(!error)error=lunaPsxVmcPrepare(&pair,1);
+    char base[128];
+    if(!error)error=lunaPsxVmcBase(&pair,base);
+    if(!error)error=lunaPsxVmcPaths(base,selected.cards);
+    if(error){ps1Message(error);return 0;}
+    selected.mode=LUNA_PS1_CARDS_SLOTS;memset(selected.key,0,sizeof(selected.key));
+    *settings=selected;return 1;
   }
   if(!key[0]){ps1Message("Choose a named pair to use cards from another drive.");return 0;}
   if(!ps1Confirm("Use these shared cards?","Other games selecting this pair use the same saved data."))return 0;
@@ -126,7 +157,7 @@ static void ps1Recover(const char *base) {
 static void ps1CardActions(const char *base,int slot) {
   char relative[2][NP_FILE_PATH_BYTES],path[LUNA_VMC_PATH];
   const char *error=lunaPsxVmcPaths(base,relative);if(error){ps1Message(error);return;}
-  snprintf(path,sizeof(path),"%.6s%s",base,relative[slot]);vmcCardMenu(LUNA_VMC_PS1,path,NULL,NULL);
+  snprintf(path,sizeof(path),"%.*s%s",(int)lunaPsxRootLength(base),base,relative[slot]);vmcCardMenu(LUNA_VMC_PS1,path,NULL,NULL);
 }
 static void ps1ManageBase(const char *base,int initialSlot) {
   if(initialSlot>=0){ps1CardActions(base,initialSlot);return;}
@@ -138,9 +169,9 @@ static void ps1ManageBase(const char *base,int initialSlot) {
     if(action==5){ps1Recover(base);continue;}
     char path[256];const char *error=NULL;
     if(action==2) {
-      LunaPsxVmcSettings s={0};snprintf(s.gameRoot,sizeof(s.gameRoot),"%.6s",base);
-      if(strcmp(base+6,"/POPS/ps1emu")) {
-        s.mode=LUNA_PS1_CARDS_CUSTOM;snprintf(s.key,sizeof(s.key),"%s",base+18);
+      LunaPsxVmcSettings s={0};snprintf(s.gameRoot,sizeof(s.gameRoot),"%.*s",(int)lunaPsxRootLength(base),base);
+      if(strcmp(base+lunaPsxRootLength(base),"/POPS/ps1emu")) {
+        s.mode=LUNA_PS1_CARDS_CUSTOM;snprintf(s.key,sizeof(s.key),"%s",base+lunaPsxRootLength(base)+12);
         error=lunaPsxVmcVolume(s.gameRoot,s.volume,0);
       }
       if(!error){ps1Busy("Creating only missing cards...");error=lunaPsxVmcPrepare(&s,1);}
@@ -154,6 +185,7 @@ static void ps1ManageBase(const char *base,int initialSlot) {
   }
 }
 void uiPs1VmcManage(const LunaPsxVmcSettings *settings,int slot) {
+  if(ps1Journaled(settings))return;
   if(settings->mode!=LUNA_PS1_CARDS_SLOTS && slot<0) {
     char base[128];const char *error=lunaPsxVmcBase(settings,base);
     if(error)ps1Message(error);else ps1ManageBase(base,-1);return;
@@ -175,6 +207,7 @@ void uiPs1VmcDescribe(const LunaPsxVmcSettings *s,char name[64],char slots[2][32
       continue;
     }
     if(error){snprintf(slots[i],32,"%s",lunaText("Unavailable"));continue;}
+    if(!strncmp(root,"mmce",4)){snprintf(slots[i],32,"MMCE card %u",i+1);continue;}
     snprintf(path,sizeof(path),"%s%s",root,relative[i]);
     const char *problem=lunaVmcReady(path,LUNA_VMC_PS1);
     const char *label=strrchr(relative[i],'/');label=label?label+1:relative[i];
@@ -183,7 +216,7 @@ void uiPs1VmcDescribe(const LunaPsxVmcSettings *s,char name[64],char slots[2][32
 }
 static int ps1BrowseSets(Target *target,LunaPsxVmcSettings *settings) {
   char root[8]="";
-  while(ps1ChooseRoot(root)) {
+  while(ps1ChooseRoot(root,target)) {
     Ps1SetEntry *sets=calloc(128,sizeof(*sets));if(!sets)return 0;
     ps1Busy("Reading shared memory cards...");int count=ps1LoadSets(root,sets),selected=0;BrowserSelector selector={.selected=-1};
     fileMenuResume(&selector);

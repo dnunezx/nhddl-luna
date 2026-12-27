@@ -8,7 +8,7 @@
 // Preferences select cards; they never authorize a game to use them.
 typedef struct LunaPsxVmcSettings {
   unsigned char volume[16];
-  char key[49]; // Empty selects Sony's default pair on the game drive.
+  char key[49]; // Empty in default mode selects shared cards (USB for UDPFS).
   char gameRoot[8], gamePath[NP_FILE_PATH_BYTES];
   unsigned mode;
   char cards[2][NP_FILE_PATH_BYTES]; // Independent paths on one save volume.

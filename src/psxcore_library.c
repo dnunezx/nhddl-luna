@@ -127,9 +127,8 @@ static int cueRead(void *context, int fd, void *out, unsigned bytes) {
 }
 
 static int cueCheckEnd(void *context, int fd, uint32_t bytes) {
-  (void)bytes;
-  char trailing;
-  if(!read(fd,&trailing,1))return 0;
+  // MMCEMAN can fail reads at EOF. Check the open handle for growth instead.
+  if(lseek(fd,0,SEEK_END)==(off_t)bytes)return 0;
   *(const char **)context="disc-read";
   return -1;
 }
