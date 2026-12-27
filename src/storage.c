@@ -363,7 +363,7 @@ static void mergeTitles(TargetList *destination, TargetList *source) {
 
 // Temporary, per-volume index for partial refreshes. A playlist claims its
 // members case-insensitively, but ordinary paths must match exactly by platform.
-enum { SCAN_MEMBER = TARGET_PS1 + 1 };
+enum { SCAN_MEMBER = TARGET_PS1 + 1, SCAN_SAVED_KEY, SCAN_SAVED_MEMBER };
 typedef struct {
   const char *path;
   unsigned kind;
@@ -379,12 +379,13 @@ static const char *scanPath(const Target *target) {
 }
 
 static ScanKey *scanSlot(const ScanIndex *index, const char *path, unsigned kind) {
+  const int member = kind == SCAN_MEMBER || kind == SCAN_SAVED_MEMBER;
   uint32_t hash = 2166136261u ^ kind;
   for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
-    hash = (hash ^ (kind == SCAN_MEMBER ? tolower(*p) : *p)) * 16777619u;
+    hash = (hash ^ (member ? tolower(*p) : *p)) * 16777619u;
   for (size_t i = hash & index->mask;; i = (i + 1) & index->mask) {
     ScanKey *key = &index->keys[i];
-    if (!key->path || (key->kind == kind && !(kind == SCAN_MEMBER ?
+    if (!key->path || (key->kind == kind && !(member ?
         strcasecmp(key->path, path) : strcmp(key->path, path)))) return key;
   }
 }
@@ -392,6 +393,16 @@ static ScanKey *scanSlot(const ScanIndex *index, const char *path, unsigned kind
 static void indexScannedTarget(const ScanIndex *index, const Target *target) {
   const char *path = scanPath(target);
   *scanSlot(index, path, target->platform) = (ScanKey){path, target->platform};
+  // Even a saved order with a missing member takes precedence over a
+  // cached automatic group. Only valid sets can hide individual images.
+  if (target->discs && !target->discs->automatic) {
+    const char *key = target->discs->key;
+    if (*key) *scanSlot(index, key, SCAN_SAVED_KEY) = (ScanKey){key, SCAN_SAVED_KEY};
+    for (unsigned i = 0; i < target->discs->count; i++) {
+      const char *member = target->discs->paths[i];
+      *scanSlot(index, member, SCAN_SAVED_MEMBER) = (ScanKey){member, SCAN_SAVED_MEMBER};
+    }
+  }
   if (target->discs && !target->discs->error[0])
     for (unsigned i = 0; i < target->discs->count; i++) {
       const char *member = target->discs->paths[i];
@@ -419,12 +430,27 @@ static ScanIndex partialScanIndex(const TargetList *fresh, const TargetList *pre
 
 static int hasScannedTarget(const TargetList *list, const ScanIndex *index, const Target *old) {
   const char *path = scanPath(old);
-  if (index->keys)
+  if (index->keys) {
+    if (old->platform == TARGET_PS1 && old->discs && old->discs->automatic) {
+      if (scanSlot(index, old->discs->key, SCAN_SAVED_KEY)->path) return 1;
+      for (unsigned i = 0; i < old->discs->count; ++i)
+        if (scanSlot(index, old->discs->paths[i], SCAN_SAVED_MEMBER)->path) return 1;
+    }
     return scanSlot(index, path, old->platform)->path ||
         (old->platform == TARGET_PS1 && !old->discs && scanSlot(index, path, SCAN_MEMBER)->path);
+  }
   // Allocation failure must not change which games survive a partial scan.
   for (Target *t = list->first; t; t = t->next) {
     if (t->platform == old->platform && !strcmp(scanPath(t), path)) return 1;
+    // A saved override uses an M3U path, while the cached automatic entry
+    // uses Disc 1's path. Do not restore the old order on a partial rescan.
+    if (old->platform == TARGET_PS1 && old->discs && old->discs->automatic &&
+        t->discs && !t->discs->automatic) {
+      if (!strcmp(t->discs->key, old->discs->key)) return 1;
+      for (unsigned i = 0; i < t->discs->count; ++i)
+        for (unsigned j = 0; j < old->discs->count; ++j)
+          if (!strcasecmp(t->discs->paths[i], old->discs->paths[j])) return 1;
+    }
     // A newly discovered valid playlist already represents its member images.
     if (old->platform == TARGET_PS1 && !old->discs && t->discs &&
         !t->discs->error[0])

@@ -36,7 +36,7 @@ static int sector(FILE *file, uint64_t bytes, uint32_t lba, unsigned char out[20
 }
 static int serialValid(const char *s) {
   for (unsigned i=0;i<11;++i) {
-    if (i==4) { if (s[i]!='_') return 0; }
+    if (i==4) { if (s[i]!='_' && s[i]!='-') return 0; }
     else if (i==8) { if (s[i]!='.') return 0; }
     else if (i<4) { if (s[i]<'A'||s[i]>'Z') return 0; }
     else if (s[i]<'0'||s[i]>'9') return 0;
@@ -54,7 +54,8 @@ static void bootSerial(const char *text, size_t bytes, char id[12]) {
     size_t end=p;
     while (end<bytes && text[end]!='\n' && text[end]!='\r') ++end;
     for (;p+11<=end;++p) if (serialValid(text+p)) {
-      memcpy(id,text+p,11); id[11]=0; return;
+      // Match PSXCore's CUE and VCD serial normalization for artwork and region checks.
+      memcpy(id,text+p,11); id[4]='_'; id[11]=0; return;
     }
   }
 }

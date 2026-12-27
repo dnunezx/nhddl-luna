@@ -90,13 +90,22 @@ const char *lunaPsxPlaylistParse(const void *text,size_t bytes,const char *path,
     }
     return NULL;
 }
-const char *lunaPsxPlaylistRead(const char *path,TargetDiscSet *out) {
+static const char *readPlaylist(const char *path,TargetDiscSet *out,int *incomplete) {
     if(!path || strlen(path)<7)return "The playlist path is invalid.";
-    FILE *file=fopen(path,"rb");if(!file)return "Cannot open the disc playlist.";
-    unsigned char *text=malloc(PLAYLIST_BYTES+1);if(!text){fclose(file);return "Not enough memory for the playlist.";}
+    // An unreadable playlist can own images anywhere on this drive. Avoid
+    // silently replacing a saved order with a guess during this scan.
+    FILE *file=fopen(path,"rb");
+    if(!file){*incomplete=1;return "Cannot open the disc playlist.";}
+    unsigned char *text=malloc(PLAYLIST_BYTES+1);
+    if(!text){*incomplete=1;fclose(file);return "Not enough memory for the playlist.";}
     size_t n=fread(text,1,PLAYLIST_BYTES+1,file);int bad=ferror(file),closed=fclose(file);
+    if(bad || closed)*incomplete=1;
     const char *error=bad || closed?"Cannot read the disc playlist.":lunaPsxPlaylistParse(text,n,path+6,out);
     free(text);return error;
+}
+const char *lunaPsxPlaylistRead(const char *path,TargetDiscSet *out) {
+    int incomplete=0;
+    return readPlaylist(path,out,&incomplete);
 }
 static int memberPath(const Target *target,unsigned disc,char out[264]) {
     return target && target->discs && disc<target->discs->count &&
@@ -433,10 +442,10 @@ static int groupImages(TargetList *targets,int hasSaved) {
 int lunaPsxGroupTargets(TargetList *targets,int allowAuto) {
     // Saved order wins. Check even a broken playlist before accepting an
     // automatic set, then index both kinds together before hiding members.
-    int hasSaved=0;
+    int hasSaved=0,incomplete=0;
     for(Target *t=targets->first;t;t=t->next)if(t->discs && !t->discs->automatic) {
         hasSaved=1;
-        const char *error=lunaPsxPlaylistRead(t->fullPath,t->discs);
+        const char *error=readPlaylist(t->fullPath,t->discs,&incomplete);
         if(error)snprintf(t->discs->error,sizeof(t->discs->error),"%s",error);
         for(unsigned i=0;!error && i<t->discs->count;++i) {
             error=scannedDiscInfo(targets,t,i);
@@ -446,7 +455,7 @@ int lunaPsxGroupTargets(TargetList *targets,int allowAuto) {
         t->id=strdup(t->discs->serials[0][0]?t->discs->serials[0]:"PSXSET");
         if(!t->id)return -ENOMEM;
     }
-    int result=allowAuto?groupImages(targets,hasSaved):0;
+    int result=allowAuto && !incomplete?groupImages(targets,hasSaved):0;
     if(result)return result;
     size_t claimCount=0;
     for(Target *t=targets->first;t;t=t->next) {
