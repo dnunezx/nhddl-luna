@@ -38,7 +38,10 @@ static const char *resolve(const char *base,const char *line,char out[256]) {
         if(length==1 && p[0]=='.') {p+=length;continue;}
         if(length==2 && !memcmp(p,"..",2)) {
             char *previous=strrchr(out,'/');if(!previous)return "A disc path leaves the drive root.";
-            *previous=0;used=(size_t)(previous-out);p+=length;continue;
+            // The complete fixed-width path goes into the disc descriptor.
+            // Discard every byte of a popped component, including its slash.
+            memset(previous,0,used-(size_t)(previous-out));
+            used=(size_t)(previous-out);p+=length;continue;
         }
         if(used+1+length>=256)return "A disc path is too long.";
         out[used++]='/';memcpy(out+used,p,length);used+=length;out[used]=0;p+=length;
@@ -110,14 +113,31 @@ const char *lunaPsxGameIdentity(const Target *target,char out[256]) {
     }
     return NULL;
 }
+// findISO groups a fresh, per-device list after processTitleID and before
+// storageRefresh merges any old entries. Only reuse a successful exact match
+// from this pass. Missing or unreadable images still get a direct read.
+static const char *scannedDiscInfo(const TargetList *targets,const Target *playlist,
+                                   unsigned disc) {
+    char path[264];
+    if(!memberPath(playlist,disc,path))return "disc-path";
+    char *serial=playlist->discs->serials[disc];
+    for(const Target *image=targets->first;image;image=image->next) {
+        if(image->device!=playlist->device || image->platform!=TARGET_PS1 ||
+           image->discs || !image->id || strcmp(image->fullPath,path))continue;
+        if(strlen(image->id)!=11)break;
+        memcpy(serial,image->id,12);
+        return NULL;
+    }
+    return lunaPsxDiscInfo(path,serial);
+}
+
 int lunaPsxGroupTargets(TargetList *targets) {
     // Parse all candidates first, then resolve conflicts before hiding members.
     for(Target *t=targets->first;t;t=t->next)if(t->discs) {
         const char *error=lunaPsxPlaylistRead(t->fullPath,t->discs);
         if(error)snprintf(t->discs->error,sizeof(t->discs->error),"%s",error);
         for(unsigned i=0;!error && i<t->discs->count;++i) {
-            char path[264];memberPath(t,i,path);
-            error=lunaPsxDiscInfo(path,t->discs->serials[i]);
+            error=scannedDiscInfo(targets,t,i);
             if(error)snprintf(t->discs->error,sizeof(t->discs->error),"Disc %u is missing, unreadable or invalid (%s).",i+1,error);
         }
         free(t->id);

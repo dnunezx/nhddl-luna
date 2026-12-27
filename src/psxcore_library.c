@@ -19,13 +19,16 @@ static uint32_t le32(const unsigned char *p) {
 static uint32_t be32(const unsigned char *p) {
   return (uint32_t)p[0]<<24 | (uint32_t)p[1]<<16 | (uint32_t)p[2]<<8 | p[3];
 }
-static int sector(FILE *file, uint64_t bytes, uint32_t lba, unsigned char out[2048]) {
+static int sector(FILE *file, uint64_t bytes, uint32_t lba, unsigned char out[2048], int *ioError) {
   unsigned char raw[NP_VCD_SECTOR_BYTES];
   uint64_t offset = NP_VCD_DATA_OFFSET + (uint64_t)lba * sizeof(raw);
   static const unsigned char sync[12] = {0,255,255,255,255,255,255,255,255,255,255,0};
-  if (offset > bytes || sizeof(raw) > bytes-offset || offset > LONG_MAX ||
-      fseek(file, (long)offset, SEEK_SET) || fread(raw, 1, sizeof(raw), file) != sizeof(raw) ||
-      memcmp(raw, sync, sizeof(sync))) return -1;
+  if (offset > bytes || sizeof(raw) > bytes-offset || offset > LONG_MAX) return -1;
+  if (fseek(file, (long)offset, SEEK_SET) || fread(raw, 1, sizeof(raw), file) != sizeof(raw)) {
+    *ioError=1;
+    return -1;
+  }
+  if (memcmp(raw, sync, sizeof(sync))) return -1;
   unsigned start = raw[15] == 1 ? 16 : raw[15] == 2 ? 24 : 0;
   if (!start || (start == 24 && ((raw[18]&0x20) || memcmp(raw+16,raw+20,4)))) return -1;
   memcpy(out,raw+start,2048);
@@ -55,15 +58,15 @@ static void bootSerial(const char *text, size_t bytes, char id[12]) {
     }
   }
 }
-static void readSerial(FILE *file, uint64_t bytes, char id[12]) {
+static void readSerial(FILE *file, uint64_t bytes, char id[12], int *ioError) {
   unsigned char data[2048];
-  if (sector(file,bytes,16,data) || data[0]!=1 || memcmp(data+1,"CD001",5) || data[6]!=1) return;
+  if (sector(file,bytes,16,data,ioError) || data[0]!=1 || memcmp(data+1,"CD001",5) || data[6]!=1) return;
   const unsigned char *r=data+156;
   if (r[0]<34 || !(r[25]&2) || le32(r+2)!=be32(r+6) || le32(r+10)!=be32(r+14)) return;
   uint32_t root=le32(r+2), length=le32(r+10);
   if (!length || length>65536) return;
   for (unsigned block=0;block<(length+2047)/2048;++block) {
-    if (root>UINT32_MAX-block || sector(file,bytes,root+block,data)) return;
+    if (root>UINT32_MAX-block || sector(file,bytes,root+block,data,ioError)) return;
     unsigned limit=length-block*2048; if(limit>2048)limit=2048;
     for (unsigned p=0;p<limit;) {
       r=data+p; unsigned n=r[0]; if(!n)break;
@@ -73,7 +76,7 @@ static void readSerial(FILE *file, uint64_t bytes, char id[12]) {
         uint32_t extent=le32(r+2), count=le32(r+10);
         char text[4096]; if(!count || count>sizeof(text))return;
         for(unsigned i=0;i<(count+2047)/2048;++i) {
-          if(extent>UINT32_MAX-i || sector(file,bytes,extent+i,data))return;
+          if(extent>UINT32_MAX-i || sector(file,bytes,extent+i,data,ioError))return;
           unsigned take=count-i*2048; if(take>2048)take=2048;
           memcpy(text+i*2048,data,take);
         }
@@ -90,18 +93,25 @@ static void artworkID(NpSha256 *hash, char id[12]) {
   snprintf(id,12,"PSX%02X%02X%02X%02X",digest[0],digest[1],digest[2],digest[3]);
 }
 
+// The CUE parser can return the same error for malformed text and a failed
+// read. Preserve the actual I/O failure so an incomplete scan retains the
+// last known entry, while malformed images can still be removed.
 static int cueOpen(void *context, const char *path, uint32_t *bytes) {
-  (void)context;
+  const char **error=context;
   struct stat info;
-  if(stat(path,&info) || !S_ISREG(info.st_mode) || info.st_size<=0 || (uint64_t)info.st_size>INT32_MAX)
+  if(stat(path,&info)) { *error="disc-open"; return -1; }
+  if(!S_ISREG(info.st_mode) || info.st_size<=0 || (uint64_t)info.st_size>INT32_MAX)
     return -1;
   *bytes=(uint32_t)info.st_size;
-  return open(path,O_RDONLY);
+  int fd=open(path,O_RDONLY);
+  if(fd<0)*error="disc-open";
+  return fd;
 }
 
 static int cueClose(void *context, int fd) {
-  (void)context;
-  return close(fd);
+  int result=close(fd);
+  if(result<0)*(const char **)context="disc-read";
+  return result;
 }
 
 static int cueSeek(void *context, int fd, uint32_t offset) {
@@ -110,8 +120,26 @@ static int cueSeek(void *context, int fd, uint32_t offset) {
 }
 
 static int cueRead(void *context, int fd, void *out, unsigned bytes) {
-  (void)context;
-  return read(fd,out,bytes);
+  int n=read(fd,out,bytes);
+  if(n<=0)*(const char **)context="disc-read";
+  return n;
+}
+
+static int cueCheckEnd(void *context, int fd, uint32_t bytes) {
+  (void)bytes;
+  char trailing;
+  if(!read(fd,&trailing,1))return 0;
+  *(const char **)context="disc-read";
+  return -1;
+}
+
+// Serial lookup normally treats unreadable sectors like missing SYSTEM.CNF.
+// A failed seek, changed BIN size or short read must not create a new ID.
+static int cueSerialAt(void *context, uint32_t offset, void *out, unsigned bytes) {
+  NpCue *cue=context;
+  if(np_cue_read(cue,offset,out,bytes)==(int)bytes)return 0;
+  *(const char **)cue->context="disc-read";
+  return -1;
 }
 
 static const char *cueDiscInfo(const char *path, char id[12]) {
@@ -122,12 +150,14 @@ static const char *cueDiscInfo(const char *path, char id[12]) {
   NpCue *cue=malloc(sizeof(*cue));
   if(!cue)return "disc-memory";
 
-  const char *error=np_cue_open(cue,path,&io,NULL);
+  const char *ioError=NULL;
+  const char *error=np_cue_open_with_size_check(cue,path,&io,&ioError,cueCheckEnd);
   if(!error) {
     char serial[16];
     int dashed;
-    np_cue_serial(cue,serial,&dashed);
-    if(serial[0]) memcpy(id,serial,12);
+    np_disc_serial(cueSerialAt,cue,cue->image_bytes,serial,&dashed);
+    if(ioError)error=ioError;
+    else if(serial[0]) memcpy(id,serial,12);
     else {
       // Use the same artwork fingerprint as the VCD reader, on the virtual image.
       NpSha256 hash;
@@ -145,8 +175,9 @@ static const char *cueDiscInfo(const char *path, char id[12]) {
       }
       if(!error)artworkID(&hash,id);
     }
-  } else if(!strcmp(error,"cue-open"))error="disc-open";
-  if(np_cue_close(cue)<0 && !error)error="disc-read";
+  }
+  np_cue_close(cue);
+  if(ioError)error=ioError;
   free(cue);
   if(error)id[0]=0;
   return error;
@@ -159,24 +190,30 @@ const char *lunaPsxDiscInfo(const char *path, char titleID[12]) {
   FILE *file=fopen(path,"rb"); if(!file)return "disc-open";
   const char *error=NULL;
   unsigned char header[NP_VCD_HEADER_BYTES];
-  if(fseek(file,0,SEEK_END))error="disc-size";
+  if(fseek(file,0,SEEK_END))error="disc-read";
   long bytes=error?-1:ftell(file);
-  if(bytes<0 || (uint64_t)bytes>INT32_MAX)error="disc-size";
+  if(bytes<0)error="disc-read";
+  else if((uint64_t)bytes>INT32_MAX)error="disc-size";
+  else if((unsigned long)bytes<sizeof(header))error="short-header";
   if(!error && (fseek(file,0,SEEK_SET) || fread(header,1,sizeof(header),file)!=sizeof(header)))error="disc-read";
   if(!error)error=np_vcd_check(header,sizeof(header),(uint64_t)bytes,NULL);
   if(!error) {
-    readSerial(file,(uint64_t)bytes,titleID);
-    if(!titleID[0]) {
+    int ioError=0;
+    readSerial(file,(uint64_t)bytes,titleID,&ioError);
+    if(ioError)error="disc-read";
+    else if(!titleID[0]) {
       // Artwork identity only; card selection is independent of disc hashes.
       NpSha256 hash; unsigned char data[4096];
       np_sha256_init(&hash); np_sha256_update(&hash,header,sizeof(header));
-      if(!fseek(file,NP_VCD_DATA_OFFSET,SEEK_SET)) {
-        for(unsigned i=0;i<16;++i) {
-          size_t n=fread(data,1,sizeof(data),file);
-          np_sha256_update(&hash,data,n); if(n<sizeof(data))break;
-        }
+      if(fseek(file,NP_VCD_DATA_OFFSET,SEEK_SET))error="disc-read";
+      uint32_t remaining=(uint32_t)bytes-NP_VCD_DATA_OFFSET;
+      for(unsigned i=0;!error && i<16 && remaining;++i) {
+        size_t n=remaining<sizeof(data)?remaining:sizeof(data);
+        if(fread(data,1,n,file)!=n) { error="disc-read"; break; }
+        np_sha256_update(&hash,data,n);
+        remaining-=n;
       }
-      artworkID(&hash,titleID);
+      if(!error)artworkID(&hash,titleID);
     }
   }
   int readError=ferror(file), closed=fclose(file);

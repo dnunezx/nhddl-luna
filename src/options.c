@@ -511,8 +511,8 @@ int getTitleLaunchArguments(ArgumentList *result, Target *target) {
     if (directory == NULL)
       continue;
 
-    // Older configs may use a longer prefix than the displayed ISO name.
-    // Prefer the exact filename, including its recovery copy when present.
+    // Preserve legacy PS2 ISO prefix matching. A PS1 title or playlist
+    // must match its own filename, including its recovery copy if present.
     char filename[PATH_MAX + 1] = "";
     struct dirent *entry;
     char setName[48];
@@ -525,6 +525,7 @@ int getTitleLaunchArguments(ArgumentList *result, Target *target) {
       if (entryLength >= 9 && !strcmp(entry->d_name + entryLength - 9, ".yaml.bak"))
         entryLength -= 4;
       if (entry->d_type == DT_DIR || entryLength < nameLength + 5 ||
+          (target->platform == TARGET_PS1 && entryLength != nameLength + 5) ||
           strncmp(entry->d_name, configName, nameLength) ||
           strncmp(entry->d_name + entryLength - 5, ".yaml", 5))
         continue;

@@ -124,6 +124,9 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
     for(int i=0;i<MAX_DEVICES;++i) {
         char root[8];
         if(lunaPsxVmcDevice(&deviceModeMap[i],root) && !strcmp(root,saveRoot)) {
+            // The selected volume was resolved again after card preparation.
+            if(deviceModeMap[i].mode!=target->device->mode)
+                return titleError(error,size,"The card drive changed. Reopen the game's memory card settings.");
             saveBackend=deviceModeMap[i].mode==MODE_USB?"usb":"ata";
             snprintf(saveDevice,sizeof(saveDevice),"%u",(unsigned)deviceModeMap[i].index);break;
         }

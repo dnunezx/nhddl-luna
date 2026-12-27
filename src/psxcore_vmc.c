@@ -209,7 +209,7 @@ typedef struct {
 } VmcSelection;
 _Static_assert(sizeof(VmcSelection) == sizeof(VmcSelectionV1) + 2 * NP_FILE_PATH_BYTES,
                "LUNA card selection layout");
-static const char *prepareVirtualCards(const LunaPsxVmcSettings *s, int create, unsigned firstSlot);
+static const char *prepareVirtualCards(const LunaPsxVmcSettings *s, int create, unsigned firstSlot, int forLaunch);
 static void settingsPath(const LunaPsxVmcSettings *s, char path[160]) {
   unsigned char hash[32]; char hex[65];
   np_boot_sha256(s->gamePath,strlen(s->gamePath)+1,hash); hexDigest(hash,hex);
@@ -397,18 +397,32 @@ static void cardFrame(unsigned frame,unsigned char p[128]) {
   for(unsigned i=0;i<127;++i)p[127]^=p[i];
 }
 const char *lunaPsxVmcPrepare(const LunaPsxVmcSettings *s,int create) {
-  return prepareVirtualCards(s, create, 0);
+  return prepareVirtualCards(s, create, 0, 0);
 }
 unsigned lunaPsxVmcSlot1Source(const LunaPsxVmcSettings *s) {
   return s->slot1Source == LUNA_PS1_SLOT1_DEFAULT ? s->defaultSlot1Source : s->slot1Source;
 }
 const char *lunaPsxVmcPrepareForLaunch(const LunaPsxVmcSettings *s,int create) {
-  return prepareVirtualCards(s, create, lunaPsxVmcSlot1Source(s) != LUNA_PS1_SLOT1_VIRTUAL);
+  return prepareVirtualCards(s, create, lunaPsxVmcSlot1Source(s) != LUNA_PS1_SLOT1_VIRTUAL, 1);
 }
-static const char *prepareVirtualCards(const LunaPsxVmcSettings *s,int create,unsigned firstSlot) {
+// POPS loads one storage driver. Two USB volumes can share it. Physical
+// slot 1 still leaves slot 2 on the selected virtual card drive.
+static const char *cardDriveCheck(const char *gameRoot,const char *cardPath) {
+  int game=0,cards=0;
+  for(int i=0;i<MAX_DEVICES;++i) {
+    char root[8];
+    if(!lunaPsxVmcDevice(&deviceModeMap[i],root))continue;
+    if(!strcmp(root,gameRoot))game=deviceModeMap[i].mode;
+    if(!strncmp(root,cardPath,6))cards=deviceModeMap[i].mode;
+  }
+  if(!game || !cards)return "The game or card drive is unavailable.";
+  return game==cards?NULL:"Choose PS1 virtual cards on the same storage type as the game (USB or internal drive).";
+}
+static const char *prepareVirtualCards(const LunaPsxVmcSettings *s,int create,unsigned firstSlot,int forLaunch) {
   if(s->mode==LUNA_PS1_CARDS_SLOTS) {
     char root[8],cards[2][NP_FILE_PATH_BYTES],path[LUNA_VMC_PATH];
     const char *error=lunaPsxVmcResolve(s,root,cards);if(error)return error;
+    if(forLaunch && (error=cardDriveCheck(s->gameRoot,root)))return error;
     if (firstSlot && !strcasecmp(cards[1], NP_FILE_CARD0))
       return "Choose a different virtual card for slot 2 when using a physical card.";
     for(unsigned i=firstSlot;i<2;++i) {
@@ -419,6 +433,7 @@ static const char *prepareVirtualCards(const LunaPsxVmcSettings *s,int create,un
   }
   char base[128], paths[2][NP_FILE_PATH_BYTES], path[288];
   const char *error=lunaPsxVmcBase(s,base); if(error)return error;
+  if(forLaunch && (error=cardDriveCheck(s->gameRoot,base)))return error;
   error=checkRecovery(base,firstSlot); if(error)return error;
   error=lunaPsxVmcPaths(base,paths); if(error)return error;
   int absentSlots[2]={0}; unsigned char hash[32];
