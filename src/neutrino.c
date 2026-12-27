@@ -146,15 +146,14 @@ int assembleArgv(ArgumentList *arguments, char **argv[]) {
 
 // Launches target, passing arguments to Neutrino.
 // Expects arguments to be initialized
-void launchTitleWithProgress(Target *target, ArgumentList *arguments,
-                             LaunchProgressCallback progress, void *userdata) {
+void launchTitle(Target *target, ArgumentList *arguments) {
   char *payload = NULL;
   char error[160];
   if (lunaCheatsPrepareForLaunch(target, NULL, arguments && arguments->cheatSettingsAbsent,
                                  &payload, error, sizeof(error))) {
     return;
   }
-  launchTitleWithCheatProgress(target, arguments, payload, progress, userdata);
+  launchTitleWithCheatProgress(target, arguments, payload, NULL, NULL);
   free(payload);
 }
 
@@ -264,9 +263,6 @@ void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
     return;
   }
 
-  for (int i = 0; i < argCount; i++) {
-  }
-
   if (progress != NULL)
     progress(LAUNCH_STAGE_STARTING, userdata);
 
@@ -275,10 +271,6 @@ void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
   // The launcher is about to replace its own memory with Neutrino.
   ambientStop();
   launchELF(argCount, argv);
-}
-
-void launchTitle(Target *target, ArgumentList *arguments) {
-  launchTitleWithProgress(target, arguments, NULL, NULL);
 }
 
 // Attempts to find neutrino.elf at current path or one of fallback paths

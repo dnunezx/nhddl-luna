@@ -31,7 +31,7 @@ typedef struct {
   int total;       // Total number of arguments
   Argument *first; // First argument
   Argument *last;  // Last argument
-  // Only valid for the same launch that scanned the title's metadata directory.
+  // Only valid for the launch or Game Options entry that scanned this directory.
   int cheatSettingsAbsent;
   // Game Options uses the same drive defaults as the merged launch settings.
   int defaultOpl, defaultLogo;

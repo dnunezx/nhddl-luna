@@ -1925,8 +1925,7 @@ int uiLaunchTitleWithCheats(Target *target, ArgumentList *arguments,
   free(payload);
   if (ownedArguments) freeArgumentList(arguments);
 
-  // launchTitleWithProgress normally never returns. Retain cleanup for an
-  // unsupported target mode or another pre-exec failure.
+  // Only a failed launch returns here.
   closeUI();
   return -1;
 }

@@ -360,6 +360,29 @@ static int readGamePreference(Target *target, const char *temp, const char *prim
   return -ENOENT;
 }
 
+static int writeGamePreference(Target *target, const char *temp, const char *primary,
+                               const char *value) {
+  if (!target || !target->device) return -EINVAL;
+  struct DeviceMapEntry *device = target->device->metadev ?
+                                  target->device->metadev : target->device;
+  if (!device->mountpoint) return -EINVAL;
+  char directory[PATH_MAX], path[PATH_MAX], tempPath[PATH_MAX];
+  struct stat st;
+  if (buildConfigFilePath(directory, sizeof(directory), device->mountpoint, NULL) ||
+      buildConfigFilePath(path, sizeof(path), device->mountpoint, primary) ||
+      buildConfigFilePath(tempPath, sizeof(tempPath), device->mountpoint, temp))
+    return -ENAMETOOLONG;
+  if (stat(directory, &st) == -1 && mkdir(directory, 0777)) return -EIO;
+  FILE *file = fopen(tempPath, "w");
+  if (!file) return -EIO;
+  int written = fprintf(file, "%s\n", value);
+  if (fclose(file) || written < 0) {
+    remove(tempPath);
+    return -EIO;
+  }
+  return commitConfigFile(tempPath, path);
+}
+
 static int readLogoPreference(Target *target) {
   return readGamePreference(target, ps2LogoTempPath, ps2LogoPath, "on", "off");
 }
@@ -369,33 +392,7 @@ int loadPS2LogoEnabled(Target *target) {
 }
 
 int savePS2LogoEnabled(Target *target, int enabled) {
-  if (target == NULL || target->device == NULL)
-    return -EINVAL;
-  struct DeviceMapEntry *device = target->device->metadev ?
-                                  target->device->metadev : target->device;
-  if (device->mountpoint == NULL)
-    return -EINVAL;
-  char directory[PATH_MAX];
-  char path[PATH_MAX];
-  char tempPath[PATH_MAX];
-  struct stat st;
-  if (buildConfigFilePath(directory, sizeof(directory), device->mountpoint, NULL) ||
-      buildConfigFilePath(path, sizeof(path), device->mountpoint, ps2LogoPath) ||
-      buildConfigFilePath(tempPath, sizeof(tempPath), device->mountpoint,
-                          ps2LogoTempPath))
-    return -ENAMETOOLONG;
-  if (stat(directory, &st) == -1 && mkdir(directory, 0777))
-    return -EIO;
-  FILE *file = fopen(tempPath, "w");
-  if (file == NULL)
-    return -EIO;
-  int writeResult = fprintf(file, "%s\n", enabled ? "on" : "off");
-  int closeResult = fclose(file);
-  if (writeResult < 0 || closeResult) {
-    remove(tempPath);
-    return -EIO;
-  }
-  return commitConfigFile(tempPath, path);
+  return writeGamePreference(target, ps2LogoTempPath, ps2LogoPath, enabled ? "on" : "off");
 }
 
 static int readGameCorePreference(Target *target) {
@@ -424,31 +421,7 @@ int loadGameCoreOpl(Target *target) {
 }
 
 int saveGameCoreOpl(Target *target, int opl) {
-  if (target == NULL || target->device == NULL)
-    return -EINVAL;
-  struct DeviceMapEntry *device = target->device->metadev ?
-                                  target->device->metadev : target->device;
-  if (device->mountpoint == NULL)
-    return -EINVAL;
-  char directory[PATH_MAX], path[PATH_MAX], tempPath[PATH_MAX];
-  struct stat st;
-  if (buildConfigFilePath(directory, sizeof(directory), device->mountpoint, NULL) ||
-      buildConfigFilePath(path, sizeof(path), device->mountpoint, gameCorePath) ||
-      buildConfigFilePath(tempPath, sizeof(tempPath), device->mountpoint,
-                          gameCoreTempPath))
-    return -ENAMETOOLONG;
-  if (stat(directory, &st) == -1 && mkdir(directory, 0777))
-    return -EIO;
-  FILE *file = fopen(tempPath, "w");
-  if (file == NULL)
-    return -EIO;
-  int writeResult = fprintf(file, "%s\n", opl ? "opl" : "neutrino");
-  int closeResult = fclose(file);
-  if (writeResult < 0 || closeResult) {
-    remove(tempPath);
-    return -EIO;
-  }
-  return commitConfigFile(tempPath, path);
+  return writeGamePreference(target, gameCoreTempPath, gameCorePath, opl ? "opl" : "neutrino");
 }
 
 uint32_t configChecksum(uint32_t hash, const char *bytes, size_t length) {
@@ -500,6 +473,7 @@ static int readTitleArguments(ArgumentList *result, Target *target, int *cheatSe
     DIR *directory = opendir(directoryPath);
     if (!directory) {
       if (!titleConfigFileMissing(directoryPath)) return -EIO;
+      if (!base && cheatSettingsAbsent) *cheatSettingsAbsent = 1;
       continue;
     }
 
@@ -521,12 +495,14 @@ static int readTitleArguments(ArgumentList *result, Target *target, int *cheatSe
       snprintf(cheatName, sizeof(cheatName), LUNA_CHEAT_SETTINGS_FORMAT ".bak", target->id);
       cheatLength = strlen(cheatName) - 4;
     }
+    int exact = 0;
     errno = 0;
-    while ((entry = readdir(directory)) != NULL) {
+    while ((!exact || cheatLength) && (entry = readdir(directory)) != NULL) {
       size_t entryLength = strlen(entry->d_name);
       if (cheatLength && (entryLength == cheatLength || entryLength == cheatLength + 4) &&
           !strncasecmp(entry->d_name, cheatName, entryLength))
         cheatLength = 0;
+      if (exact) continue; // Only the cheat settings lookup is still pending.
       if (entryLength >= 9 && !strcmp(entry->d_name + entryLength - 9, ".yaml.bak"))
         entryLength -= 4;
       if (entryLength < nameLength + 5 ||
@@ -539,14 +515,11 @@ static int readTitleArguments(ArgumentList *result, Target *target, int *cheatSe
         closedir(directory);
         return -EIO;
       }
-      if (filename[0] == '\0' ||
-          (entryLength == nameLength + 5 && entry->d_name[nameLength] == '.'))
-      {
+      exact = entryLength == nameLength + 5;
+      if (!filename[0] || exact) {
         strlcpy(filename, entry->d_name, sizeof(filename));
         filename[entryLength] = '\0';
       }
-      if (entryLength == nameLength + 5 && entry->d_name[nameLength] == '.')
-        break;
     }
     int complete = entry == NULL;
     int readError = complete && errno;
@@ -566,9 +539,8 @@ static int readTitleArguments(ArgumentList *result, Target *target, int *cheatSe
     int status = gameOptionsBackupStatus(backup);
     if (status < 0) return status;
     if (status) return loadArgumentList(result, device, backup);
-    if (titleConfigFileMissing(targetPath))
-      continue; // An incomplete first backup must not hide legacy/default settings.
-    return loadArgumentList(result, device, targetPath);
+    status = loadArgumentList(result, device, targetPath);
+    if (status != -ENOENT) return status;
   }
   if (target->discs && target->discs->count && !target->discs->error[0]) {
     // Inherit Disc 1's existing compatibility choice until the set is saved.

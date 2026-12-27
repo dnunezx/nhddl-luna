@@ -7,6 +7,7 @@
 int lunaCheatsLoad(Target *target, LunaCheatFile *file, char *path, size_t pathSize,
                    char *error, size_t size);
 int lunaCheatsLoadSettings(Target *target, LunaCheatSettings *settings);
+int lunaCheatsLoadForTitle(Target *target, LunaCheatSettings *settings, int settingsAbsent);
 int lunaCheatsSaveSettings(Target *target, const LunaCheatSettings *settings);
 // NULL settings means load saved choices. Disabled cheats never open a .cht.
 int lunaCheatsPrepare(Target *target, const LunaCheatSettings *settings,

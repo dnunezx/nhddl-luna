@@ -2327,16 +2327,21 @@ static void markListed(const BrowserPane *pane, CopyQueue *queue,
     if (!trial.items[i].path) goto full;
     trial.count++;
   }
-  for (int i = 0; i < pane->visibleCount; i++) {
-    char path[PATH_MAX + 1];
-    if (!joinPath(path, sizeof(path), pane->path, browserPaneEntry(pane, i)->name)) goto full;
-    int marked = queueFind(queue, path);
-    if (invert && marked >= 0) queueRemove(&trial, queueFind(&trial, path));
+  if (invert) {
+    // Free space for new marks before adding any, even when the tray is full.
+    for (int i = 0; i < pane->visibleCount; i++) {
+      char path[PATH_MAX + 1];
+      if (!joinPath(path, sizeof(path), pane->path, browserPaneEntry(pane, i)->name)) goto full;
+      int marked = queueFind(&trial, path);
+      if (marked >= 0) queueRemove(&trial, marked);
+    }
   }
   for (int i = 0; i < pane->visibleCount; i++) {
-    char path[PATH_MAX + 1];
-    if (!joinPath(path, sizeof(path), pane->path, browserPaneEntry(pane, i)->name)) goto full;
-    if (invert && queueFind(queue, path) >= 0) continue;
+    if (invert) {
+      char path[PATH_MAX + 1];
+      if (!joinPath(path, sizeof(path), pane->path, browserPaneEntry(pane, i)->name)) goto full;
+      if (queueFind(queue, path) >= 0) continue;
+    }
     if (markEntry(pane, &trial, i, 0) < 0) goto full;
   }
   queueClear(queue);

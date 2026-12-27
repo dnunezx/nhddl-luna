@@ -144,8 +144,9 @@ static int readFavoriteFile(const char *path, int staged, FavoriteLookup *lookup
                              struct DeviceMapEntry *device, uint8_t *flags,
                              size_t flagCount) {
   FILE *file = fopen(path, "r");
+  // Only a save needs to distinguish a missing file from an unreadable one.
   if (!file)
-    return configFileMissing(path) ? -ENOENT : -EIO;
+    return !lookup && configFileMissing(path) ? -ENOENT : -EIO;
   char favorite[FAVORITE_LINE_BYTES];
   int result;
   while ((result = readFavoriteEntry(file, favorite)) == FavoriteEntry)

@@ -4,7 +4,6 @@
  */
 #ifndef LUNA_SAVE_READER_H
 #define LUNA_SAVE_READER_H
-#include <stddef.h>
 #include "save_manager.h"
 
 typedef unsigned int nxv_u32;
@@ -49,10 +48,9 @@ typedef struct {
     nxv_u32 sdk_model_free_clusters, allocation_window_clusters, save_count;
 } nxv_info;
 
-/* Opaque caller-owned memory; no dynamic allocations. Use nxv_workspace_bytes(). */
+/* The caller supplies the workspace for the lifetime of the card. */
 typedef union { nxv_u64 alignment; unsigned char bytes[NXV_WORKSPACE]; } nxv_workspace;
 typedef struct nxv_card nxv_card;
-size_t nxv_workspace_bytes(void);
 /* Tag must be nonzero and never reused for a different/reopened image session. */
 int nxv_begin(nxv_workspace *, const nxv_source *, nxv_u64 session, nxv_card **);
 /* 1..8 work units/call, at most 64 source cluster reads; no blocking sleeps.
@@ -61,7 +59,6 @@ int nxv_begin(nxv_workspace *, const nxv_source *, nxv_u64 session, nxv_card **)
 int nxv_step(nxv_card *, unsigned int units);
 int nxv_get_info(nxv_card *, nxv_info *);
 int nxv_get_save(nxv_card *, nxv_u32 index, nxv_save *);
-int nxv_ps1_title(nxv_card *, nxv_save_ref, unsigned char title[65]);
 /* One directory record per call. MORE skips dot/deleted entries. Returned file
  * reference owns one of four handles; close it. Directories return no handle.
  * Cursor is an entry index; no recursive path interpretation. */

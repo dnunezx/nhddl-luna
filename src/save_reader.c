@@ -315,7 +315,6 @@ static int ps1_scan(nxv_card *c)
     return NXV_OK;
 }
 
-size_t nxv_workspace_bytes(void) { return sizeof(nxv_card); }
 int nxv_begin(nxv_workspace *work,const nxv_source *source,nxv_u64 tag,nxv_card **out) {
     nxv_card *c;
     if(!out) return NXV_ARGUMENT;
@@ -382,18 +381,6 @@ int nxv_get_save(nxv_card *c,nxv_u32 index,nxv_save *out) {
     memset(out,0,sizeof(*out)); r=ready(c); if(r!=NXV_OK) return r;
     if(index>=c->saves) return NXV_END;
     *out=c->save[index].value; return NXV_OK;
-}
-int nxv_ps1_title(nxv_card *c,nxv_save_ref ref,unsigned char title[65]) {
-    unsigned char raw[68];
-    int status=ready(c);
-    if(status!=NXV_OK) return status;
-    if(!title || c->source.bytes!=NXV_PS1_IMAGE_BYTES) return NXV_ARGUMENT;
-    if(ref.session!=c->tag || ref.index>=c->saves) return NXV_STALE;
-    if(read_exact(c,(c->save[ref.index].first+1)*NXV_PS1_BLOCK_BYTES,raw,sizeof(raw))!=NXV_OK) return c->status;
-    if(memcmp(raw,"SC",2)) return NXV_END;
-    memcpy(title,raw+4,64);
-    title[64]=0;
-    return NXV_OK;
 }
 int nxv_next_file(nxv_card *c,nxv_save_ref ref,nxv_u32 *cursor,nxv_entry *out,nxv_file_ref *opened) {
     unsigned char raw[512]; unsigned int i; int r;

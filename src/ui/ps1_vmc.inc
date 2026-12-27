@@ -101,8 +101,8 @@ static int ps1LoadSets(const char *root,Ps1SetEntry *sets) {
     snprintf(base,sizeof(base),"%s/%s",directory,entry->d_name);
     if(fileXioGetStat(base,&st)<0 || !FIO_S_ISDIR(st.mode))continue;
     snprintf(sets[count].key,sizeof(sets[count].key),"%s",entry->d_name);
-    const char *error=lunaPsxVmcPaths(base,cards);unsigned char hash[32];
-    for(unsigned i=0;i<2 && !error;++i){snprintf(path,sizeof(path),"%s%s",root,cards[i]);error=lunaPsxVmcCard(path,hash);}
+    const char *error=lunaPsxVmcPaths(base,cards);
+    for(unsigned i=0;i<2 && !error;++i){snprintf(path,sizeof(path),"%s%s",root,cards[i]);error=lunaPsxVmcCard(path,NULL);}
     snprintf(sets[count].detail,sizeof(sets[count].detail),"%s",lunaText(error?"Check / recover":"2 x 128 KB"));++count;
   }
   closedir(dir);return count;

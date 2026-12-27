@@ -108,7 +108,7 @@ static void freePayloads(void) {
   }
 }
 
-static int loadPayloads(const LunaOplDevice *device) {
+static int loadPayloads(const LunaOplDevice *device, int needsVmc) {
   payloads[PAYLOAD_CDVDMAN].name = device->cdvdman;
   for (int i = 0; i < 3; i++)
     payloads[PAYLOAD_EXTRA0 + i].name = device->modules[i];
@@ -117,7 +117,7 @@ static int loadPayloads(const LunaOplDevice *device) {
     return -ENOENT;
   size_t directoryLength = (size_t)(slash - NEUTRINO_ELF_PATH);
   for (int i = 0; i < PAYLOAD_COUNT; i++) {
-    if (payloads[i].name == NULL)
+    if (payloads[i].name == NULL || (i == PAYLOAD_VMC && !needsVmc))
       continue;
     char path[PATH_MAX + 1];
     if (snprintf(path, sizeof(path), "%.*s/opl/%s", (int)directoryLength,
@@ -496,13 +496,19 @@ int launchOplTitle(Target *target, ArgumentList *arguments, const char *cheatPay
   uint8_t compat = lunaGetOplCompatMask(arguments);
   Argument *logoArgument = getArgument(arguments, "logo");
   int logo = logoArgument != NULL && !logoArgument->isDisabled;
-  result = loadPayloads(device);
+  int needsVmc = 0;
+  for (Argument *arg = arguments->first; arg; arg = arg->next) {
+    if (arg->isDisabled || !isPS2FileCard(arg)) continue;
+    if (!strcmp(arg->value, "yes")) return -EINVAL; // OPL requires an image path.
+    needsVmc = 1;
+  }
+  result = loadPayloads(device, needsVmc);
   if (!result)
     result = prepareDisc(target, compat, device, &logo);
   if (!result)
     result = validateCore();
   int activeCards = 0;
-  if (!result) {
+  if (!result && needsVmc) {
     activeCards = oplPrepareVmcs(target, arguments, device,
         payloads[PAYLOAD_VMC].data, payloads[PAYLOAD_VMC].size,
         discSettings, remoteSettings, vmcFds);

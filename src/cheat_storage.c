@@ -33,47 +33,39 @@ static int settingsPath(Target *target, char *path, size_t size) {
   return buildConfigFilePath(path, size, root, filename);
 }
 
-static int missingSettingsFile(const char *root, const char *path) {
-  // PS2 file drivers do not consistently translate missing fopen paths into
-  // POSIX ENOENT. Check directory entries instead of trusting a stale errno.
+// PS2 drivers do not reliably report ENOENT. Check both failed opens together.
+static int checkMissingSettings(const char *root, const char *path, const char *backup) {
   char directory[PATH_MAX + 1];
   snprintf(directory, sizeof(directory), "%s", path);
   char *slash = strrchr(directory, '/');
   if (!slash) return -EIO;
   *slash = 0;
-  const char *filename = strrchr(path, '/') + 1;
+  const char *name = slash + 1;
+  const char *other = strrchr(backup, '/') + 1;
   DIR *dir = opendir(directory);
-  if (dir) {
-    int found = 0;
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL)
-      if (!strcasecmp(entry->d_name, filename)) { found = 1; break; }
-    closedir(dir);
-    return found ? -EIO : -ENOENT;
+  if (!dir) {
+    // On first use the entire /LUNA directory may be absent.
+    char rootPath[PATH_MAX + 1];
+    int n = snprintf(rootPath, sizeof(rootPath), "%s%s", root,
+                     root[strlen(root) - 1] == '/' ? "" : "/");
+    if (n < 0 || (size_t)n >= sizeof(rootPath)) return -ENAMETOOLONG;
+    dir = opendir(rootPath);
+    if (!dir) return -EIO;
+    name = strrchr(directory, '/');
+    name = name ? name + 1 : directory;
+    other = NULL;
   }
-  // The entire /LUNA directory may be absent on a first-time installation.
-  char rootPath[PATH_MAX + 1];
-  int n = snprintf(rootPath, sizeof(rootPath), "%s%s", root,
-                   root[strlen(root) - 1] == '/' ? "" : "/");
-  if (n < 0 || (size_t)n >= sizeof(rootPath)) return -ENAMETOOLONG;
-  dir = opendir(rootPath);
-  if (!dir) return -EIO;
-  const char *folder = strrchr(directory, '/');
-  folder = folder ? folder + 1 : directory;
-  int found = 0;
   struct dirent *entry;
+  errno = 0;
   while ((entry = readdir(dir)) != NULL)
-    if (!strcasecmp(entry->d_name, folder)) { found = 1; break; }
-  closedir(dir);
-  return found ? -EIO : -ENOENT;
+    if (!strcasecmp(entry->d_name, name) || (other && !strcasecmp(entry->d_name, other))) break;
+  int missing = !entry && !errno;
+  return closedir(dir) < 0 || !missing ? -EIO : 0;
 }
 
-static int readSettingsPath(const char *root, const char *path,
-                             LunaCheatSettings *settings, int settingsAbsent) {
+static int readSettingsPath(const char *path, LunaCheatSettings *settings) {
   FILE *stream = fopen(path, "rb");
-  // Still try the actual file. The listing only replaces a failed open's
-  // directory check, never a successful read or a parser error.
-  if (!stream) return settingsAbsent ? -ENOENT : missingSettingsFile(root, path);
+  if (!stream) return -ENOENT;
   int result = lunaCheatSettingsRead(stream, settings);
   fclose(stream);
   return result;
@@ -126,25 +118,27 @@ int lunaCheatsLoad(Target *target, LunaCheatFile *file, char *path, size_t pathS
   return result;
 }
 
-static int loadSettings(Target *target, LunaCheatSettings *settings, int settingsAbsent) {
+int lunaCheatsLoadForTitle(Target *target, LunaCheatSettings *settings, int settingsAbsent) {
   memset(settings, 0, sizeof(*settings));
   // Nonstandard homebrew IDs have no cheat settings; their launches are unchanged.
   if (!target || !metadataRoot(target) || !validID(target->id)) return 0;
   char path[PATH_MAX + 1];
   int result = settingsPath(target, path, sizeof(path));
   if (result) return result;
-  const char *root = metadataRoot(target);
-  result = readSettingsPath(root, path, settings, settingsAbsent);
+  result = readSettingsPath(path, settings);
   if (!result) return 0;
   char backup[PATH_MAX + 8];
   snprintf(backup, sizeof(backup), "%s.bak", path);
-  int fallback = readSettingsPath(root, backup, settings, settingsAbsent);
+  int fallback = readSettingsPath(backup, settings);
   if (!fallback) return 0;
-  return result == -ENOENT && fallback == -ENOENT ? 0 : result;
+  if (result != -ENOENT) return result;
+  if (fallback != -ENOENT) return fallback;
+  // The title scan only replaces a directory check, never a real file read.
+  return settingsAbsent ? 0 : checkMissingSettings(metadataRoot(target), path, backup);
 }
 
 int lunaCheatsLoadSettings(Target *target, LunaCheatSettings *settings) {
-  return loadSettings(target, settings, 0);
+  return lunaCheatsLoadForTitle(target, settings, 0);
 }
 
 int lunaCheatsSaveSettings(Target *target, const LunaCheatSettings *settings) {
@@ -187,7 +181,7 @@ int lunaCheatsPrepareForLaunch(Target *target, const LunaCheatSettings *settings
   error[0] = 0;
   LunaCheatSettings saved;
   if (!settings) {
-    int result = loadSettings(target, &saved, settingsAbsent);
+    int result = lunaCheatsLoadForTitle(target, &saved, settingsAbsent);
     if (result) {
       snprintf(error, size, lunaText("Could not read cheat settings. Open Cheats and change an option."));
       return result;

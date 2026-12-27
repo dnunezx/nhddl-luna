@@ -20,11 +20,8 @@ int findNeutrinoELF(char *cwdPath);
 // Launches target, passing arguments to Neutrino.
 // Expects arguments to be initialized
 void launchTitle(Target *target, ArgumentList *arguments);
-// Launches a target while reporting completed handoff boundaries to the UI.
-// The callback must not block or introduce an artificial launch delay.
-void launchTitleWithProgress(Target *target, ArgumentList *arguments,
-                             LaunchProgressCallback progress, void *userdata);
 // Payload is prepared before the UI closes its pad and library scene.
+// The progress callback must not block or delay launch.
 void launchTitleWithCheatProgress(Target *target, ArgumentList *arguments,
                                   const char *payload,
                                   LaunchProgressCallback progress, void *userdata);

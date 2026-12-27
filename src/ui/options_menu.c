@@ -54,7 +54,6 @@ typedef struct {
   int argumentsSaved;
   LunaCheatSettings cheats;
   LunaCheatFile cheatFile;
-  int cheatsChanged;
   int cheatLoadResult;
   char cheatStatus[192];
   char cheatPath[PATH_MAX + 1];
@@ -64,7 +63,7 @@ typedef struct {
 #ifdef LUNA_ENABLE_PSXCORE
   LunaPsxVmcSettings ps1Cards;
   int ps1CardsReady;
-  int ps1CardsChanged;
+  int refreshPs1Cards;
   char ps1SetName[64], ps1SlotStatus[2][32];
 #endif
   GameSection gameSection;
@@ -246,7 +245,6 @@ static void reloadGameCheats(OptionsMenuState *state, int reconcile) {
     }
   }
   if (removed) {
-    state->cheatsChanged = 1;
     snprintf(state->cheatStatus, sizeof(state->cheatStatus),
              lunaText("%d changed or missing selections cleared."), removed);
   } else {
@@ -320,10 +318,11 @@ static int editGameInput(OptionsMenuState *state, int input) {
         else uiPs1VmcManage(&state->ps1Cards,-1);
       }
       if (changed) {
-        state->ps1CardsChanged = 1; state->saveError = 0;
+        state->saveError = 0;
         snprintf(state->vmcStatus, sizeof(state->vmcStatus), "%s", "Card selection updated.");
       }
-      uiPs1VmcDescribe(&state->ps1Cards, state->ps1SetName, state->ps1SlotStatus);
+      // Manage can change card contents even when the assignment stays the same.
+      state->refreshPs1Cards = 1;
     }
 #endif
     return 0;
@@ -334,13 +333,11 @@ static int editGameInput(OptionsMenuState *state, int input) {
       int row = state->selectedGameRow;
       if (row == 0 && (!state->cheatLoadResult || state->cheats.enabled)) {
         state->cheats.enabled = !state->cheats.enabled;
-        state->cheatsChanged = 1;
       } else if (row == 1 && state->cheats.count && uiConfirmClearCheats(state->target->name)) {
         state->cheats.count = 0;
-        state->cheatsChanged = 1;
       } else if (row == 2) reloadGameCheats(state, 1);
       else if (row >= 3 && !state->cheatFile.entries[row - 3].required) {
-        state->cheatsChanged |= lunaCheatToggle(&state->cheats, state->cheatFile.entries[row - 3].id);
+        lunaCheatToggle(&state->cheats, state->cheatFile.entries[row - 3].id);
       }
     }
     return 0;
@@ -535,9 +532,11 @@ static int handleGameInput(OptionsMenuState *state, int input) {
       state->saveErrorLabel = error;
       state->vmcStatus[0] = 0;
     }
-    uiPs1VmcDescribe(&state->ps1Cards, state->ps1SetName, state->ps1SlotStatus);
   }
-  state->ps1CardsChanged = 0;
+  if (state->refreshPs1Cards) {
+    uiPs1VmcDescribe(&state->ps1Cards, state->ps1SetName, state->ps1SlotStatus);
+    state->refreshPs1Cards = 0;
+  }
 #endif
   if (!state->saveError && (argumentsChanged || cheatsChanged
 #ifdef LUNA_ENABLE_PSXCORE
@@ -545,7 +544,6 @@ static int handleGameInput(OptionsMenuState *state, int input) {
 #endif
       )) state->savedAt = uiNowMs();
   state->titleArgumentsChanged = 0;
-  state->cheatsChanged = 0;
   if (before->arguments) freeArgumentList(before->arguments);
   free(before);
   return 0;
@@ -572,8 +570,8 @@ int uiTitleOptionsLoop(Target *target, const LunaOptionsScene *scene) {
   state.logoSetting = state.titleArguments->defaultLogo;
   state.coreSetting = state.titleArguments->defaultOpl;
   lunaGameOptionsRead(&state.gameOptions, state.titleArguments);
-  if (target->platform != TARGET_PS1 && lunaCheatsLoadSettings(target, &state.cheats)) {
-    state.cheatsChanged = 0; // An explicit cheat edit can repair the selection file.
+  if (target->platform != TARGET_PS1 &&
+      lunaCheatsLoadForTitle(target, &state.cheats, state.titleArguments->cheatSettingsAbsent)) {
     state.saveError = 1;
     state.saveErrorLabel = lunaText("Could not read cheat settings. Change a cheat option to reset.");
   }

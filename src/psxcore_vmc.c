@@ -377,15 +377,18 @@ const char *lunaPsxVmcCard(const char *path, unsigned char hash[32]) {
   if (statPath(path, &st) < 0 || !FIO_S_ISREG(st.mode) || st.hisize || st.size != NP_FILE_CARD_BYTES)
     return "The card is missing or is not a raw 128 KB image.";
   int fd = fileXioOpen(path, FIO_O_RDONLY, 0); if (fd < 0) return "Cannot open the memory card.";
-  unsigned char buffer[4096]; NpSha256 sha; np_sha256_init(&sha); int bad = 0;
+  unsigned char buffer[4096];
+  NpSha256 sha;
+  int bad = 0;
+  if (hash) np_sha256_init(&sha);
   for (unsigned i = 0; i < NP_FILE_CARD_BYTES / sizeof(buffer) && !bad; ++i) {
     bad = readAll(fd, buffer, sizeof(buffer));
     if (!bad && !i && !np_file_card_header_valid(buffer, sizeof(buffer))) bad = 1;
-    if (!bad) np_sha256_update(&sha, buffer, sizeof(buffer));
+    if (hash && !bad) np_sha256_update(&sha, buffer, sizeof(buffer));
   }
   if (!bad && fileXioLseek64(fd, 0, SEEK_END) != NP_FILE_CARD_BYTES) bad = 1;
   if (fileXioClose(fd) < 0) bad = 1;
-  if (!bad) np_sha256_final(&sha, hash);
+  if (hash && !bad) np_sha256_final(&sha, hash);
   return bad ? "The PS1 card is invalid or unreadable." : NULL;
 }
 static const char *copyVerified(const char *source, const char *destination) {
@@ -448,8 +451,7 @@ static const char *checkRecovery(const char *base, unsigned firstSlot) {
       if(!missing(path))return "An unfinished save needs recovery. Open Manage cards > Recover cards.";
     }
     pairFile(path,base,paths[i],".prev");
-    unsigned char hash[32];
-    if(!missing(path) && lunaPsxVmcCard(path,hash))return "A previous save is invalid. Open Manage cards > Recover cards.";
+    if(!missing(path) && lunaPsxVmcCard(path,NULL))return "A previous save is invalid. Open Manage cards > Recover cards.";
   }
   return NULL;
 }
@@ -517,8 +519,7 @@ static const char *mmcePair(const char *base,int create) {
   for(unsigned i=0;i<2;++i) {
     char path[144];snprintf(path,sizeof(path),"%s/card%u",base,i);
     if(present&(1u<<i)) {
-      unsigned char hash[32];
-      if((error=lunaPsxVmcCard(path,hash)))return error;
+      if((error=lunaPsxVmcCard(path,NULL)))return error;
     } else {
       unsigned char *blank=malloc(NP_FILE_CARD_BYTES);
       if(!blank)return "Not enough memory to create cards.";
@@ -550,10 +551,10 @@ static const char *prepareVirtualCards(const LunaPsxVmcSettings *s,int create,un
   if(!strncmp(base,"mmce",4))return mmcePair(base,create);
   error=checkRecovery(base,firstSlot); if(error)return error;
   error=lunaPsxVmcPaths(base,paths); if(error)return error;
-  int absentSlots[2]={0}; unsigned char hash[32];
+  int absentSlots[2]={0};
   for(unsigned i=firstSlot;i<2;++i) {
     pairFile(path,base,paths[i],""); absentSlots[i]=missing(path);
-    if(!absentSlots[i]){error=lunaVmcInspect(path,LUNA_VMC_PS1,NULL);if(!error)error=lunaPsxVmcCard(path,hash);if(error)return error;}
+    if(!absentSlots[i]){error=lunaVmcInspect(path,LUNA_VMC_PS1,NULL);if(!error)error=lunaPsxVmcCard(path,NULL);if(error)return error;}
     else {
       pairFile(path,base,paths[i],".prev");
       if(!missing(path))return "A card is missing but a previous save exists. Recover it before launch.";
@@ -576,7 +577,7 @@ static const char *prepareVirtualCards(const LunaPsxVmcSettings *s,int create,un
   for(unsigned i=0;i<2;++i)if(absentSlots[i]) {
     char stage[288];pairFile(path,base,paths[i],"");pairFile(stage,base,paths[i],".new");
     if(!missing(path) || fileXioRename(stage,path)<0)return "Card creation was interrupted. Recover the pending operation.";
-    error=lunaPsxVmcCard(path,hash);if(error)return error;
+    error=lunaPsxVmcCard(path,NULL);if(error)return error;
   }
   return NULL;
 }
@@ -607,7 +608,7 @@ static const char *snapshot(const char *base,char out[256],int recovery) {
   for(unsigned i=0;i<2;++i)for(unsigned j=0;j<6;++j) {
     pairFile(path,base,cards[i],suffix[j]);
     if(missing(path))continue;
-    if(!recovery && j==0){unsigned char hash[32];error=lunaPsxVmcCard(path,hash);if(error)return error;}
+    if(!recovery && j==0){error=lunaPsxVmcCard(path,NULL);if(error)return error;}
     snprintf(destination,sizeof(destination),"%s/card%u%s",out,i,suffix[j]);
     error=copyVerified(path,destination);if(error)return error;++copied;
   }
@@ -639,7 +640,7 @@ const char *lunaPsxVmcReplace(const char *base,const char *source,int slot) {
     else snprintf(inputs[i],sizeof(inputs[i]),"%s",source);
     error=lunaPsxVmcCard(inputs[i],hashes[i]);if(error)return error;
     pairFile(cards[i],base,relative[i],"");
-    error=lunaPsxVmcCard(cards[i],check);if(error)return error;
+    error=lunaPsxVmcCard(cards[i],NULL);if(error)return error;
     snprintf(stage[i],sizeof(stage[i]),"%s.new",cards[i]);snprintf(old[i],sizeof(old[i]),"%s.bak",cards[i]);
   }
   error=lunaPsxVmcBackup(base,backup);if(error)return error;
@@ -668,7 +669,7 @@ const char *lunaPsxVmcRecover(const char *base,int slot,const char *suffix) {
     const char *candidates[]={".prev",".bak",".new",".recover",".recovery-old"};
     for(unsigned i=0;i<5;++i) {
       pairFile(source,base,relative[slot],candidates[i]);
-      if(!missing(source) && !lunaPsxVmcCard(source,check))return "A valid saved card exists. Choose that recovery image.";
+      if(!missing(source) && !lunaPsxVmcCard(source,NULL))return "A valid saved card exists. Choose that recovery image.";
     }
   } else { error=lunaPsxVmcCard(source,hash);if(error)return error; }
   error=snapshot(base,backup,1);if(error)return error;
@@ -698,10 +699,10 @@ const char *lunaPsxVmcRecover(const char *base,int slot,const char *suffix) {
   for(unsigned i=0;i<4;++i){pairFile(source,base,relative[slot],remnants[i]);if(!missing(source) && fileXioRemove(source)<0)return "Recovery cleanup was interrupted.";}
   // Only clear the pair journal after both slots and every remnant are safe.
   for(unsigned i=0;i<2;++i) {
-    pairFile(source,base,relative[i],"");if(lunaPsxVmcCard(source,check))return NULL;
+    pairFile(source,base,relative[i],"");if(lunaPsxVmcCard(source,NULL))return NULL;
     const char *pendingSuffix[]={".new",".bak",".recover",".recovery-old"};
     for(unsigned j=0;j<4;++j){pairFile(source,base,relative[i],pendingSuffix[j]);if(!missing(source))return NULL;}
-    pairFile(source,base,relative[i],".prev");if(!missing(source) && lunaPsxVmcCard(source,check))return NULL;
+    pairFile(source,base,relative[i],".prev");if(!missing(source) && lunaPsxVmcCard(source,NULL))return NULL;
   }
   snprintf(source,sizeof(source),"%s/cards.pending.new",base);
   if(!missing(source) && fileXioRemove(source)<0)return "The recovered pair still needs cleanup.";

@@ -34,6 +34,7 @@ const char *lunaPsxVmcResolve(const LunaPsxVmcSettings *settings, char root[8], 
 const char *lunaPsxVmcPrepare(const LunaPsxVmcSettings *settings, int create);
 const char *lunaPsxVmcPrepareForLaunch(const LunaPsxVmcSettings *settings, int create);
 const char *lunaPsxVmcCreate(const char *root, const char *name, char key[49]);
+// Pass NULL to validate the full card without computing a digest.
 const char *lunaPsxVmcCard(const char *path, unsigned char hash[32]);
 const char *lunaPsxVmcBackup(const char *base, char out[256]);
 const char *lunaPsxVmcReplace(const char *base, const char *source, int slot);
