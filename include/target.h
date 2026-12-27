@@ -10,13 +10,15 @@ struct DeviceMapEntry;
 typedef enum { TARGET_PS2 = 0, TARGET_PS1 = 1 } TargetPlatform;
 typedef enum { TARGET_ALL = 0, TARGET_PS2_ONLY, TARGET_PS1_ONLY } TargetFilter;
 
-// A playlist is the library identity; members are paths relative to its volume.
+// Disc sets use volume-relative member paths. Automatic sets keep Disc 1
+// as the real target path and have no playlist file to edit or remove.
 // Kept independent of PSXCore headers so builds without the core still work.
 #define LUNA_DISC_LIMIT 4
 #define LUNA_DISC_PATH_BYTES 256
 typedef struct {
   char key[33];
   unsigned count;
+  unsigned automatic;
   char paths[LUNA_DISC_LIMIT][LUNA_DISC_PATH_BYTES];
   char serials[LUNA_DISC_LIMIT][12];
   char error[112];

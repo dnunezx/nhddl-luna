@@ -84,7 +84,7 @@ int findISO(TargetList *result, struct DeviceMapEntry *device) {
   if (metadataResult < 0) return metadataResult;
   if (metadataResult == TITLE_SCAN_PARTIAL) scanResult = TITLE_SCAN_PARTIAL;
 #ifdef LUNA_ENABLE_PSXCORE
-  metadataResult = lunaPsxGroupTargets(result);
+  metadataResult = lunaPsxGroupTargets(result, scanResult == 0);
   if (metadataResult) return metadataResult;
 #endif
 

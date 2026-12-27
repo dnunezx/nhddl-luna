@@ -51,6 +51,7 @@ static void owDescribeRow(OptionsMenuState *s, GameSection section, int row,
       else if (disc<0 || (unsigned)disc>=count) value="Unavailable";
       else snprintf(out->value,sizeof(out->value),"%s %d / %u",lunaText("Disc"),disc+1,count);
       help=s->target->discs && s->target->discs->error[0] ? s->target->discs->error :
+        row ? "Add CUE or VCD files and save their order. All discs share the selected cards." :
         "All discs use the same memory cards. Swapping controls are shown before launch.";
     } else {
       LunaGameRow option=section==GAME_VIDEO ? LUNA_GAME_PS1_HDTV_FIX : LUNA_GAME_PS1_CODE_VALIDATION;

@@ -1,9 +1,9 @@
 // Explicit PS1 playlists, discovery and complete-image measurements for LUNA.
 #include "luna_psxcore_discset.h"
+#include "psxcore_cue.h"
 #include "luna_psxcore_library.h"
 #include "psxcore_boot.h"
 #include "psxcore_hash.h"
-#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -46,7 +46,7 @@ static const char *resolve(const char *base,const char *line,char out[256]) {
         if(used+1+length>=256)return "A disc path is too long.";
         out[used++]='/';memcpy(out+used,p,length);used+=length;out[used]=0;p+=length;
     }
-    return np_file_path_valid(out,256,0)?NULL:"The playlist contains an unsupported disc path.";
+    return np_file_image_path_valid(out,256)?NULL:"The playlist contains an unsupported disc path.";
 }
 const char *lunaPsxPlaylistParse(const void *text,size_t bytes,const char *path,TargetDiscSet *out) {
     if(!text || !out || !path || !np_file_path_valid(path,256,1) || !lunaPsxPlaylistFilename(path))
@@ -82,7 +82,7 @@ const char *lunaPsxPlaylistParse(const void *text,size_t bytes,const char *path,
             return "The playlist contains the same disc path twice.";
         ++out->count;
     }
-    if(out->count<2)return "A disc set needs two to four VCD images.";
+    if(out->count<2)return "A disc set needs two to four VCD or CUE images.";
     if(!out->key[0]) {
         char identity[256];size_t n=strlen(path);
         for(size_t i=0;i<=n;++i)identity[i]=path[i]>='A' && path[i]<='Z'?path[i]+32:path[i];
@@ -101,6 +101,9 @@ const char *lunaPsxPlaylistRead(const char *path,TargetDiscSet *out) {
 static int memberPath(const Target *target,unsigned disc,char out[264]) {
     return target && target->discs && disc<target->discs->count &&
         snprintf(out,264,"%.6s%s",target->fullPath,target->discs->paths[disc])<264;
+}
+static int sameVolume(const Target *a,const Target *b) {
+    return a->device==b->device && !strncmp(a->fullPath,b->fullPath,6);
 }
 
 // findISO groups one device at a time. Borrow only playlist storage, which
@@ -151,7 +154,7 @@ static int playlistContains(const PlaylistClaim *members,size_t count,const char
 // Keep the original grouping behavior if a large temporary index cannot fit.
 static void groupWithoutIndex(TargetList *targets) {
     for(Target *a=targets->first;a;a=a->next)if(a->discs && a->discs->key[0])
-        for(Target *b=a->next;b;b=b->next)if(b->discs && b->discs->key[0]) {
+        for(Target *b=a->next;b;b=b->next)if(b->discs && b->discs->key[0] && sameVolume(a,b)) {
             int conflict=!strcmp(a->discs->key,b->discs->key);
             for(unsigned i=0;i<a->discs->count && !conflict;++i)
                 for(unsigned j=0;j<b->discs->count;++j)
@@ -161,7 +164,7 @@ static void groupWithoutIndex(TargetList *targets) {
     for(Target *g=targets->first;g;g=g->next)if(g->discs && !g->discs->error[0])
         for(Target *t=targets->first;t;) {
             int hide=0;
-            if(t->platform==TARGET_PS1 && !t->discs)
+            if(t->platform==TARGET_PS1 && !t->discs && sameVolume(t,g))
                 for(unsigned i=0;i<g->discs->count;++i)
                     if(!strcasecmp(t->fullPath+6,g->discs->paths[i]))hide=1;
             t=hide?freeTarget(targets,t):t->next;
@@ -197,10 +200,242 @@ static const char *scannedDiscInfo(const TargetList *targets,const Target *playl
     return lunaPsxDiscInfo(path,serial);
 }
 
-int lunaPsxGroupTargets(TargetList *targets) {
-    // Parse all candidates first, then resolve conflicts before hiding members.
-    size_t claimCount=0;
-    for(Target *t=targets->first;t;t=t->next)if(t->discs) {
+// Follow the playlist convention of case-insensitive paths without the
+// transient massN: prefix. Separate the hash domain from explicit playlists.
+static void automaticKey(TargetDiscSet *set) {
+    static const char domain[]="LUNA automatic CUE set v1";
+    NpSha256 sha;unsigned char hash[32];
+    np_sha256_init(&sha);
+    np_sha256_update(&sha,domain,sizeof(domain));
+    for(unsigned i=0;i<set->count;++i) {
+        const char *p=set->paths[i];
+        char path[LUNA_DISC_PATH_BYTES];
+        size_t n=strlen(p);
+        for(size_t j=0;j<=n;++j)path[j]=p[j]>='A' && p[j]<='Z'?p[j]+32:p[j];
+        np_sha256_update(&sha,path,n+1);
+    }
+    np_sha256_final(&sha,hash);
+    digestText(hash,16,set->key);
+}
+
+// Parse explicit disc labels only. Keep the directory, region, edition and
+// any other title text in the match. Never guess from a trailing game number.
+typedef struct {
+    unsigned number,total;
+} DiscLabel;
+
+static int separator(char c) {
+    return c==' ' || c=='-' || c=='_' || c=='.';
+}
+
+static unsigned labelNumber(const char **cursor) {
+    const char *p=*cursor;
+    unsigned n=0;
+    while(*p>='0' && *p<='9') {
+        if(n<=LUNA_DISC_LIMIT)n=10*n+(unsigned)(*p-'0');
+        ++p;
+    }
+    *cursor=p;
+    return n;
+}
+
+// A label can be bracketed inside the title, or a delimited suffix.
+// Keep out-of-range positions in the candidate list to veto partial sets.
+static int stripLabel(char *name,DiscLabel *label) {
+    char *start=NULL;
+    const char *after=NULL;
+    for(char *p=name;*p;++p) {
+        char close=*p=='('?')':*p=='['?']':0;
+        if(!close && p!=name && !separator(p[-1]))continue;
+        const char *q=p+(close!=0);
+        if(!strncasecmp(q,"disc",4) || !strncasecmp(q,"disk",4))q+=4;
+        else if(!strncasecmp(q,"cd",2))q+=2;
+        else continue;
+        while(separator(*q))++q;
+        const char *digits=q;
+        unsigned number=labelNumber(&q),total=0;
+        if(q==digits)continue;
+        while(*q==' ')++q;
+        if(!strncasecmp(q,"of",2)) {
+            q+=2;
+            while(*q==' ')++q;
+            total=labelNumber(&q);
+            if(!total)return -1;
+        }
+        if(*q!=close) {
+            if(close)return -1;
+            continue;
+        }
+        if(start)return -1;
+        start=p;
+        after=q+(close!=0);
+        label->number=number;
+        label->total=total;
+        if(close)p=(char *)q;
+    }
+    if(!start)return 0;
+    while(start>name && separator(start[-1]))--start;
+    while(separator(*after))++after;
+    if(start!=name && *after)*start++=' ';
+    memmove(start,after,strlen(after)+1);
+    return 1;
+}
+
+static int discLabel(const char *path,char key[256],DiscLabel *label) {
+    if(!np_file_image_path_valid(path,LUNA_DISC_PATH_BYTES))return 0;
+    strcpy(key,path);
+    key[strlen(key)-4]=0;
+    char *file=strrchr(key,'/')+1;
+    int marked=stripLabel(file,label);
+    if(marked<0)return 0;
+    if(file==key+1)return marked && *file;
+    char *slash=file-1;
+    *slash=0;
+    char *parent=strrchr(key,'/')+1;
+    DiscLabel folder;
+    int nested=stripLabel(parent,&folder);
+    if(nested<0 || (nested && marked))return 0;
+    if(nested) {
+        // /Game/Disc 2/image.cue => /Game//image. Retain the common stem.
+        *label=folder;
+        char *end=parent+strlen(parent);
+        *end++='/';
+        memmove(end,file,strlen(file)+1);
+        return *end!=0;
+    }
+    if(!marked)return 0;
+    *slash='/';
+    if(*file)return 1;
+    // Bare Disc 1.cue and Disc 2.cue need a dedicated game folder.
+    if(parent==key+1 || !strcasecmp(parent,"POPS/"))return 0;
+    return 1;
+}
+
+// Serial numbers identify individual images. Only use common territory
+// prefixes to reject obvious conflicts, never to derive the disc order.
+static char territory(const char *id) {
+    if(!strncmp(id,"SLUS",4) || !strncmp(id,"SCUS",4))return 'U';
+    if(!strncmp(id,"SLES",4) || !strncmp(id,"SCES",4))return 'E';
+    if(!strncmp(id,"SLPS",4) || !strncmp(id,"SLPM",4) || !strncmp(id,"SCPS",4))return 'J';
+    return 0;
+}
+
+static int validOrder(const TargetDiscSet *set,char key[256]) {
+    if(set->count<2 || set->count>LUNA_DISC_LIMIT)return 0;
+    char region=0;
+    for(unsigned i=0;i<set->count;++i) {
+        DiscLabel label;
+        char candidate[256];
+        if(!discLabel(set->paths[i],candidate,&label) || label.number!=i+1 ||
+           (label.total && label.total!=set->count))return 0;
+        if(!i)strcpy(key,candidate);
+        else if(strcasecmp(key,candidate))return 0;
+        char next=territory(set->serials[i]);
+        if(region && next && region!=next)return 0;
+        if(next)region=next;
+    }
+    return 1;
+}
+
+static const char *automaticSetCheck(const Target *target,TargetDiscSet *out) {
+    const char *changed="The detected disc set changed. Rescan the library.";
+    const TargetDiscSet *set=target?target->discs:NULL;
+    char key[256];
+    if(!out || !set || !set->automatic || !target->fullPath || strlen(target->fullPath)<7 ||
+       !validOrder(set,key))return changed;
+    *out=*set;
+    for(unsigned i=0;i<set->count;++i) {
+        char path[264];
+        if(!memberPath(target,i,path) || (!i && strcmp(target->fullPath,path)))return changed;
+        const char *error=lunaPsxDiscInfo(path,out->serials[i]);
+        if(error)return error;
+        if(strcmp(out->serials[i],set->serials[i]))return changed;
+    }
+    automaticKey(out);
+    return memcmp(out->key,set->key,sizeof(out->key))?changed:NULL;
+}
+
+typedef struct {
+    Target *target;
+    char *key;
+    unsigned number;
+} DiscCandidate;
+
+static int compareGames(const void *a,const void *b) {
+    const DiscCandidate *x=a,*y=b;
+    uintptr_t left=(uintptr_t)x->target->device,right=(uintptr_t)y->target->device;
+    if(left!=right)return left<right?-1:1;
+    int volume=strncmp(x->target->fullPath,y->target->fullPath,6);
+    return volume?volume:strcasecmp(x->key,y->key);
+}
+
+static int groupGame(const TargetList *saved,DiscCandidate *members,unsigned count) {
+    if(count<2 || count>LUNA_DISC_LIMIT)return 0;
+    TargetDiscSet set={.count=count,.automatic=1};
+    Target *first=NULL;
+    for(unsigned i=0;i<count;++i) {
+        unsigned n=members[i].number;
+        Target *t=members[i].target;
+        if(!n || n>count || set.paths[n-1][0])return 0;
+        if(n==1)first=t;
+        strcpy(set.paths[n-1],t->fullPath+6);
+        strcpy(set.serials[n-1],t->id);
+    }
+    char key[256];
+    if(!first || !validOrder(&set,key))return 0;
+    automaticKey(&set);
+    // Even an incomplete saved playlist owns its declared paths.
+    for(Target *t=saved?saved->first:NULL;t;t=t->next)if(t->discs && !t->discs->automatic && sameVolume(first,t)) {
+        if(!strcmp(t->discs->key,set.key))return 0;
+        for(unsigned i=0;i<count;++i)
+            for(unsigned j=0;j<t->discs->count;++j)
+                if(!strcasecmp(set.paths[i],t->discs->paths[j]))return 0;
+    }
+    size_t length=strlen(key);
+    if(key[length-1]=='/')key[length-1]=0;
+    char *name=strdup(strrchr(key,'/')+1);
+    if(!name)return -ENOMEM;
+    first->discs=malloc(sizeof(set));
+    if(!first->discs){free(name);return -ENOMEM;}
+    *first->discs=set;
+    free(first->name);
+    first->name=name;
+    return 0;
+}
+
+static int groupImages(TargetList *targets,int hasSaved) {
+    if(targets->total<2)return 0;
+    DiscCandidate *items=calloc(targets->total,sizeof(*items));
+    if(!items)return -ENOMEM;
+    unsigned count=0;
+    int result=0;
+    for(Target *t=targets->first;t;t=t->next) {
+        DiscLabel label;
+        char key[256];
+        if(t->platform!=TARGET_PS1 || t->discs || !t->id || strlen(t->id)!=11 ||
+           !t->fullPath || strlen(t->fullPath)<7 || !discLabel(t->fullPath+6,key,&label))continue;
+        char *copy=strdup(key);
+        if(!copy){result=-ENOMEM;break;}
+        items[count++]=(DiscCandidate){t,copy,label.number};
+    }
+    if(!result)qsort(items,count,sizeof(*items),compareGames);
+    for(unsigned i=0;!result && i<count;) {
+        unsigned end=i+1;
+        while(end<count && !compareGames(&items[i],&items[end]))++end;
+        result=groupGame(hasSaved?targets:NULL,items+i,end-i);
+        i=end;
+    }
+    for(unsigned i=0;i<count;++i)free(items[i].key);
+    free(items);
+    return result;
+}
+
+int lunaPsxGroupTargets(TargetList *targets,int allowAuto) {
+    // Saved order wins. Check even a broken playlist before accepting an
+    // automatic set, then index both kinds together before hiding members.
+    int hasSaved=0;
+    for(Target *t=targets->first;t;t=t->next)if(t->discs && !t->discs->automatic) {
+        hasSaved=1;
         const char *error=lunaPsxPlaylistRead(t->fullPath,t->discs);
         if(error)snprintf(t->discs->error,sizeof(t->discs->error),"%s",error);
         for(unsigned i=0;!error && i<t->discs->count;++i) {
@@ -210,7 +445,14 @@ int lunaPsxGroupTargets(TargetList *targets) {
         free(t->id);
         t->id=strdup(t->discs->serials[0][0]?t->discs->serials[0]:"PSXSET");
         if(!t->id)return -ENOMEM;
-        if(t->discs->key[0])claimCount+=1+t->discs->count;
+    }
+    int result=allowAuto?groupImages(targets,hasSaved):0;
+    if(result)return result;
+    size_t claimCount=0;
+    for(Target *t=targets->first;t;t=t->next) {
+        // The index assumes one volume. Keep mixed lists isolated as well.
+        if(!sameVolume(targets->first,t)){groupWithoutIndex(targets);return 0;}
+        if(t->discs && t->discs->key[0])claimCount+=1+t->discs->count;
     }
     if(!claimCount)return 0;
     PlaylistClaim small[4*(1+LUNA_DISC_LIMIT)];
@@ -228,110 +470,143 @@ int lunaPsxGroupTargets(TargetList *targets) {
     return 0;
 }
 static int sameFile(const struct stat *a,const struct stat *b) {
-    return a->st_size==b->st_size && a->st_mtime==b->st_mtime;
+    return S_ISREG(b->st_mode) && a->st_size==b->st_size && a->st_mtime==b->st_mtime;
 }
+
+// A CUE's text and backing sizes determine the runtime identity. The full
+// fingerprint below instead describes every byte visible to the virtual drive.
+typedef struct {
+    NpCue cue;
+    const char *ioError;
+    time_t modified[NP_CUE_TRACK_LIMIT];
+} CueMeasurement;
+
+static int checkBacking(CueMeasurement *m,int recheck) {
+    const NpCue *cue=&m->cue;
+    for(unsigned i=0;i<cue->files;++i) {
+        char path[NP_CUE_PATH_BYTES];
+        struct stat info;
+        int n=snprintf(path,sizeof(path),"%s%s",cue->directory,cue->text+cue->bin[i].name);
+        if(n<0 || (size_t)n>=sizeof(path) || stat(path,&info) || !S_ISREG(info.st_mode) ||
+           (uint64_t)info.st_size!=cue->bin[i].bytes ||
+           (recheck && info.st_mtime!=m->modified[i]))return 0;
+        m->modified[i]=info.st_mtime;
+    }
+    return 1;
+}
+
+static const char *measureMembers(const Target *target,TargetDiscSet *out) {
+    return target->discs->automatic ? automaticSetCheck(target,out) :
+        lunaPsxPlaylistRead(target->fullPath,out);
+}
+
 const char *lunaPsxDiscSetMeasure(const Target *target,unsigned initial,NpFileDiscSet *out,
     int (*progress)(uint64_t,uint64_t)) {
-    if(!target || !target->discs || !out)return "No disc set was selected.";
+    if(!out)return "No disc set was selected.";
     memset(out,0,sizeof(*out));
+    if(!target || !target->discs || !target->fullPath)return "No disc set was selected.";
     if(target->discs->error[0])return target->discs->error;
-    TargetDiscSet current;const char *error=lunaPsxPlaylistRead(target->fullPath,&current);
+    TargetDiscSet current;const char *error=measureMembers(target,&current);
     if(error)return error;
-    if(current.count!=target->discs->count || strcmp(current.key,target->discs->key) ||
+    if(current.count<2 || current.count>LUNA_DISC_LIMIT ||
+       current.count!=target->discs->count || strcmp(current.key,target->discs->key) ||
        memcmp(current.paths,target->discs->paths,sizeof(current.paths)))return "The disc set changed. Rescan the library.";
     if(initial>=current.count)return "The starting disc is unavailable. Choose a starting disc again.";
     struct stat before[LUNA_DISC_LIMIT];uint64_t total=0,done=0;
+    CueMeasurement *sheets[LUNA_DISC_LIMIT]={0};
     char path[264];
-    for(unsigned i=0;i<current.count;++i) {
-        memberPath(target,i,path);
-        if(stat(path,&before[i]) || !S_ISREG(before[i].st_mode) || before[i].st_size<=0 ||
-           (uint64_t)before[i].st_size>INT32_MAX)return "A disc is missing, unreadable or too large.";
-        total+=(uint64_t)before[i].st_size;
-    }
     unsigned char *buffer=malloc(65536),hashes[LUNA_DISC_LIMIT][32];
     if(!buffer)return "Not enough memory to validate the disc set.";
     NpFileDiscSet result={0};result.magic=NP_DISC_SET_MAGIC;result.version=1;
     result.size=sizeof(result);result.count=current.count;result.initial=initial;
+    for(unsigned i=0;i<current.count;++i) {
+        if(!memberPath(target,i,path) || stat(path,&before[i]) || !S_ISREG(before[i].st_mode) ||
+           before[i].st_size<=0 || (uint64_t)before[i].st_size>INT32_MAX) {
+            error="A disc is missing, unreadable or too large.";break;
+        }
+        NpFileDiscEntry *entry=&result.entries[i];
+        memcpy(entry->path,current.paths[i],sizeof(entry->path));
+        entry->image_bytes=before[i].st_size;
+        if(np_cue_filename(path)) {
+            CueMeasurement *m=sheets[i]=malloc(sizeof(*m));
+            if(!m){error="Not enough memory to validate the disc set.";break;}
+            error=lunaPsxCueOpen(&m->cue,path,&m->ioError);
+            if(error || !checkBacking(m,0)){error="Cannot validate a CUE sheet or its BIN files.";break;}
+            entry->image_bytes=m->cue.image_bytes;
+        }
+        total+=entry->image_bytes;
+    }
     for(unsigned i=0;i<current.count && !error;++i) {
         NpFileDiscEntry *entry=&result.entries[i];memberPath(target,i,path);
-        memcpy(entry->path,current.paths[i],sizeof(entry->path));entry->image_bytes=before[i].st_size;
-        FILE *file=fopen(path,"rb");if(!file){error="Cannot open a disc in the set.";break;}
-        unsigned char header[NP_FILE_HEADER_HASH_BYTES];NpVcdInfo info;
-        if(fread(header,1,sizeof(header),file)!=sizeof(header))error="Cannot read a disc header.";
-        if(!error)error=np_vcd_check(header,sizeof(header),entry->image_bytes,&info);
-        if(!error) {
-            entry->sectors=info.sectors;entry->tracks=info.tracks;
-            np_boot_sha256(header,sizeof(header),entry->header_sha256);
-            np_boot_sha256(header,1024,entry->toc_sha256);
-            error=np_file_disc_entry_check(entry,header,sizeof(header));
-        }
-        if(!error && fseek(file,0,SEEK_SET))error="Cannot seek a disc in the set.";
-        NpSha256 sha;np_sha256_init(&sha);uint64_t remaining=entry->image_bytes;
-        while(!error && remaining) {
+        NpCue *cue=sheets[i]?&sheets[i]->cue:NULL;
+        FILE *file=cue?NULL:fopen(path,"rb");
+        if(!cue && !file){error="Cannot open a disc in the set.";break;}
+        NpSha256 sha;np_sha256_init(&sha);
+        for(uint32_t offset=0;offset<entry->image_bytes;) {
             if(progress && progress(done,total)){error="Disc validation cancelled.";break;}
-            size_t take=remaining>65536?65536:(size_t)remaining;
-            if(fread(buffer,1,take,file)!=take){error="Cannot read a complete disc image.";break;}
-            np_sha256_update(&sha,buffer,take);done+=take;remaining-=take;
+            unsigned take=(unsigned)(entry->image_bytes-offset);
+            if(take>65536)take=65536;
+            if(cue ? np_cue_read(cue,offset,buffer,take)!=(int)take : fread(buffer,1,take,file)!=take) {
+                error="Cannot read a complete disc image.";break;
+            }
+            // Use the same first chunk for the descriptor and the complete hash.
+            if(!offset) {
+                const unsigned n=NP_FILE_HEADER_HASH_BYTES;
+                NpVcdInfo info;
+                if(take<n){error="Cannot read a disc header.";break;}
+                error=np_vcd_check(buffer,n,entry->image_bytes,&info);
+                if(error)break;
+                entry->sectors=info.sectors;entry->tracks=info.tracks;
+                np_boot_sha256(buffer,n,entry->header_sha256);
+                if(cue) {
+                    np_boot_sha256(cue->identity,sizeof(cue->identity),entry->toc_sha256);
+                    error=np_file_disc_cue_check(entry,buffer,n,cue->identity);
+                } else {
+                    np_boot_sha256(buffer,1024,entry->toc_sha256);
+                    error=np_file_disc_entry_check(entry,buffer,n);
+                }
+                if(error)break;
+            }
+            np_sha256_update(&sha,buffer,take);done+=take;offset+=take;
         }
-        if(!error && (fgetc(file)!=EOF || ferror(file)))error="A disc changed during validation.";
-        if(fclose(file) && !error)error="Cannot close a disc image.";
-        struct stat after;
-        if(!error && (stat(path,&after) || !sameFile(&before[i],&after)))error="A disc changed during validation.";
+        if(cue) {
+            if(np_cue_close(cue)<0 && !error)error="Cannot close a BIN file.";
+        } else {
+            if(!error && (fgetc(file)!=EOF || ferror(file)))error="A disc changed during validation.";
+            if(fclose(file) && !error)error="Cannot close a disc image.";
+        }
         if(!error) {
             np_sha256_final(&sha,hashes[i]);
             for(unsigned j=0;j<i;++j)if(!memcmp(hashes[j],hashes[i],32))error="Two entries contain the same disc image. Correct the disc set.";
         }
     }
-    // Recheck all files and the playlist after the full scan, not just each file
-    // immediately after reading it. Runtime independently rechecks bounded data.
+    if(!error && progress && progress(total,total))error="Disc validation cancelled.";
+    // A later disc can take minutes to read. Reparse the sheet and check all
+    // source sizes and modification times after the last progress callback.
     for(unsigned i=0;!error && i<current.count;++i) {
         struct stat after;memberPath(target,i,path);
-        if(stat(path,&after) || !sameFile(&before[i],&after))error="A disc changed during validation.";
+        if(stat(path,&after) || !sameFile(&before[i],&after)){error="A disc changed during validation.";break;}
+        CueMeasurement *m=sheets[i];
+        if(m) {
+            unsigned char identity[20];
+            memcpy(identity,m->cue.identity,sizeof(identity));
+            if(lunaPsxCueOpen(&m->cue,path,&m->ioError) ||
+               memcmp(identity,m->cue.identity,sizeof(identity)) || !checkBacking(m,1))
+                error="A CUE sheet or BIN file changed during validation.";
+        }
     }
     TargetDiscSet after;
-    if(!error && (lunaPsxPlaylistRead(target->fullPath,&after) || after.count!=current.count ||
-        strcmp(after.key,current.key) || memcmp(after.paths,current.paths,sizeof(current.paths))))error="The playlist changed during validation.";
+    if(!error && (measureMembers(target,&after) || after.count!=current.count ||
+        strcmp(after.key,current.key) || memcmp(after.paths,current.paths,sizeof(current.paths))))error="The disc set changed during validation.";
+    for(unsigned i=0;i<current.count;++i)if(sheets[i]) {
+        np_cue_close(&sheets[i]->cue);
+        free(sheets[i]);
+    }
     free(buffer);
-    if(!error && progress && progress(total,total))error="Disc validation cancelled.";
     for(unsigned i=0;!error && i<current.count;++i) {
         char root[8];snprintf(root,sizeof(root),"%.6s",target->fullPath);
         error=lunaPsxDiscIdentityCheck(root,current.key,current.paths[i],result.entries[i].image_bytes,hashes[i]);
     }
     if(!error)*out=result;
     return error;
-}
-// Only explicit (Disc N)/(Disk N) markers are inferred. Edition/region text is
-// retained in the grouping key; missing/duplicate positions are never filled in.
-static unsigned discName(const char *name,char key[256]) {
-    if(strlen(name)>=256)return 0;
-    strcpy(key,name);unsigned position=0;char *marker=NULL;
-    for(char *p=key;*p;++p)if((*p=='(' || *p=='[') &&
-        (!strncasecmp(p+1,"disc ",5) || !strncasecmp(p+1,"disk ",5))) {
-        if(position || p[6]<'1' || p[6]>'4' || p[7]!=(*p=='('?')':']'))return 0;
-        position=(unsigned)(p[6]-'0');marker=p;
-    }
-    if(marker)memmove(marker,marker+8,strlen(marker+8)+1);
-    return position;
-}
-const char *lunaPsxDiscSuggest(const Target *target,TargetDiscSet *out) {
-    memset(out,0,sizeof(*out));
-    if(target->discs){*out=*target->discs;out->error[0]=0;return NULL;}
-    const char *name=strrchr(target->fullPath,'/');char key[256];
-    if(!name || !discName(name+1,key))return "No unambiguous filename suggestion. Add the discs manually.";
-    char directory[264];snprintf(directory,sizeof(directory),"%.*s",(int)(name-target->fullPath),target->fullPath);
-    DIR *dir=opendir(directory);if(!dir)return "Cannot inspect nearby discs.";
-    struct dirent *entry;int bad=0;
-    for(;;) {
-        errno=0;entry=readdir(dir);if(!entry){if(errno)bad=1;break;}
-        char candidate[256];unsigned n=discName(entry->d_name,candidate);
-        if(!n || strcasecmp(key,candidate))continue;
-        if(out->paths[n-1][0]){bad=1;break;}
-        int length=snprintf(out->paths[n-1],256,"%s/%s",directory+6,entry->d_name);
-        if(length<0 || length>=256 || !np_file_path_valid(out->paths[n-1],256,0)){bad=1;break;}
-        if(out->count<n)out->count=n;
-    }
-    if(closedir(dir))bad=1;
-    for(unsigned i=0;i<out->count;++i)if(!out->paths[i][0])bad=1;
-    if(bad || out->count<2){memset(out,0,sizeof(*out));return "Disc names are incomplete or ambiguous. Add the discs manually.";}
-    return NULL;
 }

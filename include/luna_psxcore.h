@@ -19,7 +19,7 @@ typedef struct {
     char strings[LUNA_PSX_ARGUMENT_BYTES];
 } LunaPsxTransfer;
 const char *lunaPsxBootstrapCheck(const void *bytes,size_t size,NpElf *out);
-// Standard argv transport only; PSXCore owns its launch protocol and storage.
+// Construct the complete argv. Long launches are staged before ExecPS2.
 // argumentCount excludes argv[0], which is the bootstrap path.
 const char *lunaPsxArgumentsCheck(const char *bootstrap,unsigned argumentCount,
     const char *const arguments[],LunaPsxTransfer *out);

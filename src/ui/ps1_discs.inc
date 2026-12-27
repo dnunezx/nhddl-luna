@@ -30,14 +30,19 @@ int uiPs1DiscManage(Target *target) {
   // Keep the initial order on the heap. Undoing an edit should allow a clean exit.
   TargetDiscSet *set=calloc(2,sizeof(*set));if(!set)return 0;
   TargetDiscSet *saved=set+1;
-  const char *suggestion=lunaPsxDiscSuggest(target,set);
-  if(!set->count && !target->discs) {
-    snprintf(set->paths[0],sizeof(set->paths[0]),"%s",target->fullPath+6);set->count=1;
+  if(target->discs) {
+    *set=*target->discs;
+    set->error[0]=0;
+  } else {
+    snprintf(set->paths[0],sizeof(set->paths[0]),"%s",target->fullPath+6);
+    set->count=1;
   }
   *saved=*set;
-  char status[192];snprintf(status,sizeof(status),"%s",target->discs && target->discs->error[0]?
-    target->discs->error:suggestion?suggestion:target->discs?
-    "Select a disc to reorder or remove it.":"Suggested order. Check the images and confirm every disc is present.");
+  const char *hint=!target->discs ? "Add CUE or VCD files in disc order, then save the set." :
+    target->discs->error[0] ? target->discs->error :
+    set->automatic ? "Order detected from disc labels. Select a disc to change it, then save." :
+    "Select a disc to reorder or remove it.";
+  char status[192];snprintf(status,sizeof(status),"%s",hint);
   int selected=0,result=0,resume=1;BrowserSelector selector={.selected=-1};
   for(;;) {
     if(resume)fileMenuResume(&selector);
@@ -91,7 +96,10 @@ int uiPs1DiscManage(Target *target) {
         }
       } else {
         char playlist[264];
-        if(target->discs) {
+        /* An automatic set points at Disc 1 itself. Saving an explicit
+         * override always requires a new playlist destination. */
+        int replace=target->discs && !target->discs->automatic;
+        if(replace) {
           if(strlen(target->fullPath)>=sizeof(playlist)) {
             snprintf(status,sizeof(status),"%s","The playlist path is too long.");continue;
           }
@@ -110,7 +118,7 @@ int uiPs1DiscManage(Target *target) {
           char path[264],id[12];snprintf(path,sizeof(path),"%.6s%s",target->fullPath,set->paths[i]);
           error=lunaPsxDiscInfo(path,id);
         }
-        if(!error)error=lunaPsxPlaylistSave(playlist,set,target->discs!=NULL);
+        if(!error)error=lunaPsxPlaylistSave(playlist,set,replace);
         if(error)snprintf(status,sizeof(status),"%s",error);
         else {
           *saved=*set;

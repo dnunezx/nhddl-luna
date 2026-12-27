@@ -47,7 +47,7 @@ static const char *discFolder(const char *root) {
     snprintf(directory,sizeof(directory),"%s/POPS/LUNA_DISCSETS",root);return folder(directory);
 }
 static const char *identityPath(const char *root,const char *key,const char *member,char path[192]) {
-    if(!key || strlen(key)!=32 || !np_file_path_valid(member,256,0))return "The disc identity path is invalid.";
+    if(!key || strlen(key)!=32 || !np_file_image_path_valid(member,256))return "The disc identity path is invalid.";
     char input[320],hex[65];unsigned char hash[32];
     int n=snprintf(input,sizeof(input),"%s:%s",key,member);
     if(n<0 || (size_t)n>=sizeof(input))return "The disc identity path is too long.";
@@ -104,7 +104,7 @@ const char *lunaPsxDiscSetPublish(const char *root,const NpFileDiscSet *set,char
 const char *lunaPsxPlaylistSave(const char *path,const TargetDiscSet *set,int replace) {
     if(!path || strlen(path)<7 || strlen(path)>=264 || strncmp(path,"mass",4) ||
        path[4]<'0' || path[4]>'9' || path[5]!=':' || !lunaPsxPlaylistFilename(path) || !set || set->count<2 || set->count>4)
-        return "A disc set needs two to four VCD images.";
+        return "A disc set needs two to four VCD or CUE images.";
     char text[2048],stage[272],previous[272];int used=snprintf(text,sizeof(text),"#EXTM3U\n");
     for(unsigned i=0;i<set->count;++i) {
         int n=snprintf(text+used,sizeof(text)-(size_t)used,"%s\n",set->paths[i]);

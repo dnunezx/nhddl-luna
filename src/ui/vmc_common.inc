@@ -1,4 +1,7 @@
-static int vmcVcdFilename(const char *path) { const char *ext=strrchr(path,'.');return ext && !strcasecmp(ext,".vcd"); }
+static int vmcDiscFilename(const char *path) {
+  const char *ext=strrchr(path,'.');
+  return ext && (!strcasecmp(ext,".vcd") || !strcasecmp(ext,".cue"));
+}
 // These pickers present a frame before reading the shared browser controls.
 // Leave non-navigation commands to the owner, including confirmation defaults.
 static int vmcListInput(BrowserSelector *selector,int *selected,int count) {
@@ -101,7 +104,7 @@ static int vmcPickPath(int folder, const char *heading, char *out, size_t capaci
         !loaded ? lunaText("Cannot read this folder. Go back and try again.") :
         status ? status : truncated ? lunaText("Only the first 512 entries are shown.") :
         folder==1 ? lunaText("Square chooses this folder. Cross opens a folder.") :
-        folder==2 ? lunaText("Choose a VCD on the game's drive.") : lunaText("Choose a raw memory card image."),
+        folder==2 ? lunaText("Choose a CUE or VCD on the game's drive.") : lunaText("Choose a raw memory card image."),
         !loaded ? PROMPT_ONE(ICON_TRIANGLE, lunaText("Back")) :
         folder==1 && active >= 0 ? PROMPT_TWO(ICON_SQUARE, lunaText("Choose folder"), ICON_TRIANGLE, lunaText("Back")) :
         PROMPT_TWO(ICON_CROSS, lunaText("Open/Select"), ICON_TRIANGLE, lunaText("Back")),
@@ -143,7 +146,7 @@ static int vmcPickPath(int folder, const char *heading, char *out, size_t capaci
           status = lunaText("The current path is too long."); continue;
         }
         if (!entries[selected].isDirectory) {
-          if (folder==1 || (folder==2 && !vmcVcdFilename(child))) continue;
+          if (folder==1 || (folder==2 && !vmcDiscFilename(child))) continue;
           if (strlen(child) >= capacity) { status = lunaText("The current path is too long."); continue; }
           strcpy(out, child); result = 1; break;
         }

@@ -2,6 +2,7 @@
 #include "luna_psxcore.h"
 #include "luna_psxcore_library.h"
 #include "luna_psxcore_discset.h"
+#include "psxcore_cue.h"
 #include "luna_psxcore_vmc.h"
 #include "devices/devices.h"
 #include "options.h"
@@ -164,7 +165,12 @@ int lunaPsxPrepareTitleCards(Target *target,const LunaPsxVmcSettings *selection,
     args[count++]="--license";
     args[count++]=codeValidation?"--code-validation":"--no-code-validation";
     if(hdtvFix)args[count++]="--hdtv-fix";
-    if(target->discs) {args[count++]="--disc-set";args[count++]=descriptor;}
+    if(target->discs) {
+        const char *option="--disc-set";
+        for(unsigned i=0;i<discSet.count;++i)
+            if(np_cue_filename(discSet.entries[i].path))option="--cue-disc-set";
+        args[count++]=option;args[count++]=descriptor;
+    }
     if(custom || target->discs) {args[count++]="--volume-id";args[count++]=discId;}
     if(custom) {
         args[count++]="--save-volume";args[count++]=saveRoot;

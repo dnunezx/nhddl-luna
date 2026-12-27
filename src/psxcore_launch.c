@@ -1,6 +1,7 @@
 // Original LUNA PSXCore handoff, 2026.
 #include "luna_psxcore.h"
 #include "psxcore_cue.h"
+#include "psxcore_staged_args.h"
 #include "devices/devices.h"
 #include "ui/ambient.h"
 #include "ui/art_cache.h"
@@ -18,6 +19,10 @@ _Static_assert(offsetof(LunaPsxTransfer,argv)==140,"transfer argv offset");
 _Static_assert(LUNA_PSX_STAGE+LUNA_PSX_CAPACITY<=LUNA_PSX_CONTROL,"stage boundary");
 _Static_assert(LUNA_PSX_CONTROL+sizeof(LunaPsxTransfer)<=LUNA_PSX_STUB,"plan boundary");
 static int prepared;
+_Static_assert(NP_STAGED_ARGS_ADDRESS>=LUNA_PSX_STUB+4096 &&
+    NP_STAGED_ARGS_ADDRESS+sizeof(NpStagedArgs)<=LUNA_PSX_STACK-8192,"launch argument reservation");
+_Static_assert(LUNA_PSX_MAX_ARGS<=NP_STAGED_ARGS_LIMIT &&
+    LUNA_PSX_ARGUMENT_BYTES<=NP_STAGED_ARGS_BYTES,"launch argument limits");
 
 static int bootstrapHasToken(const unsigned char *bytes,size_t size,const char *token) {
     size_t tokenBytes=strlen(token)+1;
@@ -50,6 +55,7 @@ const char *lunaPsxPrepare(const char *bootstrap,unsigned argumentCount,
     static const struct { const char *option, *error; } features[] = {
         {"--code-validation", "This PSXCore bootstrap does not support Code Validation On. Update PSXCore."},
         {"--disc-set", "This PSXCore bootstrap does not support disc sets. Update PSXCore."},
+        {"--cue-disc-set", "Update PSXCore to swap BIN/CUE discs directly."},
         {"--hdtv-fix", "This PSXCore bootstrap does not support HDTV Fix. Update PSXCore."},
         {"--physical-card0-write", "Update PSXCore to use writable PS1 memory cards."},
         {"--mmce-card0-write", "Update PSXCore to use writable PS1 memory cards."},
@@ -60,6 +66,17 @@ const char *lunaPsxPrepare(const char *bootstrap,unsigned argumentCount,
         while(arg<argumentCount && strcmp(arguments[arg],option))++arg;
         if(arg==argumentCount)continue;
         if(!bootstrapHasToken(bytes,n,option))return features[i].error;
+    }
+    size_t used=strlen(bootstrap)+1;
+    for(unsigned i=0;i<argumentCount;++i)used+=strlen(arguments[i])+1;
+    if(np_staged_args_needed(plan.argc,used)) {
+        if(!bootstrapHasToken(bytes,n,NP_STAGED_ARGS_OPTION))
+            return "Update PSXCore to support extended launch arguments.";
+        if(np_staged_args_pack((NpStagedArgs *)NP_STAGED_ARGS_ADDRESS,plan.argc,plan.strings,used))
+            return "launch-arguments-size";
+        const char *shortArgs[]={NP_STAGED_ARGS_OPTION};
+        error=lunaPsxArgumentsCheck("PSX",1,shortArgs,&plan);
+        if(error)return error;
     }
     error=lunaPsxBootstrapCheck((void *)LUNA_PSX_STAGE,n,&plan.elf);
     if(error)return error;

@@ -8,7 +8,7 @@ int lunaPsxPlaylistFilename(const char *path);
 const char *lunaPsxPlaylistParse(const void *text, size_t bytes,
     const char *playlistRelativePath, TargetDiscSet *out);
 const char *lunaPsxPlaylistRead(const char *path, TargetDiscSet *out);
-int lunaPsxGroupTargets(TargetList *targets);
+int lunaPsxGroupTargets(TargetList *targets, int allowAuto);
 // Identity for cards/settings stays fixed when the starting disc changes.
 const char *lunaPsxGameIdentity(const Target *target, char out[LUNA_DISC_PATH_BYTES]);
 const char *lunaPsxDiscSetMeasure(const Target *target, unsigned initial,
@@ -21,6 +21,4 @@ const char *lunaPsxPlaylistSave(const char *path, const TargetDiscSet *set, int 
 const char *lunaPsxDiscIdentityCheck(const char *root, const char *key,
     const char *path, uint64_t bytes, const unsigned char sha256[32]);
 const char *lunaPsxDiscIdentityReset(const char *root, const char *key, const char *path);
-// Conservative filename suggestions in one directory, ordered by disc marker.
-const char *lunaPsxDiscSuggest(const Target *target, TargetDiscSet *out);
 #endif

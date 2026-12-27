@@ -142,16 +142,22 @@ static int cueSerialAt(void *context, uint32_t offset, void *out, unsigned bytes
   return -1;
 }
 
+const char *lunaPsxCueOpen(NpCue *cue, const char *path, const char **ioError) {
+  static const NpCueIo io={cueOpen,cueClose,cueSeek,cueRead};
+  *ioError=NULL;
+  const char *error=np_cue_open_with_size_check(cue,path,&io,ioError,cueCheckEnd);
+  return *ioError ? *ioError : error;
+}
+
 static const char *cueDiscInfo(const char *path, char id[12]) {
   const char *device=strchr(path,':');
   if(!np_file_image_path_valid(device ? device+1 : path,NP_FILE_PATH_BYTES))
     return "file-image-path";
-  static const NpCueIo io={cueOpen,cueClose,cueSeek,cueRead};
   NpCue *cue=malloc(sizeof(*cue));
   if(!cue)return "disc-memory";
 
   const char *ioError=NULL;
-  const char *error=np_cue_open_with_size_check(cue,path,&io,&ioError,cueCheckEnd);
+  const char *error=lunaPsxCueOpen(cue,path,&ioError);
   if(!error) {
     char serial[16];
     int dashed;
