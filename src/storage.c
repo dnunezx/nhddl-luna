@@ -418,6 +418,10 @@ static ScanIndex partialScanIndex(const TargetList *fresh, const TargetList *pre
   for (int i = 0; i < 2; i++)
     for (Target *t = lists[i]->first; t; t = t->next) {
       count++;
+      // A saved order also inserts a key and one claim per member, even
+      // for a broken playlist. A missed lookup needs an unused hash slot.
+      if (t->discs && !t->discs->automatic)
+        count += (t->discs->key[0] != 0) + t->discs->count;
       if (t->discs && !t->discs->error[0]) count += t->discs->count;
     }
   size_t capacity = 16;
