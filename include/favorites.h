@@ -12,8 +12,6 @@ int loadFavoriteFlags(TargetList *titles, uint8_t *flags, size_t flagCount);
 enum { FAVORITES_STAGED = 1 };
 int saveFavoriteFlags(TargetList *titles, const uint8_t *flags, size_t flagCount,
                       Target *selectedTitle);
-TargetList *buildFavoriteTargetList(TargetList *titles, const uint8_t *flags,
-                                    size_t flagCount);
 // Filter indexes differ from canonical Target.idx. Updates allocate nothing.
 int setFavoriteTarget(TargetList *favorites, Target *source, int enabled);
 

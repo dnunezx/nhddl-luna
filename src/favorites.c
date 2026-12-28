@@ -279,25 +279,6 @@ int saveFavoriteFlags(TargetList *titles, const uint8_t *flags, size_t flagCount
   return staged ? result : FAVORITES_STAGED;
 }
 
-// The source library owns games; a filtered view owns only its pointer array.
-TargetList *buildFavoriteTargetList(TargetList *titles, const uint8_t *flags,
-                                    size_t flagCount) {
-  if (!titles || !flags || flagCount < (size_t)titles->total) return NULL;
-  TargetList *favorites = calloc(1, sizeof(*favorites));
-  if (!favorites) return NULL;
-  favorites->borrowed = 1;
-  favorites->indexCapacity = titles->total;
-  if (titles->total) {
-    favorites->byIndex = malloc((size_t)titles->total * sizeof(*favorites->byIndex));
-    if (!favorites->byIndex) { freeTargetList(favorites); return NULL; }
-  }
-  for (Target *source = titles->first; source; source = source->next)
-    if (flags[source->idx]) favorites->byIndex[favorites->total++] = source;
-  favorites->first = favorites->total ? favorites->byIndex[0] : NULL;
-  favorites->last = favorites->total ? favorites->byIndex[favorites->total - 1] : NULL;
-  return favorites;
-}
-
 static int favoriteInsertionRank(const TargetList *favorites, int originalIndex) {
   int low = 0, high = favorites->total;
   while (low < high) {

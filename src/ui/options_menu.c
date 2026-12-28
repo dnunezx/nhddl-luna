@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <libpad.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,7 +64,6 @@ typedef struct {
 #ifdef LUNA_ENABLE_PSXCORE
   LunaPsxVmcSettings ps1Cards;
   int ps1CardsReady;
-  int refreshPs1Cards;
   char ps1SetName[64], ps1SlotStatus[2][32];
 #endif
   GameSection gameSection;
@@ -76,14 +76,13 @@ typedef struct {
   LunaOptionsReveal transition;
   LunaCubePageFocus pageFocus;
   GSTEXTURE titleLogo;
+  int describedRow;
   OptionsWorkspaceRow workspaceRow;
   char workspaceHelp[320];
   int result;
 } OptionsMenuState;
 
 static int uiArgumentListLoop(OptionsMenuState *state);
-static int uiVMCPickerLoop(Target *target, ArgumentList *arguments,
-                           LunaGameOptions *gameOptions, int slot);
 
 #ifdef LUNA_ENABLE_PSXCORE
 static void loadPs1Cards(OptionsMenuState *state) {
@@ -256,10 +255,6 @@ static void reloadGameCheats(OptionsMenuState *state, int reconcile) {
 static int handleGameInput(OptionsMenuState *state, int input);
 #include "options_workspace.inc"
 
-static int uiVMCPickerLoop(Target *target,ArgumentList *arguments,LunaGameOptions *options,int slot) {
-  return uiVmcPs2Slot(target,arguments,options,slot);
-}
-
 // The cube controller owns category selection and Back.
 static int editGameInput(OptionsMenuState *state, int input) {
   if (state->gameSection == GAME_HUB)
@@ -275,7 +270,7 @@ static int editGameInput(OptionsMenuState *state, int input) {
   }
   if (state->target->platform == TARGET_PS1) {
     if (state->gameSection == GAME_DISCS) {
-      if(!state->selectedGameRow && (input & (PAD_CROSS|PAD_CIRCLE|PAD_LEFT|PAD_RIGHT))) {
+      if(!state->selectedGameRow && (input & (PAD_CROSS|PAD_LEFT|PAD_RIGHT))) {
         unsigned count=state->target->discs?state->target->discs->count:1;
         int disc=state->gameOptions.ps1StartDisc;
         if(count)disc=(disc+(input&PAD_LEFT?(int)count-1:1))%(int)count;
@@ -284,8 +279,7 @@ static int editGameInput(OptionsMenuState *state, int input) {
         }
       }
 #ifdef LUNA_ENABLE_PSXCORE
-      else if(state->selectedGameRow && (input & (PAD_CROSS|PAD_CIRCLE))) {
-
+      else if(state->selectedGameRow && (input & PAD_CROSS)) {
         int result=uiPs1DiscManage(state->target);
         if(result==STORAGE_UI_REFRESH)return result;
       }
@@ -293,7 +287,7 @@ static int editGameInput(OptionsMenuState *state, int input) {
       return 0;
     }
     if (state->gameSection == GAME_COMPATIBILITY || state->gameSection == GAME_VIDEO) {
-      if ((input & (PAD_CROSS | PAD_CIRCLE | PAD_LEFT | PAD_RIGHT)) &&
+      if ((input & (PAD_CROSS | PAD_LEFT | PAD_RIGHT)) &&
           lunaGameOptionsChange(&state->gameOptions, state->titleArguments,
                                 state->gameSection == GAME_VIDEO ? LUNA_GAME_PS1_HDTV_FIX :
                                     LUNA_GAME_PS1_CODE_VALIDATION, 1)) {
@@ -304,32 +298,14 @@ static int editGameInput(OptionsMenuState *state, int input) {
       return 0;
     }
 #ifdef LUNA_ENABLE_PSXCORE
-    if (!state->ps1CardsReady) {
-      if ((input & (PAD_CROSS | PAD_CIRCLE | PAD_START)) &&
-          uiPs1VmcRetry(state->target, state->vmcStatus)) loadPs1Cards(state);
-      return 0;
-    }
-    if (input & (PAD_CROSS | PAD_CIRCLE)) {
-      int changed = 0;
-      if (!state->selectedGameRow) changed = uiPs1VmcPolicy(state->target, &state->ps1Cards);
-      else if (state->selectedGameRow == 4) changed = uiPs1VmcSlot1Source(state->target, &state->ps1Cards);
-      else {
-        if(state->selectedGameRow<=2)changed=uiPs1VmcSlot(state->target,&state->ps1Cards,state->selectedGameRow-1);
-        else uiPs1VmcManage(&state->ps1Cards,-1);
-      }
-      if (changed) {
-        state->saveError = 0;
-        snprintf(state->vmcStatus, sizeof(state->vmcStatus), "%s", "Card selection updated.");
-      }
-      // Manage can change card contents even when the assignment stays the same.
-      state->refreshPs1Cards = 1;
-    }
+    if (!state->ps1CardsReady && (input & PAD_CROSS) &&
+        uiPs1VmcRetry(state->target, state->vmcStatus)) loadPs1Cards(state);
 #endif
     return 0;
   }
 
   if (state->gameSection == GAME_CHEATS) {
-    if (input & (PAD_CROSS | PAD_CIRCLE)) {
+    if (input & PAD_CROSS) {
       int row = state->selectedGameRow;
       if (row == 0 && (!state->cheatLoadResult || state->cheats.enabled)) {
         state->cheats.enabled = !state->cheats.enabled;
@@ -344,7 +320,7 @@ static int editGameInput(OptionsMenuState *state, int input) {
   }
   if (state->gameSection == GAME_VIDEO_OUT) {
     // The inactive core stays visible, but only Game Core can activate it.
-    if (input & (PAD_CROSS | PAD_CIRCLE)) {
+    if (input & PAD_CROSS) {
       int current = gameUsesOpl(state) ? state->gameOptions.oplVideoMode :
                                         state->gameOptions.videoMode;
       int mode = current == state->selectedGameRow ? 0 : state->selectedGameRow;
@@ -354,8 +330,7 @@ static int editGameInput(OptionsMenuState *state, int input) {
     }
     return 0;
   }
-  if (state->gameSection == GAME_MEMORY_CARDS &&
-      (input & (PAD_CROSS | PAD_CIRCLE))) {
+  if (state->gameSection == GAME_MEMORY_CARDS && (input & PAD_CROSS)) {
     if (state->selectedGameRow == 2) {
       if(uiVmcPs2Policy(state->target,state->titleArguments,&state->gameOptions)) {
         state->titleArgumentsChanged=1;state->saveError=0;
@@ -386,27 +361,26 @@ static int editGameInput(OptionsMenuState *state, int input) {
   LunaGameRow selectedRow = gameSectionRow(state, state->gameSection,
                                             state->selectedGameRow);
   if ((selectedRow == LUNA_GAME_VIDEO_MODE || selectedRow == LUNA_GAME_OPL_VIDEO_MODE) &&
-      (input & (PAD_CROSS | PAD_CIRCLE))) {
+      (input & PAD_CROSS)) {
     state->gameSection = GAME_VIDEO_OUT;
     int mode = gameUsesOpl(state) ? state->gameOptions.oplVideoMode :
                                    state->gameOptions.videoMode;
     state->selectedGameRow = mode > 0 ? mode : 0;
   } else if ((selectedRow == LUNA_GAME_VMC_SLOT1 || selectedRow == LUNA_GAME_VMC_SLOT2) &&
-      (input & (PAD_CROSS | PAD_CIRCLE))) {
+      (input & PAD_CROSS)) {
     int slot = selectedRow - LUNA_GAME_VMC_SLOT1;
-    if (uiVMCPickerLoop(state->target, state->titleArguments, &state->gameOptions, slot)) {
+    if (uiVmcPs2Slot(state->target, state->titleArguments, &state->gameOptions, slot)) {
       state->titleArgumentsChanged = 1;
       snprintf(state->vmcStatus, sizeof(state->vmcStatus),
                lunaText("Card selection updated."));
     }
-  } else if (selectedRow == LUNA_GAME_LAUNCH_ARGUMENTS &&
-             (input & (PAD_CROSS | PAD_CIRCLE))) {
+  } else if (selectedRow == LUNA_GAME_LAUNCH_ARGUMENTS && (input & PAD_CROSS)) {
     if (uiArgumentListLoop(state)) {
       state->titleArgumentsChanged = 0;
       state->argumentsSaved = 1;
     }
     lunaGameOptionsRead(&state->gameOptions, state->titleArguments);
-  } else if (input & (PAD_CROSS | PAD_CIRCLE | PAD_LEFT | PAD_RIGHT)) {
+  } else if (input & (PAD_CROSS | PAD_LEFT | PAD_RIGHT)) {
     int direction = (input & PAD_LEFT) ? -1 : 1;
     int changed = selectedRow == LUNA_GAME_CORE ?
         (lunaOplDevice(state->target->device->mode) != NULL &&
@@ -448,104 +422,93 @@ static int sameOptionsArguments(const ArgumentList *a, const ArgumentList *b) {
   return !left && !right;
 }
 
-typedef struct {
-  ArgumentList *arguments;
-  LunaCheatSettings cheats;
-#ifdef LUNA_ENABLE_PSXCORE
-  LunaPsxVmcSettings cards;
-  int cardsReady;
-#endif
-} GameOptionsSnapshot;
-
 static int handleGameInput(OptionsMenuState *state, int input) {
-  if (!(input & (PAD_CROSS | PAD_CIRCLE | PAD_LEFT | PAD_RIGHT)))
+  GameSection section = state->gameSection;
+  int row = state->selectedGameRow;
+  int confirm = input & PAD_CROSS;
+  if ((input & (PAD_UP | PAD_DOWN)) || !(input & (PAD_CROSS | PAD_LEFT | PAD_RIGHT)))
     return editGameInput(state, input);
-  GameOptionsSnapshot *before = malloc(sizeof(*before));
-  if (!before) {
-    state->saveError = -ENOMEM;
-    state->saveErrorLabel = lunaText("Not enough memory to change settings");
+  if (!confirm && (section == GAME_CHEATS || section == GAME_MEMORY_CARDS || section == GAME_VIDEO_OUT))
     return 0;
-  }
-  before->arguments = copyOptionsArguments(state->titleArguments);
-  if (!before->arguments) {
+  // Managing discs and opening the PS2 video picker do not edit launch arguments.
+  if ((section == GAME_DISCS && row) ||
+      (section == GAME_VIDEO && state->target->platform == TARGET_PS2 && !row && confirm))
+    return editGameInput(state, input);
+
+  int changed = 0, result = 0;
+  const char *error = NULL;
+  if (section == GAME_CHEATS) {
+    // Only the enabled flag, count and selected IDs belong to this edit.
+    size_t bytes = offsetof(LunaCheatSettings, ids) +
+                   state->cheats.count * sizeof(state->cheats.ids[0]);
+    void *before = malloc(bytes);
+    if (!before) goto noMemory;
+    memcpy(before, &state->cheats, bytes);
+    editGameInput(state, input);
+    changed = memcmp(before, &state->cheats, bytes) != 0;
+    if (changed) result = lunaCheatsSaveSettings(state->target, &state->cheats);
+    if (result) {
+      memcpy(&state->cheats, before, bytes);
+      error = lunaText("Could not save cheat selections");
+    }
     free(before);
-    state->saveError = -ENOMEM;
-    state->saveErrorLabel = lunaText("Not enough memory to change settings");
-    return 0;
-  }
-  before->cheats = state->cheats;
 #ifdef LUNA_ENABLE_PSXCORE
-  before->cards = state->ps1Cards;
-  before->cardsReady = state->ps1CardsReady;
+  } else if (section == GAME_MEMORY_CARDS && state->target->platform == TARGET_PS1) {
+    if (!state->ps1CardsReady) return editGameInput(state, input);
+    if (row == 3) {
+      uiPs1VmcManage(&state->ps1Cards, -1);
+    } else {
+      LunaPsxVmcSettings *before = malloc(sizeof(*before));
+      if (!before) goto noMemory;
+      *before = state->ps1Cards;
+      int selected;
+      if (row == 0) selected = uiPs1VmcPolicy(state->target, &state->ps1Cards);
+      else if (row == 4) selected = uiPs1VmcSlot1Source(state->target, &state->ps1Cards);
+      else selected = uiPs1VmcSlot(state->target, &state->ps1Cards, row - 1);
+      if (selected) {
+        state->saveError = 0;
+        snprintf(state->vmcStatus, sizeof(state->vmcStatus), "%s", "Card selection updated.");
+      }
+      changed = memcmp(before, &state->ps1Cards, sizeof(*before)) != 0;
+      if (changed) error = lunaPsxVmcSave(&state->ps1Cards);
+      if (error) {
+        state->ps1Cards = *before;
+        state->vmcStatus[0] = 0;
+        result = -EIO;
+      }
+      free(before);
+    }
+    // Manage can change card contents even when the assignment stays the same.
+    uiPs1VmcDescribe(&state->ps1Cards, state->ps1SetName, state->ps1SlotStatus);
 #endif
-  state->argumentsSaved = 0;
-  int action = editGameInput(state, input);
-  if (action) {
-    freeArgumentList(before->arguments);
-    free(before);
-    return action;
-  }
-  int argumentsChanged = !sameOptionsArguments(before->arguments, state->titleArguments);
-  int cheatsChanged = before->cheats.enabled != state->cheats.enabled ||
-      before->cheats.count != state->cheats.count ||
-      memcmp(before->cheats.ids, state->cheats.ids,
-             (size_t)state->cheats.count * sizeof(state->cheats.ids[0]));
-#ifdef LUNA_ENABLE_PSXCORE
-  int cardsChanged = before->cardsReady && state->ps1CardsReady &&
-      memcmp(&before->cards, &state->ps1Cards, sizeof(before->cards));
-#endif
-  if (argumentsChanged || cheatsChanged
-#ifdef LUNA_ENABLE_PSXCORE
-      || cardsChanged
-#endif
-      ) {
-    state->saveError = 0;
-    state->saveErrorLabel = NULL;
-  }
-  if (argumentsChanged && !state->argumentsSaved) {
-    int result = state->titleArgumentsChanged ?
-        updateTitleLaunchArguments(state->target, state->titleArguments) : -EIO;
+  } else {
+    ArgumentList *before = copyOptionsArguments(state->titleArguments);
+    if (!before) goto noMemory;
+    state->argumentsSaved = 0;
+    editGameInput(state, input);
+    changed = !sameOptionsArguments(before, state->titleArguments);
+    if (changed && !state->argumentsSaved)
+      result = state->titleArgumentsChanged ?
+          updateTitleLaunchArguments(state->target, state->titleArguments) : -EIO;
     if (result) {
       freeArgumentList(state->titleArguments);
-      state->titleArguments = before->arguments;
-      before->arguments = NULL;
+      state->titleArguments = before;
       lunaGameOptionsRead(&state->gameOptions, state->titleArguments);
-      state->saveError = result;
-      state->saveErrorLabel = lunaText("Could not save game settings");
       state->vmcStatus[0] = 0;
-    }
+      error = lunaText("Could not save game settings");
+    } else freeArgumentList(before);
+    state->titleArgumentsChanged = 0;
   }
-  if (cheatsChanged) {
-    int result = lunaCheatsSaveSettings(state->target, &state->cheats);
-    if (result) {
-      state->cheats = before->cheats;
-      state->saveError = result;
-      state->saveErrorLabel = lunaText("Could not save cheat selections");
-    }
+  if (changed) {
+    state->saveError = result;
+    state->saveErrorLabel = error;
+    if (!result) state->savedAt = uiNowMs();
   }
-#ifdef LUNA_ENABLE_PSXCORE
-  if (cardsChanged) {
-    const char *error = lunaPsxVmcSave(&state->ps1Cards);
-    if (error) {
-      state->ps1Cards = before->cards;
-      state->saveError = -EIO;
-      state->saveErrorLabel = error;
-      state->vmcStatus[0] = 0;
-    }
-  }
-  if (state->refreshPs1Cards) {
-    uiPs1VmcDescribe(&state->ps1Cards, state->ps1SetName, state->ps1SlotStatus);
-    state->refreshPs1Cards = 0;
-  }
-#endif
-  if (!state->saveError && (argumentsChanged || cheatsChanged
-#ifdef LUNA_ENABLE_PSXCORE
-      || cardsChanged
-#endif
-      )) state->savedAt = uiNowMs();
-  state->titleArgumentsChanged = 0;
-  if (before->arguments) freeArgumentList(before->arguments);
-  free(before);
+  return 0;
+
+noMemory:
+  state->saveError = -ENOMEM;
+  state->saveErrorLabel = lunaText("Not enough memory to change settings");
   return 0;
 }
 

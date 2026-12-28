@@ -1927,29 +1927,15 @@ static int removeCopyTree(const char *path, int depth) {
   return result;
 }
 
-static int findCopyStaging(const char *folder, const char *destination,
-                           char *staging, size_t capacity) {
+static int findCopyTempPath(const char *folder, const char *destination,
+                            const char *extension, char *path, size_t capacity) {
   struct stat info;
   for (int index = 0; index < 100; index++) {
     char name[16];
-    snprintf(name, sizeof(name), "LUNA%02d.TMP", index);
-    if (!joinPath(staging, capacity, folder, name))
+    snprintf(name, sizeof(name), "LUNA%02d.%s", index, extension);
+    if (!joinPath(path, capacity, folder, name))
       return 0;
-    if (strcmp(staging, destination) && stat(staging, &info) != 0)
-      return 1;
-  }
-  return 0;
-}
-
-static int findCopyBackup(const char *folder, const char *destination,
-                          char *backup, size_t capacity) {
-  struct stat info;
-  for (int index = 0; index < 100; index++) {
-    char name[16];
-    snprintf(name, sizeof(name), "LUNA%02d.BAK", index);
-    if (!joinPath(backup, capacity, folder, name))
-      return 0;
-    if (strcmp(backup, destination) && stat(backup, &info) != 0)
+    if (strcmp(path, destination) && stat(path, &info) != 0)
       return 1;
   }
   return 0;
@@ -2039,7 +2025,7 @@ static int commitStagedCopy(const char *folder, const char *staging,
   struct stat info;
   if (replace && stat(destination, &info) == 0) {
     char backup[PATH_MAX + 1];
-    if (!findCopyBackup(folder, destination, backup, sizeof(backup)) ||
+    if (!findCopyTempPath(folder, destination, "BAK", backup, sizeof(backup)) ||
         rename(destination, backup) != 0)
       return -1;
     if (rename(staging, destination) != 0)
@@ -2200,8 +2186,8 @@ static void runCopyQueue(const BrowserRoot *roots, int rootCount,
       stopped = 1;
       break;
     }
-    if (!findCopyStaging(destinationPane->path, destination, staging,
-                         sizeof(staging))) {
+    if (!findCopyTempPath(destinationPane->path, destination, "TMP", staging,
+                          sizeof(staging))) {
       snprintf(status, statusSize, lunaText("No temporary name on destination drive."));
       stopped = 1;
       break;

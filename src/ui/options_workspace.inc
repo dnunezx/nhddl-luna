@@ -22,8 +22,11 @@ static int owRowCount(const OptionsMenuState *s, GameSection section) {
   if (section == GAME_MEMORY_CARDS) return gameVMCEnabled(s->titleArguments) ? 4 : 3;
   return gameSectionRowCount(s,section);
 }
-static void owDescribeRow(OptionsMenuState *s, GameSection section, int row,
-                          OptionsWorkspaceRow *out) {
+static const OptionsWorkspaceRow *owDescribeRow(OptionsMenuState *s, int row) {
+  OptionsWorkspaceRow *out=&s->workspaceRow;
+  if(s->describedRow==row)return out;
+  s->describedRow=row;
+  GameSection section=s->gameSection;
   memset(out,0,sizeof(*out));
   const char *label="", *value="", *help="";
   if (s->target->platform == TARGET_PS1) {
@@ -100,6 +103,7 @@ static void owDescribeRow(OptionsMenuState *s, GameSection section, int row,
   snprintf(out->label,sizeof(out->label),"%s",section==GAME_CHEATS && row>=3 ? label : lunaText(label));
   if (!out->value[0]) snprintf(out->value,sizeof(out->value),"%s",lunaText(value));
   if (help[0]) snprintf(out->description,sizeof(out->description),"%s",lunaText(help));
+  return out;
 }
 static void owSummary(OptionsMenuState *s, GameSection section, char *out, size_t size) {
   if (section==GAME_MEMORY_CARDS) {
@@ -165,23 +169,18 @@ static const char *optionsCubeDescription(void *context,int row) {
 }
 
 static const char *optionsCubeLabel(void *context,int row) {
-  OptionsMenuState *s=context;
-  owDescribeRow(s,s->gameSection,row,&s->workspaceRow);
-  return s->workspaceRow.label;
+  return owDescribeRow(context,row)->label;
 }
 
 static const char *optionsCubeValue(void *context,int row) {
-  OptionsMenuState *s=context;
-  owDescribeRow(s,s->gameSection,row,&s->workspaceRow);
-  return s->workspaceRow.value;
+  return owDescribeRow(context,row)->value;
 }
 
 static const char *optionsCubeRowDescription(void *context,int row) {
   OptionsMenuState *s=context;
   if(s->saveError)return s->saveErrorLabel?s->saveErrorLabel:"Could not save game settings";
   if(s->vmcStatus[0])return s->vmcStatus;
-  owDescribeRow(s,s->gameSection,row,&s->workspaceRow);
-  return s->workspaceRow.description;
+  return owDescribeRow(s,row)->description;
 }
 
 static int optionsCubeAction(OptionsMenuState *s,int input) {
@@ -234,6 +233,7 @@ static void optionsCubeDraw(void *context,float opacity) {
     .stackedValues=s->gameSection==GAME_MEMORY_CARDS || s->gameSection==GAME_CORE,
     .tabs=showCoreTabs?coreTabs:NULL,.tabCount=showCoreTabs?2:0,
     .selectedTab=gameUsesOpl(s),.firstRow=&s->workspaceFirst[s->gameSection]};
+  s->describedRow=-1;
   uiCubeSubmenuPageDraw(&page,s->selectedGameRow,&s->pageFocus,opacity);
   if(!s->saveError && s->savedAt && uiNowMs()-s->savedAt<1800U)
     drawTextWindow(gsGlobal->Width*525/640,gsGlobal->Height*22/480,

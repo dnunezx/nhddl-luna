@@ -360,8 +360,7 @@ static int readGamePreference(Target *target, const char *temp, const char *prim
   return -ENOENT;
 }
 
-static int writeGamePreference(Target *target, const char *temp, const char *primary,
-                               const char *value) {
+int writePreferenceLine(Target *target, const char *temp, const char *primary, const char *value) {
   if (!target || !target->device) return -EINVAL;
   struct DeviceMapEntry *device = target->device->metadev ?
                                   target->device->metadev : target->device;
@@ -392,7 +391,7 @@ int loadPS2LogoEnabled(Target *target) {
 }
 
 int savePS2LogoEnabled(Target *target, int enabled) {
-  return writeGamePreference(target, ps2LogoTempPath, ps2LogoPath, enabled ? "on" : "off");
+  return writePreferenceLine(target, ps2LogoTempPath, ps2LogoPath, enabled ? "on" : "off");
 }
 
 static int readGameCorePreference(Target *target) {
@@ -421,7 +420,7 @@ int loadGameCoreOpl(Target *target) {
 }
 
 int saveGameCoreOpl(Target *target, int opl) {
-  return writeGamePreference(target, gameCoreTempPath, gameCorePath, opl ? "opl" : "neutrino");
+  return writePreferenceLine(target, gameCoreTempPath, gameCorePath, opl ? "opl" : "neutrino");
 }
 
 uint32_t configChecksum(uint32_t hash, const char *bytes, size_t length) {

@@ -175,12 +175,6 @@ done:
 uint32_t lunaGenreMask(const Target *target) {
   return masks && library && target && target->idx<(unsigned)library->total ? masks[target->idx] : 0;
 }
-int lunaGenreGameCount(int genre) {
-  int count=0;
-  if(genre<0 || genre>=LUNA_GENRE_DEFAULTS || !masks || !library)return 0;
-  for(int i=0;i<library->total;i++)if(masks[i]&(1U<<genre))count++;
-  return count;
-}
 static int writePart(FILE *file,const char *text,uint32_t *hash) {
   size_t length=strlen(text);
   *hash=checksum(*hash,text,length);

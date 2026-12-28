@@ -394,7 +394,6 @@ void closeUI() {
 
 int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int preparedCollectionIdx) {
   int res = 0;
-  uint8_t *favoriteFlags = NULL;
   uint8_t *allFavoriteFlags = NULL;
   TargetList *allTitles = titles;
   TargetList *favoriteTitles = NULL;
@@ -533,15 +532,14 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
   setCollectionGameList(loadCollectionGameList(curTarget));
   setCollectionCoverEcho(libraryAppearance.collectionCoverEcho);
 
-  favoriteFlags = calloc((size_t)titles->total, sizeof(*favoriteFlags));
-  if (favoriteFlags == NULL) {
+  allFavoriteFlags = malloc((size_t)allTitles->total * sizeof(*allFavoriteFlags));
+  if (!allFavoriteFlags) {
     res = -ENOMEM;
     goto exit;
   }
-  allFavoriteFlags = favoriteFlags;
-  loadFavoriteFlags(titles, favoriteFlags, (size_t)titles->total);
-  favoriteTitles = buildFavoriteTargetList(titles, favoriteFlags, (size_t)titles->total);
-  if (favoriteTitles == NULL) {
+  loadFavoriteFlags(allTitles, allFavoriteFlags, (size_t)allTitles->total);
+  favoriteTitles = createTargetView(allTitles);
+  if (!favoriteTitles || filterTargetView(favoriteTitles, allTitles, TARGET_ALL, allFavoriteFlags)) {
     res = -ENOMEM;
     goto exit;
   }
@@ -616,7 +614,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     const uint32_t libraryFrameMs = uiNowMs();
     OptionsLibrarySnapshot optionsLibrary={.view=view,.titles=titles,.selected=selectedTitleIdx,
         .maxTitles=maxTitlesPerPage,.favorites=favoritesOnly,.entry=1000,.fade=1000,
-        .listEntry=1000,.outgoing=-1,.flags=favoriteFlags,.nextLabel=nextViewLabel,.now=libraryFrameMs};
+        .listEntry=1000,.outgoing=-1,.flags=allFavoriteFlags,.nextLabel=nextViewLabel,.now=libraryFrameMs};
 
 #ifdef LUNA_CAMERA_ANIMATIONS
     lunaCameraViewCheck(view == UI_VIEW_PSBBN,
@@ -915,7 +913,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
                     classicDisplayedArtTarget,
                     (classicDisplayedCoverAvailable && !favoritesEmpty) ? coverTexture : NULL,
                     (classicDisplayedDiscAvailable && !favoritesEmpty) ? discTexture : NULL,
-                    favoriteFlags, favoritesOnly, coverPending && !favoritesEmpty,
+                    allFavoriteFlags, favoritesOnly, coverPending && !favoritesEmpty,
                     listEntryProgress,
                     frameNowMs, nextViewLabel);
     }
@@ -1319,7 +1317,6 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     int libraryListChanged = 0;
     int collectionFavoritesChanged = 0;
     if (quickAction == QUICK_GENRES) {
-      Target *previousTarget=curTarget;
       if(!genresLoaded) {
         int error=lunaGenresLoad(allTitles);
         if(error) {
@@ -1342,12 +1339,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
         if(uiLaunchTitleWithCheats(launchTarget,NULL,NULL)!=0)return -1;
         // A failed preflight reopens the same genre and selected game.
       }
-      filterTargetView(platformTitles,allTitles,libraryPlatformFilter,
-          favoritesOnly?allFavoriteFlags:NULL);
-      titles=platformTitles;
-      selectedTitleIdx=targetViewIndex(titles,previousTarget);
-      if(selectedTitleIdx<0)selectedTitleIdx=0;
-      curTarget=titles->total?getTargetByIdx(titles,selectedTitleIdx):previousTarget;
+      // Genres uses its own view, so the library list and selection are still current.
       while (pollInput() & (LIBRARY_RETURN_BUTTONS | PAD_SQUARE)) usleep(1000);
       input=0;prevInput=0;quickPreviousInput=0;
       quickMenuProgress=0;quickMenu=(LunaQuickMenu){0};
@@ -1356,37 +1348,30 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
     }
 #ifdef LUNA_ENABLE_PSXCORE
     if (input & PAD_L3) {
-      Target *previousTarget = curTarget;
       libraryPlatformFilter = (TargetFilter)((libraryPlatformFilter + 1) % 3);
-      if (saveLastGameMode(previousTarget, libraryPlatformFilter)) {
+      if (saveLastGameMode(curTarget, libraryPlatformFilter)) {
         quickMenuMessage = lunaText("Could not save platform filter");
         quickMenuMessageUntil = uiNowMs() + 3000;
       }
       gameModeToastActive = 1;
       gameModeToastStartMs = uiNowMs();
-      filterTargetView(platformTitles, allTitles, libraryPlatformFilter,
-                       favoritesOnly ? allFavoriteFlags : NULL);
-      titles = platformTitles;
-      selectedTitleIdx = targetViewIndex(titles, previousTarget);
-      if (selectedTitleIdx < 0) selectedTitleIdx = 0;
-      if (titles->total) curTarget = getTargetByIdx(titles, selectedTitleIdx);
       libraryListChanged = 1;
-      goto restart_library_view;
     } else
 #endif
     if ((input & PAD_SELECT) && (!favoritesTabButtonHeld || quickAction == QUICK_SHOW_FAVORITES)) {
       favoritesTabButtonHeld = 1;
-      int originalIndex = curTarget->idx;
       favoritesOnly = !favoritesOnly;
-      filterTargetView(platformTitles, allTitles, libraryPlatformFilter,
-                       favoritesOnly ? allFavoriteFlags : NULL);
-      titles = platformTitles;
-      selectedTitleIdx = targetViewIndex(titles, getTargetByIdx(allTitles, originalIndex));
-      if (selectedTitleIdx < 0) selectedTitleIdx = 0;
-      curTarget = titles->total > 0 ? getTargetByIdx(titles, selectedTitleIdx)
-                                   : getTargetByIdx(allTitles, originalIndex);
       libraryListChanged = 1;
       collectionFavoritesChanged = lunaNavIsCollection(view);
+    }
+    if (libraryListChanged) {
+      filterTargetView(titles, allTitles, libraryPlatformFilter,
+                       favoritesOnly ? allFavoriteFlags : NULL);
+      selectedTitleIdx = targetViewIndex(titles, curTarget);
+      if (selectedTitleIdx < 0) {
+        selectedTitleIdx = 0;
+        if (titles->total) curTarget = titles->first;
+      }
       goto restart_library_view;
     } else if ((input & PAD_CROSS) && titles->total > 0) {
       // Preserve the library if cheat preflight fails before handing off.
@@ -1555,8 +1540,7 @@ int uiLoop(TargetList *titles, Target *curTarget, UILibraryView view, int prepar
           quickMenuMessage = NULL;
         if (quickMenuMessage) quickMenuMessageUntil = uiNowMs() + 2500;
         if (favoritesOnly) {
-          filterTargetView(platformTitles, allTitles, libraryPlatformFilter, allFavoriteFlags);
-          titles = platformTitles;
+          filterTargetView(titles, allTitles, libraryPlatformFilter, allFavoriteFlags);
           if (selectedTitleIdx >= titles->total)
             selectedTitleIdx = titles->total > 0 ? titles->total - 1 : 0;
           curTarget = titles->total > 0 ? getTargetByIdx(titles, selectedTitleIdx) : originalTarget;
@@ -1720,8 +1704,7 @@ exit:
     }
     closeUI();
   }
-  if (favoriteTitles != NULL)
-    freeTargetList(favoriteTitles);
+  freeTargetList(favoriteTitles);
   freeTargetList(platformTitles);
   free(allFavoriteFlags);
   lunaGenresClose();

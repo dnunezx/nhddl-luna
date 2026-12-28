@@ -234,17 +234,16 @@ static int prepareDisc(Target *target, uint8_t compat, const LunaOplDevice *devi
 
   if (*logo)
     *logo = oplPrepareLogo(fd);
+  static const unsigned char pvd[] = {1, 'C', 'D', '0', '0', '1'};
   uint32_t maxLba = 0;
-  unsigned char descriptor[6] = {0};
+  unsigned char descriptor[80 + sizeof(maxLba)];
   if (lseek(fd, 16 * 2048, SEEK_SET) >= 0 &&
       read(fd, descriptor, sizeof(descriptor)) == sizeof(descriptor) &&
-      descriptor[0] == 1 && !memcmp(descriptor + 1, "CD001", 5)) {
-    lseek(fd, 16 * 2048 + 80, SEEK_SET);
-    read(fd, &maxLba, sizeof(maxLba));
-  }
+      !memcmp(descriptor, pvd, sizeof(pvd)))
+    memcpy(&maxLba, descriptor + 80, sizeof(maxLba));
   if (maxLba > 16 && lseek64(fd, (_off64_t)maxLba * 2048, SEEK_SET) >= 0 &&
-      read(fd, descriptor, sizeof(descriptor)) == sizeof(descriptor) &&
-      descriptor[0] == 1 && !memcmp(descriptor + 1, "CD001", 5))
+      read(fd, descriptor, sizeof(pvd)) == sizeof(pvd) &&
+      !memcmp(descriptor, pvd, sizeof(pvd)))
     settings->common.layer1_start = maxLba - 16;
   if (!device->fileHandles)
     close(fd);
@@ -344,17 +343,7 @@ static int patchIoprp(unsigned char **result, size_t *resultSize) {
   return 0;
 }
 
-static OplEeCoreConfig *findCoreConfig(void) {
-  OplPayload *core = &payloads[PAYLOAD_CORE];
-  for (size_t i = 0; i + sizeof(OplEeCoreConfig) <= core->size; i += 4) {
-    uint32_t *magic = (uint32_t *)(core->data + i);
-    if (magic[0] == OPL_ATA_CORE_MAGIC_0 && magic[1] == OPL_ATA_CORE_MAGIC_1)
-      return (OplEeCoreConfig *)(core->data + i);
-  }
-  return NULL;
-}
-
-static int validateCore(void) {
+static int validateCore(OplEeCoreConfig **config) {
   OplPayload *core = &payloads[PAYLOAD_CORE];
   if (core->size < sizeof(OplElfHeader))
     return -EINVAL;
@@ -375,7 +364,14 @@ static int validateCore(void) {
         segments[i].vaddr + segments[i].memsz > OPL_CORE_LIMIT)
       return -EINVAL;
   }
-  return findCoreConfig() != NULL ? 0 : -EINVAL;
+  for (size_t i = 0; i + sizeof(OplEeCoreConfig) <= core->size; i += 4) {
+    uint32_t *magic = (uint32_t *)(core->data + i);
+    if (magic[0] == OPL_ATA_CORE_MAGIC_0 && magic[1] == OPL_ATA_CORE_MAGIC_1) {
+      *config = (OplEeCoreConfig *)(core->data + i);
+      return 0;
+    }
+  }
+  return -EINVAL;
 }
 
 // These two kernel patterns and replacements are from OPL src/system.c.
@@ -411,13 +407,11 @@ static void patchKernel(void *entry, void *storageEnd, uint32_t *eeload, uint32_
   EI();
 }
 
-static void prepareOplGsm(ArgumentList *arguments, OplEeCoreConfig *config) {
-  LunaGameOptions options;
-  lunaGameOptionsRead(&options, arguments);
-  if (options.oplVideoMode <= 0 ||
-      options.oplVideoMode >= LUNA_OPL_VIDEO_MODE_COUNT)
+static void prepareOplGsm(const LunaGameOptions *options, OplEeCoreConfig *config) {
+  if (options->oplVideoMode <= 0 ||
+      options->oplVideoMode >= LUNA_OPL_VIDEO_MODE_COUNT)
     return; // Missing, Off, or invalid metadata must never enable GSM.
-  const LunaOplGsmPreset *preset = &lunaOplGsmPresets[options.oplVideoMode - 1];
+  const LunaOplGsmPreset *preset = &lunaOplGsmPresets[options->oplVideoMode - 1];
 #ifdef _DTL_T10000
   if (preset->mode == GS_MODE_DTV_576P)
     preset = &lunaOplGsmPresets[2]; // Match OPL's TOOL fallback to PAL.
@@ -429,7 +423,7 @@ static void prepareOplGsm(ArgumentList *arguments, OplEeCoreConfig *config) {
   gsm->display = preset->display;
   gsm->syncv = preset->syncv;
   gsm->smode2 = (preset->ffmd << 1) | preset->interlace;
-  gsm->FIELD_fix = options.oplFieldFlip;
+  gsm->FIELD_fix = options->oplFieldFlip;
   // Match OPL's BIOS checks for 576p support and GS display offsets.
   char romver[16] = {0};
   int fd = open("rom0:ROMVER", O_RDONLY);
@@ -493,9 +487,10 @@ int launchOplTitle(Target *target, ArgumentList *arguments, const char *cheatPay
   int result = decodeCheats(cheatPayload, cheatWords, &cheatBytes);
   if (result)
     return result;
-  uint8_t compat = lunaGetOplCompatMask(arguments);
-  Argument *logoArgument = getArgument(arguments, "logo");
-  int logo = logoArgument != NULL && !logoArgument->isDisabled;
+  LunaGameOptions options;
+  lunaGameOptionsRead(&options, arguments);
+  uint8_t compat = options.oplCompat;
+  int logo = options.ps2Logo;
   int needsVmc = 0;
   for (Argument *arg = arguments->first; arg; arg = arg->next) {
     if (arg->isDisabled || !isPS2FileCard(arg)) continue;
@@ -505,8 +500,9 @@ int launchOplTitle(Target *target, ArgumentList *arguments, const char *cheatPay
   result = loadPayloads(device, needsVmc);
   if (!result)
     result = prepareDisc(target, compat, device, &logo);
+  OplEeCoreConfig *config = NULL;
   if (!result)
-    result = validateCore();
+    result = validateCore(&config);
   int activeCards = 0;
   if (!result && needsVmc) {
     activeCards = oplPrepareVmcs(target, arguments, device,
@@ -574,7 +570,6 @@ int launchOplTitle(Target *target, ArgumentList *arguments, const char *cheatPay
   void *storageEnd = (void *)storageEndAddress;
 
   OplElfHeader *elf = (OplElfHeader *)payloads[PAYLOAD_CORE].data;
-  OplEeCoreConfig *config = findCoreConfig();
   memset(config, 0, sizeof(*config));
   config->magic[0] = OPL_ATA_CORE_MAGIC_0;
   config->magic[1] = OPL_ATA_CORE_MAGIC_1;
@@ -582,8 +577,7 @@ int launchOplTitle(Target *target, ArgumentList *arguments, const char *cheatPay
   if (target->device->mode == MODE_UDPFS)
     strlcpy(config->g_ps2_ip, LAUNCHER_OPTIONS.udpfsIp[0] ?
             LAUNCHER_OPTIONS.udpfsIp : "192.168.1.10", sizeof(config->g_ps2_ip));
-  Argument *debug = getArgument(arguments, "dbc");
-  config->EnableDebug = debug != NULL && !debug->isDisabled;
+  config->EnableDebug = options.debugColors;
   // The HDD return target uses the console's browser boot chain, which
   // routes the held START button back into LUNA. Other configured targets
   // are launcher ELFs that OPL can load directly after IGR.
@@ -605,7 +599,7 @@ int launchOplTitle(Target *target, ArgumentList *arguments, const char *cheatPay
   config->ModStorageEnd = storageEnd;
   config->gCheatList = cheatBytes ? (u32 *)cheatAddress : NULL;
   GetOsdConfigParam(&config->CustomOSDConfigParam);
-  prepareOplGsm(arguments, config);
+  prepareOplGsm(&options, config);
 
   result = locateKernelPatches(&config->eeloadCopy, &config->initUserMemory);
   if (result) {

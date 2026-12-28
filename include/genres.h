@@ -14,7 +14,6 @@ int lunaGenreCount(void);
 const char *lunaGenreName(int genre);
 uint32_t lunaGenreMask(const Target *target);
 int lunaGenreSet(Target *target, uint32_t mask);
-int lunaGenreGameCount(int genre);
 int lunaGenreFilter(TargetList *view, const TargetList *source,
                     TargetFilter platform, const uint8_t *favorites, int genre);
 #endif

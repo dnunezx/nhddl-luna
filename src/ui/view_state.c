@@ -99,37 +99,10 @@ UILibraryView loadStartupLibraryView(Target *target) {
 }
 
 int saveStartupLibraryView(Target *target, UILibraryView view) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  char directory[PATH_MAX];
-  char path[PATH_MAX];
-  char tempPath[PATH_MAX];
-  struct stat st;
-  FILE *file;
-
-  if (device == NULL || device->mountpoint == NULL ||
-      view < UI_VIEW_CLASSIC || view >= UI_VIEW_ID_LIMIT || !viewNames[view] ||
+  if (view < UI_VIEW_CLASSIC || view >= UI_VIEW_ID_LIMIT || !viewNames[view] ||
       !(UI_VIEW_ALL_MASK & (1U << view)))
     return -EINVAL;
-  if (buildConfigFilePath(directory, sizeof(directory), device->mountpoint, NULL) ||
-      buildConfigFilePath(path, sizeof(path), device->mountpoint, startupViewPath) ||
-      buildConfigFilePath(tempPath, sizeof(tempPath), device->mountpoint, startupViewTempPath))
-    return -ENAMETOOLONG;
-  if (stat(directory, &st) == -1 && mkdir(directory, 0777)) {
-    return -EIO;
-  }
-  file = fopen(tempPath, "w");
-  if (file == NULL)
-    return -EIO;
-  int writeResult = fprintf(file, "%s\n", viewNames[view]);
-  int closeResult = fclose(file);
-  if (writeResult < 0 || closeResult) {
-    remove(tempPath);
-    return -EIO;
-  }
-  if (commitConfigFile(tempPath, path)) {
-    return -EIO;
-  }
-  return 0;
+  return writePreferenceLine(target, startupViewTempPath, startupViewPath, viewNames[view]);
 }
 
 TargetFilter loadLastGameMode(Target *target) {
@@ -159,100 +132,42 @@ TargetFilter loadLastGameMode(Target *target) {
 }
 
 int saveLastGameMode(Target *target, TargetFilter filter) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  char directory[PATH_MAX], path[PATH_MAX], tempPath[PATH_MAX];
-  struct stat st;
-  if (device == NULL || device->mountpoint == NULL ||
-      filter < TARGET_ALL || filter > TARGET_PS1_ONLY)
+  if (filter < TARGET_ALL || filter > TARGET_PS1_ONLY)
     return -EINVAL;
-  if (buildConfigFilePath(directory, sizeof(directory), device->mountpoint, NULL) ||
-      buildConfigFilePath(path, sizeof(path), device->mountpoint, lastGameModePath) ||
-      buildConfigFilePath(tempPath, sizeof(tempPath), device->mountpoint, lastGameModeTempPath))
-    return -ENAMETOOLONG;
-  if (stat(directory, &st) == -1 && mkdir(directory, 0777))
-    return -EIO;
-  FILE *file = fopen(tempPath, "w");
-  if (file == NULL) return -EIO;
-  int written = fprintf(file, "%s\n", gameModeNames[filter]);
-  int closed = fclose(file);
-  if (written < 0 || closed) {
-    remove(tempPath);
-    return -EIO;
-  }
-  return commitConfigFile(tempPath, path) ? -EIO : 0;
+  return writePreferenceLine(target, lastGameModeTempPath, lastGameModePath, gameModeNames[filter]);
 }
 
-static int legacyClassicArtOverlap(Target *target) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  const char *paths[] = {classicLayoutTempPath, classicLayoutPath};
+static int readLegacyValue(const struct DeviceMapEntry *device, const char *filename,
+                           char value[24]) {
   char path[PATH_MAX];
-  char name[24];
-
-  if (device == NULL || device->mountpoint == NULL)
+  if (!device || !device->mountpoint ||
+      buildConfigFilePath(path, sizeof(path), device->mountpoint, filename))
     return 0;
-  for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL)
-      continue;
-    int readable = fgets(name, sizeof(name), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    name[strcspn(name, "\r\n")] = '\0';
-    if (!strcmp(name, "overlap"))
-      return 1;
-    if (!strcmp(name, "separate"))
-      return 0;
-  }
-  return 0;
+  FILE *file = fopen(path, "r");
+  if (!file) return 0;
+  int readable = fgets(value, 24, file) != NULL;
+  fclose(file);
+  if (readable) value[strcspn(value, "\r\n")] = '\0';
+  return readable;
 }
 
-static int legacyCollectionGameList(Target *target) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  const char *paths[] = {collectionGameListTempPath, collectionGameListPath};
-  char path[PATH_MAX], value[24];
-  if (device == NULL || device->mountpoint == NULL)
-    return 0;
-  for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL)
-      continue;
-    int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    value[strcspn(value, "\r\n")] = '\0';
-    if (!strcmp(value, "on"))
-      return 1;
-    if (!strcmp(value, "off"))
-      return 0;
-  }
-  return 0;
-}
-
-static LibraryBackground legacyLibraryBackground(Target *target) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  const char *paths[] = {backgroundTempPath, backgroundPath};
-  char path[PATH_MAX];
+static int legacyChoice(const struct DeviceMapEntry *device, const char *temp,
+                        const char *primary, const char *const names[], int count, int fallback) {
+  const char *paths[] = {temp, primary};
   char value[24];
-
-  if (device == NULL || device->mountpoint == NULL)
-    return LIBRARY_BACKGROUND_STARS;
   for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL)
-      continue;
-    int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    value[strcspn(value, "\r\n")] = '\0';
+    if (!readLegacyValue(device, paths[i], value)) continue;
+    for (int n = 0; n < count; n++)
+      if (!strcmp(value, names[n])) return n;
+  }
+  return fallback;
+}
+
+static LibraryBackground legacyLibraryBackground(const struct DeviceMapEntry *device) {
+  const char *paths[] = {backgroundTempPath, backgroundPath};
+  char value[24];
+  for (int i = 0; i < 2; i++) {
+    if (!readLegacyValue(device, paths[i], value)) continue;
     if (!strcmp(value, "orbs"))
       return LIBRARY_BACKGROUND_ORBS;
     if (!strcmp(value, "red-clouds") || !strcmp(value, "tunnel"))
@@ -275,33 +190,6 @@ static LibraryBackground legacyLibraryBackground(Target *target) {
       return LIBRARY_BACKGROUND_STARS;
   }
   return LIBRARY_BACKGROUND_STARS;
-}
-
-static AmbientOrbsTheme legacyAmbientOrbsTheme(Target *target) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  const char *paths[] = {orbsThemeTempPath, orbsThemePath};
-  char path[PATH_MAX];
-  char value[24];
-
-  if (device == NULL || device->mountpoint == NULL)
-    return ORBS_THEME_LUNA;
-  for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL)
-      continue;
-    int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    value[strcspn(value, "\r\n")] = '\0';
-    if (!strcmp(value, "ps2-original"))
-      return ORBS_THEME_PS2_ORIGINAL;
-    if (!strcmp(value, "luna"))
-      return ORBS_THEME_LUNA;
-  }
-  return ORBS_THEME_LUNA;
 }
 
 static uint32_t legacyEnabledOrbShapes(Target *target) {
@@ -329,61 +217,6 @@ static uint32_t legacyEnabledOrbShapes(Target *target) {
       return (uint32_t)mask;
   }
   return ORBS_SHAPES_ALL_MASK;
-}
-
-static AmbientOrbsAppearance legacyAmbientOrbsAppearance(Target *target) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  const char *paths[] = {orbsAppearanceTempPath, orbsAppearancePath};
-  char path[PATH_MAX];
-  char value[24];
-  if (device == NULL || device->mountpoint == NULL)
-    return ORBS_APPEARANCE_LUNA;
-  for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL)
-      continue;
-    int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    value[strcspn(value, "\r\n")] = '\0';
-    if (!strcmp(value, "ps2-original"))
-      return ORBS_APPEARANCE_PS2_ORIGINAL;
-    if (!strcmp(value, "luna"))
-      return ORBS_APPEARANCE_LUNA;
-  }
-  return ORBS_APPEARANCE_LUNA;
-}
-
-static AmbientOrbsColor legacyAmbientOrbsColor(Target *target, AmbientOrbsColorPart part) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  if (device == NULL || device->mountpoint == NULL ||
-      (part != ORBS_COLOR_PART_ORBS && part != ORBS_COLOR_PART_TAILS))
-    return ORBS_COLOR_ORIGINAL;
-  const char *paths[] = {
-      part == ORBS_COLOR_PART_ORBS ? orbsColorTempPath : tailsColorTempPath,
-      part == ORBS_COLOR_PART_ORBS ? orbsColorPath : tailsColorPath};
-  char path[PATH_MAX];
-  char value[24];
-  for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL)
-      continue;
-    int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    value[strcspn(value, "\r\n")] = '\0';
-    for (int color = 0; color < ORBS_COLOR_COUNT; color++) {
-      if (!strcmp(value, orbsColorNames[color]))
-        return (AmbientOrbsColor)color;
-    }
-  }
-  return ORBS_COLOR_ORIGINAL;
 }
 
 static uint32_t legacyEnabledLibraryViews(Target *target) {
@@ -415,110 +248,13 @@ static uint32_t legacyEnabledLibraryViews(Target *target) {
   return UI_VIEW_DEFAULT_MASK;
 }
 
-static GlassColorPreset legacyGlassColorPreset(Target *target) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  const char *paths[] = {glassColorTempPath, glassColorPath};
-  char path[PATH_MAX];
-  char value[24];
-
-  if (device == NULL || device->mountpoint == NULL)
-    return GLASS_COLOR_ORIGINAL;
-  for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL)
-      continue;
-    int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    value[strcspn(value, "\r\n")] = '\0';
-    for (int preset = 0; preset < GLASS_COLOR_COUNT; preset++)
-      if (!strcmp(value, glassColorNames[preset]))
-        return (GlassColorPreset)preset;
-  }
-  return GLASS_COLOR_ORIGINAL;
-}
-
-static UIFont legacyUIFont(Target *target) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  const char *paths[] = {uiFontTempPath, uiFontPath};
-  char path[PATH_MAX];
-  char value[24];
-
-  if (device == NULL || device->mountpoint == NULL)
-    return UI_FONT_DEJAVU;
-  for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL)
-      continue;
-    int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    value[strcspn(value, "\r\n")] = '\0';
-    for (int selection = 0; selection < UI_FONT_COUNT; selection++)
-      if (!strcmp(value, uiFontNames[selection])) {
-        return (UIFont)selection;
-      }
-  }
-  return UI_FONT_PSBBN;
-}
-
-static Ps1CaseStyle legacyPs1CaseStyle(Target *target) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  const char *paths[] = {ps1CaseStyleTempPath, ps1CaseStylePath};
-  char path[PATH_MAX], value[24];
-  if (device == NULL || device->mountpoint == NULL)
-    return PS1_CASE_TALL;
-  for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL) continue;
-    int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable) continue;
-    value[strcspn(value, "\r\n")] = '\0';
-    if (!strcmp(value, "tall") || !strcmp(value, "square")) {
-      return !strcmp(value, "square") ? PS1_CASE_SQUARE : PS1_CASE_TALL;
-    }
-  }
-  return PS1_CASE_TALL;
-}
-
-static int legacyAmbientSoundEnabled(Target *target) {
-  struct DeviceMapEntry *device = viewDevice(target);
-  const char *paths[] = {ambientSoundTempPath, ambientSoundPath};
-  char path[PATH_MAX];
-  char value[24];
-
-  if (device == NULL || device->mountpoint == NULL)
-    return 1;
-  for (int i = 0; i < 2; i++) {
-    if (buildConfigFilePath(path, sizeof(path), device->mountpoint, paths[i]))
-      continue;
-    FILE *file = fopen(path, "r");
-    if (file == NULL)
-      continue;
-    int readable = fgets(value, sizeof(value), file) != NULL;
-    fclose(file);
-    if (!readable)
-      continue;
-    value[strcspn(value, "\r\n")] = '\0';
-    if (!strcmp(value, "off"))
-      return 0;
-    if (!strcmp(value, "on"))
-      return 1;
-  }
-  return 1;
-}
-
-
 void loadLegacyAppearance(Target *target, LunaAppearance *settings) {
+  static const char *const layoutNames[] = {"separate", "overlap"};
+  static const char *const switchNames[] = {"off", "on"};
+  static const char *const caseNames[] = {"tall", "square"};
+  static const char *const orbStyleNames[] = {"luna", "ps2-original"};
+  const struct DeviceMapEntry *device = viewDevice(target);
+
   settings->themeBase = LUNA_THEME_UNSET;
   settings->menuAccent = LUNA_ACCENT_CLASSIC;
   settings->menuCubes = (LunaMenuCubes){0};
@@ -530,19 +266,29 @@ void loadLegacyAppearance(Target *target, LunaAppearance *settings) {
   settings->ringColor = 0;
   settings->ringEffectsColor = 0;
   settings->ringOrbInteriorColor = 0;
-  settings->background = legacyLibraryBackground(target);
-  settings->glassColor = legacyGlassColorPreset(target);
-  settings->font = legacyUIFont(target);
-  settings->ambientSound = legacyAmbientSoundEnabled(target);
+  settings->background = legacyLibraryBackground(device);
+  settings->glassColor = legacyChoice(device, glassColorTempPath, glassColorPath,
+                                      glassColorNames, GLASS_COLOR_COUNT, GLASS_COLOR_ORIGINAL);
+  settings->font = legacyChoice(device, uiFontTempPath, uiFontPath, uiFontNames, UI_FONT_COUNT,
+                                device && device->mountpoint ? UI_FONT_PSBBN : UI_FONT_DEJAVU);
+  settings->ambientSound = legacyChoice(device, ambientSoundTempPath, ambientSoundPath,
+                                        switchNames, 2, 1);
   settings->enabledViews = legacyEnabledLibraryViews(target);
-  settings->classicOverlap = legacyClassicArtOverlap(target);
-  settings->collectionGameList = legacyCollectionGameList(target);
+  settings->classicOverlap = legacyChoice(device, classicLayoutTempPath, classicLayoutPath,
+                                          layoutNames, 2, 0);
+  settings->collectionGameList = legacyChoice(device, collectionGameListTempPath, collectionGameListPath,
+                                              switchNames, 2, 0);
   settings->collectionCoverEcho = 0;
   lunaAnimationDefaults(&settings->animations);
-  settings->ps1CaseStyle = legacyPs1CaseStyle(target);
-  settings->orbsTheme = legacyAmbientOrbsTheme(target);
-  settings->orbsAppearance = legacyAmbientOrbsAppearance(target);
-  settings->orbsColor = legacyAmbientOrbsColor(target, ORBS_COLOR_PART_ORBS);
+  settings->ps1CaseStyle = legacyChoice(device, ps1CaseStyleTempPath, ps1CaseStylePath,
+                                        caseNames, 2, PS1_CASE_TALL);
+  settings->orbsTheme = legacyChoice(device, orbsThemeTempPath, orbsThemePath,
+                                     orbStyleNames, 2, ORBS_THEME_LUNA);
+  settings->orbsAppearance = legacyChoice(device, orbsAppearanceTempPath, orbsAppearancePath,
+                                          orbStyleNames, 2, ORBS_APPEARANCE_LUNA);
+  settings->orbsColor = legacyChoice(device, orbsColorTempPath, orbsColorPath,
+                                     orbsColorNames, ORBS_COLOR_COUNT, ORBS_COLOR_ORIGINAL);
   settings->orbShapes = legacyEnabledOrbShapes(target);
-  settings->tailsColor = legacyAmbientOrbsColor(target, ORBS_COLOR_PART_TAILS);
+  settings->tailsColor = legacyChoice(device, tailsColorTempPath, tailsColorPath,
+                                      orbsColorNames, ORBS_COLOR_COUNT, ORBS_COLOR_ORIGINAL);
 }

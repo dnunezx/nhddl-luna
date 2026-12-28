@@ -421,8 +421,8 @@ static int uiVmcPs2PolicyPage(Target *target,ArgumentList *arguments,LunaGameOpt
   for(unsigned i=0;i<2;++i) {
     char name[64];snprintf(name,sizeof(name),"%s_slot%u.bin",prefix,i+1);
     if(!joinPath(paths[i],sizeof(paths[i]),directory,name)){ps1Message("The card path is too long.");return 0;}
-    iox_stat_t st;int exists=fileXioGetStat(paths[i],&st)>=0;
-    if(!choice && exists){ps1Message("A card with this name already exists. Choose existing cards or another name.");return 0;}
+    iox_stat_t st;
+    if(!choice && fileXioGetStat(paths[i],&st)>=0){ps1Message("A card with this name already exists. Choose existing cards or another name.");return 0;}
   }
   for(unsigned i=0;i<2;++i) {
     const char *error=lunaVmcEnsure(paths[i],LUNA_VMC_PS2,vmcProgress);

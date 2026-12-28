@@ -48,6 +48,7 @@ uint32_t configChecksum(uint32_t hash, const char *bytes, size_t length);
 int commitConfigFile(const char *tempPath, const char *path);
 // Same staged copy using the caller's scratch space for larger records.
 int commitConfigFileBuffered(const char *tempPath, const char *path, void *buffer, size_t capacity);
+int writePreferenceLine(Target *target, const char *temp, const char *primary, const char *value);
 int buildLegacyConfigFilePath(char *targetPath, size_t targetSize, const char *targetMountpoint,
                               const char *targetFileName);
 
